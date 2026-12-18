@@ -519,6 +519,8 @@ struct HexField: View {
 struct ColorField: View {
     var color: RGBA?
     var onChange: (RGBA) -> Void
+    /// Extra control at the trailing edge, e.g. the styles button.
+    var accessory: AnyView? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -531,9 +533,10 @@ struct ColorField: View {
                 c.a = a
                 onChange(c)
             }
+            if let accessory { accessory }
         }
         .padding(.leading, 6)
-        .padding(.trailing, 8)
+        .padding(.trailing, accessory == nil ? 8 : 4)
         .frame(maxWidth: .infinity)
         .fieldChrome(hovering: hovering)
         .onHover { hovering = $0 }

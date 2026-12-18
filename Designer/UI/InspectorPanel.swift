@@ -18,6 +18,7 @@ struct InspectorPanel: View {
                         FramePresetsSection(editor: editor)
                     }
                     PageSection(editor: editor)
+                    LocalStylesSection(editor: editor)
                     if !editor.currentPage.rootIDs.isEmpty {
                         GroupDivider()
                         PageExportSection(editor: editor)
@@ -613,32 +614,50 @@ private struct TypographySection: View {
         let align = style { $0.align } as? TextAlign
         let sizing = style { $0.sizing } as? TextSizing
 
+        let _ = editor.contentVersion
+        let linked = common(nodes) { $0.textStyleID }.flatMap { $0 }.flatMap { editor.styles.text($0) }
+        let toggles = IconToggles(items: [
+            (style { $0.italic } as? Bool == true, "italic", "Italic", { update("Italic") { $0.italic.toggle() } }),
+            (style { $0.underline } as? Bool == true, "underline", "Underline", { update("Underline") { $0.underline.toggle() } }),
+        ])
+
         InspectorSection("Typography") {
+            StylesButton(config: editor.typeStylePicker(selected: linked?.id, canCreate: true))
+        } content: {
             VStack(spacing: DS.rowGap) {
-                Columns {
-                    FontFamilyMenu(family: family) { f in update("Font") { $0.fontFamily = f } }.span(3)
-                }
-                Columns {
-                    FieldMenu(title: weight.map { TextLayout.weightName($0) } ?? "Mixed", options: TextLayout.weights, selection: weight) { w in
-                        update("Font Weight") { $0.weight = w }
+                if let linked {
+                    // A linked layer shows its style; family, weight, size, line height and
+                    // letter spacing come from it until it is detached.
+                    Columns {
+                        LinkedStyleField(name: linked.name, preview: .text(linked), config: editor.typeStylePicker(selected: linked.id, canCreate: false)) {
+                            editor.detachTypeStyle()
+                        }
+                        .span(3)
                     }
-                    .span(2)
-                    NumberField(icon: "textformat.size", value: size, range: 1...2000) { v in update("Font Size", key: "fs") { $0.fontSize = v } }
-                        .help("Font size")
-                }
-                Columns {
-                    NumberField(icon: "arrow.up.and.down.text.horizontal", value: lineHeight.map { $0 == 0 ? 0 : $0 * 100 }, decimals: 0, suffix: lineHeight == 0 ? "" : "%", range: 0...1000) { v in
-                        update("Line Height", key: "lh") { $0.lineHeight = v / 100 }
+                    Columns { toggles; Color.clear.span(2) }
+                } else {
+                    Columns {
+                        FontFamilyMenu(family: family) { f in update("Font") { $0.fontFamily = f } }.span(3)
                     }
-                    .help("Line height (0 = auto)")
-                    NumberField(icon: "character.cursor.ibeam", value: spacing, decimals: 2, range: -100...1000, step: 0.1) { v in
-                        update("Letter Spacing", key: "ls") { $0.letterSpacing = v }
+                    Columns {
+                        FieldMenu(title: weight.map { TextLayout.weightName($0) } ?? "Mixed", options: TextLayout.weights, selection: weight) { w in
+                            update("Font Weight") { $0.weight = w }
+                        }
+                        .span(2)
+                        NumberField(icon: "textformat.size", value: size, range: 1...2000) { v in update("Font Size", key: "fs") { $0.fontSize = v } }
+                            .help("Font size")
                     }
-                    .help("Letter spacing")
-                    IconToggles(items: [
-                        (style { $0.italic } as? Bool == true, "italic", "Italic", { update("Italic") { $0.italic.toggle() } }),
-                        (style { $0.underline } as? Bool == true, "underline", "Underline", { update("Underline") { $0.underline.toggle() } }),
-                    ])
+                    Columns {
+                        NumberField(icon: "arrow.up.and.down.text.horizontal", value: lineHeight.map { $0 == 0 ? 0 : $0 * 100 }, decimals: 0, suffix: lineHeight == 0 ? "" : "%", range: 0...1000) { v in
+                            update("Line Height", key: "lh") { $0.lineHeight = v / 100 }
+                        }
+                        .help("Line height (0 = auto)")
+                        NumberField(icon: "character.cursor.ibeam", value: spacing, decimals: 2, range: -100...1000, step: 0.1) { v in
+                            update("Letter Spacing", key: "ls") { $0.letterSpacing = v }
+                        }
+                        .help("Letter spacing")
+                        toggles
+                    }
                 }
                 Columns {
                     IconSegments(options: [(TextAlign.left, "text.alignleft", "Align Left"), (.center, "text.aligncenter", "Align Center"), (.right, "text.alignright", "Align Right")],
@@ -711,7 +730,7 @@ private struct FillSection: View {
                             ColorField(color: entry.color) { c in
                                 let uses = entry.uses
                                 editor.updateSelection(key: "selcolor\(i)", name: "Fill Color") { n in
-                                    for f in uses[n.id] ?? [] where f < n.fills.count { n.fills[f].color = c }
+                                    for f in uses[n.id] ?? [] where f < n.fills.count { n.fills[f].color = c; n.fills[f].styleID = nil }
                                 }
                             }
                         }
@@ -749,8 +768,9 @@ extension Paint {
     /// Equatable projection without identity, for "are these fills the same" checks.
     struct Key: Equatable {
         let kind: PaintKind, color: RGBA, stops: [GradientStop], angle: Double, enabled: Bool
-        let image: UUID?, mode: ImageFillMode?, scale: Double?
+        let image: UUID?, mode: ImageFillMode?, scale: Double?, style: UUID?
         init(_ p: Paint) {
+            style = p.styleID
             kind = p.kind; color = p.color; stops = p.stops; angle = p.angle; enabled = p.isEnabled
             image = p.imageRef; mode = p.imageMode; scale = p.imageScale
         }
@@ -792,11 +812,19 @@ private struct PaintRow: View {
     }
 
     var body: some View {
+        let _ = editor.contentVersion
         VStack(spacing: DS.rowGap) {
             Columns {
                 Group {
                     if paint.kind == .solid {
-                        ColorField(color: paint.color) { c in update("Fill Color", key: "c") { $0.color = c } }
+                        if let style = editor.styles.color(paint.styleID) {
+                            LinkedStyleField(name: style.name, preview: .color(style.color), config: editor.fillStylePicker(index, selected: style.id)) {
+                                editor.detachFillStyle(index)
+                            }
+                        } else {
+                            ColorField(color: paint.color, onChange: { c in update("Fill Color", key: "c") { $0.color = c } },
+                                       accessory: AnyView(StylesButton(config: editor.fillStylePicker(index, selected: nil))))
+                        }
                     } else if paint.kind == .image {
                         ImageFillField(editor: editor, paint: paint, index: index)
                     } else {
@@ -820,6 +848,7 @@ private struct PaintRow: View {
                             if kind == .image && paint.imageRef == nil { editor.chooseImageFill(index: index); return }
                             update("Fill Type") { p in
                                 p.kind = kind
+                                if kind != .solid { p.styleID = nil }
                                 if kind != .solid && kind != .image && p.stops.count < 2 {
                                     p.stops = [GradientStop(position: 0, color: p.color.withAlpha(1)), GradientStop(position: 1, color: p.color.withAlpha(0))]
                                 }
@@ -919,9 +948,19 @@ private struct StrokeRow: View {
     }
 
     var body: some View {
+        let _ = editor.contentVersion
         VStack(spacing: DS.rowGap) {
             Columns {
-                ColorField(color: stroke.color) { c in update("Stroke Color", key: "c") { $0.color = c } }
+                Group {
+                    if let style = editor.styles.color(stroke.styleID) {
+                        LinkedStyleField(name: style.name, preview: .color(style.color), config: editor.strokeStylePicker(index, selected: style.id)) {
+                            editor.detachStrokeStyle(index)
+                        }
+                    } else {
+                        ColorField(color: stroke.color, onChange: { c in update("Stroke Color", key: "c") { $0.color = c } },
+                                   accessory: AnyView(StylesButton(config: editor.strokeStylePicker(index, selected: nil))))
+                    }
+                }
                     .opacity(stroke.isEnabled ? 1 : 0.5)
                     .span(2)
                 rowActions(isEnabled: stroke.isEnabled, kind: "Stroke",
@@ -996,25 +1035,37 @@ private struct EffectsSection: View {
     var body: some View {
         let shadows = nodes.first?.shadows ?? []
         let layerBlur = nodes.first?.layerBlur, backgroundBlur = nodes.first?.backgroundBlur
-        InspectorSection("Effects", isEmpty: shadows.isEmpty && layerBlur == nil && backgroundBlur == nil) {
-            Menu {
-                Button("Drop Shadow") { editor.updateSelection(key: "", name: "Add Shadow") { $0.shadows.append(Shadow()) } }
-                Button("Inner Shadow") { editor.updateSelection(key: "", name: "Add Shadow") { $0.shadows.append(Shadow(x: 0, y: 2, blur: 4, isInner: true)) } }
-                Divider()
-                // A layer carries one of each blur, so a kind that is already there is unavailable.
-                Button("Layer Blur") { editor.updateSelection(key: "", name: "Add Layer Blur") { $0.layerBlur = Blur() } }
-                    .disabled(layerBlur != nil)
-                Button("Background Blur") { editor.updateSelection(key: "", name: "Add Background Blur") { $0.backgroundBlur = Blur() } }
-                    .disabled(backgroundBlur != nil || nodes.first?.supportsBackgroundBlur == false)
-            } label: {
-                CircleIcon()
+        let _ = editor.contentVersion
+        let linked = common(nodes) { $0.effectStyleID }.flatMap { $0 }.flatMap { editor.styles.effect($0) }
+        let hasEffects = !shadows.isEmpty || layerBlur != nil || backgroundBlur != nil
+        InspectorSection("Effects", isEmpty: !hasEffects && linked == nil) {
+            HStack(spacing: DS.xs) {
+                StylesButton(config: editor.effectStylePicker(selected: linked?.id, canCreate: hasEffects && linked == nil))
+                if linked == nil {
+                    Menu {
+                        Button("Drop Shadow") { editor.updateSelection(key: "", name: "Add Shadow") { $0.shadows.append(Shadow()) } }
+                        Button("Inner Shadow") { editor.updateSelection(key: "", name: "Add Shadow") { $0.shadows.append(Shadow(x: 0, y: 2, blur: 4, isInner: true)) } }
+                        Divider()
+                        // A layer carries one of each blur, so a kind that is already there is unavailable.
+                        Button("Layer Blur") { editor.updateSelection(key: "", name: "Add Layer Blur") { $0.layerBlur = Blur() } }
+                            .disabled(layerBlur != nil)
+                        Button("Background Blur") { editor.updateSelection(key: "", name: "Add Background Blur") { $0.backgroundBlur = Blur() } }
+                            .disabled(backgroundBlur != nil || nodes.first?.supportsBackgroundBlur == false)
+                    } label: {
+                        CircleIcon()
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .help("Add Effect")
+                }
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .help("Add Effect")
         } content: {
-            if !shadows.isEmpty || layerBlur != nil || backgroundBlur != nil {
+            if let linked {
+                LinkedStyleField(name: linked.name, preview: .effect(linked), config: editor.effectStylePicker(selected: linked.id, canCreate: false)) {
+                    editor.detachEffectStyle()
+                }
+            } else if !shadows.isEmpty || layerBlur != nil || backgroundBlur != nil {
                 VStack(spacing: DS.lg) {
                     ForEach(Array(shadows.enumerated()), id: \.element.id) { i, shadow in
                         ShadowRow(editor: editor, index: i, shadow: shadow)

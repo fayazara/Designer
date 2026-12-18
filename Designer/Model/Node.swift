@@ -95,6 +95,9 @@ nonisolated struct Paint: Codable, Equatable, Identifiable, Sendable {
     var imageRef: UUID?
     var imageMode: ImageFillMode?
     var imageScale: Double?
+    /// The colour style this solid fill follows; nil when it holds its own colour. Optional so
+    /// older documents still decode.
+    var styleID: UUID?
 
     init(_ color: RGBA) { self.color = color }
 
@@ -119,6 +122,8 @@ nonisolated struct Stroke: Codable, Equatable, Identifiable, Sendable {
     /// butt and miter for shapes). Optional so older documents still decode.
     var cap: StrokeCap? = nil
     var join: StrokeJoin? = nil
+    /// The colour style this stroke follows; nil when it holds its own colour.
+    var styleID: UUID? = nil
 
     func resolvedCap(pathBased: Bool) -> StrokeCap { cap ?? (pathBased ? .round : .butt) }
     func resolvedJoin(pathBased: Bool) -> StrokeJoin { join ?? (pathBased ? .round : .miter) }
@@ -434,6 +439,10 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
 
     var text: String?
     var textStyle: TextStyle?
+    /// Shared text and effect styles this layer follows (see `StyleLibrary`). Optional so older
+    /// documents still decode.
+    var textStyleID: UUID?
+    var effectStyleID: UUID?
 
     var imageRef: UUID?
     var lockAspect = false

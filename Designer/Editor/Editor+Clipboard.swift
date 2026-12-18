@@ -9,6 +9,9 @@ nonisolated struct ClipboardPayload: Codable {
     var nodes: [Node]
     var roots: [UUID]
     var assets: [String: Data]
+    /// The shared styles the nodes use, so they survive a paste into another document.
+    /// Optional so payloads from older versions still decode.
+    var styles: StyleLibrary?
 }
 
 extension Editor {
@@ -24,7 +27,8 @@ extension Editor {
                 for ref in n.assetRefs { if let data = document.assets[ref] { assets[ref.uuidString] = data } }
             }
         }
-        let payload = ClipboardPayload(nodes: nodes, roots: ids, assets: assets)
+        let used = document.stylesUsed(by: nodes)
+        let payload = ClipboardPayload(nodes: nodes, roots: ids, assets: assets, styles: used.isEmpty ? nil : used)
         let board = NSPasteboard.general
         board.clearContents()
         if let data = try? JSONEncoder().encode(payload) { board.setData(data, forType: .designerNodes) }
@@ -99,7 +103,7 @@ extension Editor {
         selection = [n.id]
     }
 
-    private func pastePayload(_ payload: ClipboardPayload) {
+    func pastePayload(_ payload: ClipboardPayload) {
         // Fresh IDs for every pasted node.
         var map: [UUID: UUID] = [:]
         for n in payload.nodes { map[n.id] = UUID() }
@@ -141,12 +145,15 @@ extension Editor {
         let pi = pageIndex
         perform("Paste") { doc in
             for (k, v) in newAssets { doc.assets[k] = v }
+            // Styles come along by id; one this document already has keeps its own value.
+            if let styles = payload.styles { doc.merge(styles: styles) }
             for (_, n) in nodes { doc.nodes[n.id] = n }
             for r in roots {
                 doc.insert(doc.nodes[r]!, parent: parent, pageIndex: pi)
                 doc.translate(r, dx: offset.x, dy: offset.y)
                 doc.refreshAncestorGroups(of: r)
             }
+            doc.syncStyles()
         }
         selection = Set(roots)
     }

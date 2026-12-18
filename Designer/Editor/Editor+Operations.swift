@@ -252,6 +252,8 @@ extension Editor {
             }
             n.layerBlur?.radius *= k
             n.backgroundBlur?.radius *= k
+            // Scaled values no longer match a shared style, so the layer lets go of it.
+            if k != 1 { n.effectStyleID = nil; n.textStyleID = nil }
             if n.kind == .text, var style = n.textStyle {
                 style.fontSize *= k
                 style.letterSpacing *= k
