@@ -150,6 +150,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var pathControlHover: PathControl?
     var rotationLabel: String?
     var lastMouseEvent: NSEvent?
+    var rulers = RulerState()
 
     // Text editing
     var textView: CanvasTextView?

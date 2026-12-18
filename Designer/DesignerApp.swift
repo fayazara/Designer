@@ -93,6 +93,7 @@ struct DesignerCommands: Commands {
                 .keyboardShortcut("'", modifiers: .command)
             Toggle("Snap to Pixel Grid", isOn: Binding(get: { editor?.snapToPixels ?? true }, set: { editor?.snapToPixels = $0 }))
                 .keyboardShortcut("'", modifiers: [.command, .shift])
+            Toggle("Rulers", isOn: Binding(get: { editor?.showRulers ?? false }, set: { editor?.showRulers = $0 }))
             Toggle("Inspector", isOn: Binding(get: { editor?.isInspectorPresented ?? true }, set: { editor?.isInspectorPresented = $0 }))
                 .keyboardShortcut("i", modifiers: [.command, .option])
             Divider()

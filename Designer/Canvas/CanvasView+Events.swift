@@ -21,6 +21,7 @@ extension CanvasView {
             NSCursor.closedHand.set()
             return
         }
+        if beginGuideInteraction(screen: screen) { return }
 
         switch editor.tool {
         case .move:
@@ -46,6 +47,7 @@ extension CanvasView {
         let screen = screenPoint(event)
         let page = editor.camera.toPage(screen)
         let flags = event.modifierFlags
+        if rulers.drag != nil { updateGuideDrag(screen: screen); return }
         autoscrollIfNeeded(event)
 
         switch gesture {
@@ -91,6 +93,12 @@ extension CanvasView {
 
     override func mouseUp(with event: NSEvent) {
         lastMouseEvent = event
+        if rulers.drag != nil {
+            finishGuideDrag()
+            updateHover(event)
+            updateCursor()
+            return
+        }
         let page = pagePoint(event)
         switch gesture {
         case .panning:
@@ -175,6 +183,8 @@ extension CanvasView {
 
     override func mouseExited(with event: NSEvent) {
         editor.hoveredID = nil
+        rulers.hoveredGuide = nil
+        rulers.measureTarget = nil
         penPointer = nil
         pathHover = nil
         pathControlHover = nil
@@ -203,6 +213,7 @@ extension CanvasView {
     }
 
     func updateHover(_ event: NSEvent) {
+        updateRulerHover()
         guard editor.tool == .move, textView == nil, case .idle = gesture else {
             if editor.hoveredID != nil { editor.hoveredID = nil }
             return
@@ -692,6 +703,7 @@ extension CanvasView {
         switch editor.tool {
         case .move:
             guard let e = lastMouseEvent ?? NSApp.currentEvent, window != nil else { NSCursor.arrow.set(); return }
+            if let cursor = guideHoverCursor { cursor.set(); return }
             let screen = convert(e.locationInWindow, from: nil)
             if let cursor = pathEditCursor(screen: screen) { cursor.set(); return }
             if arcHandleHit(screen) != nil { NSCursor.pointingHand.set(); return }
@@ -739,6 +751,7 @@ extension CanvasView {
 
         switch code {
         case 53:  // escape
+            if rulers.drag != nil { rulers.drag = nil; needsDisplay = true; return }
             if case .idle = gesture {} else { editor.cancelGesture(); gesture = .idle; guides = []; marqueeRect = nil; needsDisplay = true; return }
             if editor.editingPathID != nil { editor.editingPathID = nil; return }
             if editor.tool != .move { editor.tool = .move; return }
@@ -810,6 +823,7 @@ extension CanvasView {
             case "l": editor.tool = .arrow; return
             case "p": editor.tool = .pencil; return
             case "a": editor.frameSelection(); return
+            case "r": editor.showRulers.toggle(); return
             default: break
             }
         }
@@ -846,6 +860,7 @@ extension CanvasView {
         super.flagsChanged(with: event)
         if editor.tool == .pen { penFlags = event.modifierFlags; needsDisplay = true; updateCursor() }
         if editor.editingPathID != nil { needsDisplay = true; updateCursor() }   // ⌘ turns Move into Bend.
+        if case .translating = gesture { needsDisplay = true }   // ⌥ shows distances to the frame edges.
         if let e = lastMouseEvent, NSEvent.pressedMouseButtons & 1 == 1 {
             // Re-run the drag with the new modifiers (shift-constrain, alt-from-centre…).
             if let synthetic = NSEvent.mouseEvent(with: .leftMouseDragged, location: e.locationInWindow, modifierFlags: event.modifierFlags,

@@ -148,6 +148,14 @@ final class Editor {
     var scaleBase: CGRect?
     var snapToPixels = true
     var showPixelGrid = true
+    /// Rulers along the canvas edges (⇧R). Remembered across launches.
+    var showRulers = UserDefaults.standard.bool(forKey: "canvas.showRulers") {
+        didSet {
+            guard oldValue != showRulers else { return }
+            UserDefaults.standard.set(showRulers, forKey: "canvas.showRulers")
+            invalidateCanvas()
+        }
+    }
 
     @ObservationIgnored var camera = Camera() {
         didSet { if zoomLevel != camera.zoom { zoomLevel = camera.zoom }; invalidateCanvas() }

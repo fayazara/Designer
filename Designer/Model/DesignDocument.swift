@@ -6,6 +6,8 @@ nonisolated struct Page: Codable, Identifiable, Equatable, Sendable {
     var name: String
     var rootIDs: [UUID] = []
     var background = RGBA(hex: "F5F5F5")!
+    /// Ruler guides; optional so older documents (which have none) still decode.
+    var guides: [Guide]?
 }
 
 /// The whole file: pages, a flat node table and shared image assets.

@@ -12,6 +12,9 @@ struct SnapGuide {
 /// collected once when a gesture starts.
 struct SnapEngine {
     private(set) var boxes: [CGRect] = []
+    /// Ruler guides: vertical ones snap x edges, horizontal ones snap y edges.
+    private(set) var guideXs: [CGFloat] = []
+    private(set) var guideYs: [CGFloat] = []
 
     init(editor: Editor, excluding: Set<UUID>) {
         let doc = editor.document
@@ -27,6 +30,7 @@ struct SnapEngine {
             }
         }
         walk(editor.currentPage.rootIDs)
+        for g in editor.snappableGuides { if g.vertical { guideXs.append(g.position) } else { guideYs.append(g.position) } }
     }
 
     /// Adds single points (path anchors) as snap targets.
@@ -52,6 +56,18 @@ struct SnapEngine {
                     let d = c - by[i]
                     if abs(d) < threshold, bestY == nil || abs(d) < abs(bestY!) { bestY = d }
                 }
+            }
+        }
+        for c in guideXs {
+            for i in xs {
+                let d = c - bx[i]
+                if abs(d) < threshold, bestX == nil || abs(d) < abs(bestX!) { bestX = d }
+            }
+        }
+        for c in guideYs {
+            for i in ys {
+                let d = c - by[i]
+                if abs(d) < threshold, bestY == nil || abs(d) < abs(bestY!) { bestY = d }
             }
         }
         let dx = bestX ?? 0, dy = bestY ?? 0
