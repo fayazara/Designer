@@ -814,6 +814,7 @@ extension CanvasView {
         case "l": editor.tool = .line
         case "p": editor.tool = .pen
         case "t": editor.tool = .text
+        case "k": if !editor.selection.isEmpty { editor.isScalePanelOpen.toggle() }
         case "=", "+": editor.zoomIn()
         case "-": editor.zoomOut()
         default: super.keyDown(with: event)

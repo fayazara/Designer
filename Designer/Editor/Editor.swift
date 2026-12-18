@@ -139,6 +139,13 @@ final class Editor {
     var renamingLayerID: UUID?
     var isExportSheetPresented = false
     var isInspectorPresented = true
+    /// The Scale panel (K): uniform scaling that also scales strokes, radii, effects and text.
+    var isScalePanelOpen = false { didSet { if isScalePanelOpen != oldValue { scaleBase = selectionBounds } } }
+    /// Where scaling pivots, as a unit point in the selection bounds (0,0 = top left).
+    var scaleAnchor = CGPoint(x: 0, y: 0)
+    /// Selection bounds when the Scale panel opened (or the selection last changed); the scale
+    /// factor is shown relative to this so undo and repeated edits stay consistent.
+    var scaleBase: CGRect?
     var snapToPixels = true
     var showPixelGrid = true
 
@@ -279,6 +286,8 @@ final class Editor {
         }
         if let editing = editingPathID, !selection.contains(editing) { editingPathID = nil }
         selectedPathPoints = []
+        if selection.isEmpty { isScalePanelOpen = false }
+        scaleBase = selectionBounds
         invalidateCanvas()
     }
 

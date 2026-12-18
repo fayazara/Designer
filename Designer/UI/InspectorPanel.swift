@@ -28,6 +28,7 @@ struct InspectorPanel: View {
                     }
                     AlignSection(editor: editor, count: nodes.count)
                     LayoutSection(editor: editor, nodes: nodes)
+                    if editor.isScalePanelOpen { ScaleSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }
                     GroupDivider()
                     LayerSection(editor: editor, nodes: nodes)
@@ -230,6 +231,10 @@ private struct LayoutSection: View {
         let locked = single?.lockAspect ?? false
 
         InspectorSection(single.map { $0.kind.displayName } ?? "\(nodes.count) Layers") {
+            HeaderIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Scale (K)", isOn: editor.isScalePanelOpen) {
+                editor.isScalePanelOpen.toggle()
+            }
+        } content: {
             VStack(spacing: DS.rowGap) {
                 Columns {
                     NumberField(label: "X", value: x) { editor.setPosition(x: $0, y: nil) }
@@ -261,6 +266,131 @@ private struct LayoutSection: View {
                 if nodes.allSatisfy({ $0.kind == .frame }) { FrameRow(editor: editor, nodes: nodes) }
             }
         }
+    }
+}
+
+// MARK: - Scale
+
+/// Uniform scaling (K): width, height and a scale factor that also scale strokes, corner radii,
+/// effects and text, plus the point the scale pivots around.
+private struct ScaleSection: View {
+    @Bindable var editor: Editor
+    let nodes: [Node]
+
+    static let presets: [Double] = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]
+
+    var body: some View {
+        let _ = editor.contentVersion
+        let box = editor.selectionBounds ?? .zero
+        InspectorSection("Scale") {
+            CloseButton { editor.isScalePanelOpen = false }
+        } content: {
+            VStack(alignment: .leading, spacing: DS.rowGap) {
+                Columns(count: 2) {
+                    NumberField(label: "W", value: box.width, range: 0.01...100_000) { editor.setScaledSize(width: $0, height: nil) }
+                    NumberField(label: "H", value: box.height, range: 0.01...100_000) { editor.setScaledSize(width: nil, height: $0) }
+                }
+                HStack(alignment: .top, spacing: DS.column) {
+                    VStack(alignment: .leading, spacing: DS.xs) {
+                        Text("Scale").font(DS.labelFont).foregroundStyle(DS.secondary)
+                        HStack(spacing: DS.xs) {
+                            NumberField(icon: "arrow.up.left.and.arrow.down.right", value: editor.scaleFactor, decimals: 2, suffix: "x", range: 0.01...1000, step: 0.1) {
+                                editor.setScaleFactor($0)
+                            }
+                            Menu {
+                                ForEach(Self.presets, id: \.self) { f in
+                                    Button(formatNumber(f, decimals: 2) + "x") { editor.setScaleFactor(f) }
+                                }
+                            } label: {
+                                Image(icon: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(DS.secondary)
+                                    .frame(width: 24, height: DS.fieldHeight)
+                                    .fieldChrome()
+                                    .contentShape(Rectangle())
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.plain)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("Scale presets")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: DS.xs) {
+                        Text("Anchor").font(DS.labelFont).foregroundStyle(DS.secondary)
+                        AnchorGrid(anchor: editor.scaleAnchor) { editor.scaleAnchor = $0 }
+                    }
+                    .frame(width: 84)
+                }
+                Text("Scales strokes, corners, effects and text with the layers.")
+                    .font(DS.captionFont)
+                    .foregroundStyle(DS.tertiary)
+            }
+        }
+    }
+}
+
+private struct CloseButton: View {
+    let action: () -> Void
+    var body: some View { HeaderIconButton(symbol: "xmark", help: "Close Scale (K)", action: action) }
+}
+
+/// A small borderless icon button for a section header.
+private struct HeaderIconButton: View {
+    let symbol: String
+    let help: String
+    var isOn = false
+    let action: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: action) {
+            Image(icon: symbol).font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isOn ? Color.accentColor : hovering ? Color.primary : DS.secondary)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: DS.radiusSM, style: .continuous)
+                    .fill(isOn ? Color.accentColor.opacity(0.13) : hovering ? DS.fieldFillHover : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
+/// A 3×3 grid of points to pick the scale pivot.
+private struct AnchorGrid: View {
+    var anchor: CGPoint
+    var onSelect: (CGPoint) -> Void
+
+    private static let names = [["top left", "top", "top right"], ["left", "centre", "right"], ["bottom left", "bottom", "bottom right"]]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<3, id: \.self) { row in
+                HStack(spacing: 0) {
+                    ForEach(0..<3, id: \.self) { col in
+                        let p = CGPoint(x: Double(col) / 2, y: Double(row) / 2)
+                        let on = abs(anchor.x - p.x) < 0.01 && abs(anchor.y - p.y) < 0.01
+                        Button { onSelect(p) } label: {
+                            ZStack {
+                                if on {
+                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous).fill(Color.accentColor).frame(width: 9, height: 9)
+                                } else {
+                                    Circle().fill(DS.tertiary).frame(width: 3, height: 3)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Scale from \(Self.names[row][col])")
+                    }
+                }
+            }
+        }
+        .padding(4)
+        .frame(height: 66)
+        .background(RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous).fill(DS.fieldFill))
+        .animation(.snappy(duration: 0.15), value: anchor)
     }
 }
 

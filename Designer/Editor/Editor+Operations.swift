@@ -176,6 +176,79 @@ extension Editor {
         for id in ids { doc.refreshAncestorGroups(of: id) }
     }
 
+    // MARK: Scale (K)
+
+    /// Current scale of the selection relative to `scaleBase`.
+    var scaleFactor: Double {
+        guard let base = scaleBase, let now = selectionBounds else { return 1 }
+        if base.width > 0.0001 { return now.width / base.width }
+        if base.height > 0.0001 { return now.height / base.height }
+        return 1
+    }
+
+    /// Scales the selection so it is `factor` × its size when the Scale panel opened.
+    func setScaleFactor(_ factor: Double) {
+        guard factor > 0 else { return }
+        scaleSelection(by: factor / max(scaleFactor, 0.0001))
+    }
+
+    /// Scales the selection to a new width or height, keeping proportions.
+    func setScaledSize(width: Double?, height: Double?) {
+        guard let box = selectionBounds else { return }
+        if let width, box.width > 0.0001 { scaleSelection(by: width / box.width) }
+        else if let height, box.height > 0.0001 { scaleSelection(by: height / box.height) }
+    }
+
+    /// Uniformly scales the selection by `k` about `scaleAnchor`.
+    func scaleSelection(by k: Double) {
+        guard k.isFinite, k > 0, abs(k - 1) > 1e-9, let box = selectionBounds else { return }
+        let anchor = CGPoint(x: box.minX + box.width * scaleAnchor.x, y: box.minY + box.height * scaleAnchor.y)
+        let ids = topLevelSelection
+        performCoalesced(key: "scale", name: "Scale", structure: false, affecting: ids) { doc in
+            Editor.scaleUniform(ids, by: k, about: anchor, in: &doc)
+        }
+    }
+
+    /// Scales layers and their subtrees by `k` about a page point. Unlike resizing, everything
+    /// with a size scales too: stroke widths and dashes, corner radii, shadow offsets and blur,
+    /// font size and letter spacing — so the result looks like a zoomed copy.
+    static func scaleUniform(_ ids: [UUID], by k: Double, about anchor: CGPoint, in doc: inout DesignDocument) {
+        var groups: [UUID] = []
+        func apply(_ id: UUID) {
+            guard var n = doc.nodes[id] else { return }
+            let c = n.center
+            n.width = max(n.width * k, 0.01)
+            n.height = max(n.height * k, 0.01)
+            n.setCenter(anchor + (c - anchor) * k)
+            if n.isPathBased, var path = n.path {
+                path.points = path.points.map { $0.scaled(sx: k, sy: k) }
+                n.path = path
+            }
+            n.cornerRadius *= k
+            for i in n.strokes.indices {
+                n.strokes[i].width *= k
+                n.strokes[i].dash *= k
+            }
+            for i in n.shadows.indices {
+                n.shadows[i].x *= k
+                n.shadows[i].y *= k
+                n.shadows[i].blur *= k
+            }
+            if n.kind == .text, var style = n.textStyle {
+                style.fontSize *= k
+                style.letterSpacing *= k
+                n.textStyle = style
+                TextLayout.fit(&n)
+            }
+            if n.kind == .group { groups.append(id) }
+            doc.nodes[id] = n
+            for child in n.childIDs { apply(child) }
+        }
+        for id in ids { apply(id) }
+        for g in groups.reversed() { doc.fitGroup(g) }
+        for id in ids { doc.refreshAncestorGroups(of: id) }
+    }
+
     func setRotation(_ degrees: Double) {
         guard selection.count == 1, let n = selectedNodes.first else { return }
         let delta = normalizeDegrees(degrees - n.rotation)
