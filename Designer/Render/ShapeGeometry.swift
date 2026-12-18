@@ -25,64 +25,97 @@ nonisolated enum ShapeGeometry {
         }
     }
 
-    /// A vector outline, contour by contour. With a corner radius, sharp corners are rounded
-    /// like Figma's vector corner radius: only corners where both neighbouring segments are
-    /// straight are rounded; endpoints of open contours and curve joints stay as drawn. Each
-    /// corner's radius shrinks so its arc never takes more than half of either neighbour.
+    /// Round the rendered outline only. The original anchors and controls remain editable.
     static func vector(_ v: VectorPath, cornerRadius: CGFloat = 0) -> CGPath {
         let path = CGMutablePath()
         let closed = v.isClosedContour
-        for r in v.contours {
-            addContour(Array(v.points[r]), closed: closed, cornerRadius: cornerRadius, to: path)
+        for range in v.contours {
+            let points = Array(v.points[range])
+            guard let first = points.first else { continue }
+            if cornerRadius > 0.01, cornerRadius.isFinite, points.count > 2 {
+                roundedContour(points, closed: closed, radius: cornerRadius, to: path)
+            } else {
+                path.move(to: first.p)
+                for i in 1..<points.count {
+                    Cubic(from: points[i - 1], to: points[i]).append(to: path)
+                }
+                if closed { Cubic(from: points[points.count - 1], to: first).append(to: path) }
+            }
+            if closed { path.closeSubpath() }
         }
         return path
     }
 
-    private static func addContour(_ pts: [PathPoint], closed: Bool, cornerRadius: CGFloat, to path: CGMutablePath) {
-        let n = pts.count
-        guard n > 0 else { return }
-
-        struct Corner { var entry: CGPoint; var radius: CGFloat }
-        func corner(_ i: Int) -> Corner? {
-            guard cornerRadius > 0.01, n > 2, closed || (i > 0 && i < n - 1) else { return nil }
-            let a = pts[(i - 1 + n) % n], b = pts[i], c = pts[(i + 1) % n]
-            guard !b.isSmooth, a.outC == nil, c.inC == nil else { return nil }
-            let u = a.p - b.p, w = c.p - b.p
-            let lu = u.length, lw = w.length
-            guard lu > 0.001, lw > 0.001 else { return nil }
-            let cosTheta = max(-1, min(1, (u.x * w.x + u.y * w.y) / (lu * lw)))
-            let half = acos(cosTheta) / 2
-            let t = tan(half)
-            guard half > 0.001, t.isFinite, t < 1e4 else { return nil }   // folded back or collinear
-            let d = min(cornerRadius / t, min(lu, lw) / 2)
-            guard d > 0.001 else { return nil }
-            return Corner(entry: b.p + u * (d / lu), radius: d * t)
+    private static func roundedContour(_ points: [PathPoint], closed: Bool, radius: CGFloat, to path: CGMutablePath) {
+        // An explicit return to the first point before Z adds an empty edge.
+        // Skip only constant segments, preserving loops with coincident endpoints.
+        var edges: [Cubic] = []
+        edges.reserveCapacity(points.count)
+        for i in 0..<(closed ? points.count : points.count - 1) {
+            let edge = Cubic(from: points[i], to: points[(i + 1) % points.count])
+            if edge.p0 != edge.p3 || edge.c1 != edge.p0 || edge.c2 != edge.p0 { edges.append(edge) }
         }
-        let corners = (0..<n).map(corner)
+        guard !edges.isEmpty else { path.move(to: points[0].p); return }
+        let n = closed ? edges.count : edges.count + 1
+        let lengths = edges.map { $0.arcLength(to: 0.5) + $0.reversed.arcLength(to: 0.5) }
+        var trims = [CGFloat](repeating: 0, count: n)
+        for i in (closed ? 0 : 1)..<(closed ? n : n - 1) {
+            let prev = (i + n - 1) % n
+            let incoming = edges[prev], outgoing = edges[i]
+            guard let u = incoming.endDirection, let v = outgoing.startDirection else { continue }
+            // tan(turn / 2). Collinear smooth joins and exact reversals have no fillet.
+            let sum = (u + v).length, difference = (u - v).length
+            guard sum > 1e-5, difference > 1e-5 else { continue }
+            let straight = incoming.isLine && outgoing.isLine
+            // A sharp turn on a curved side can otherwise swallow a whole lobe.
+            let distance = radius * (straight ? difference / sum : min(2, difference / sum))
+            trims[i] = min(distance, lengths[prev], lengths[i])
+        }
 
-        func segment(to i: Int) {
-            let a = pts[(i - 1 + n) % n], b = pts[i]
-            if let k = corners[i] {
-                path.addLine(to: k.entry)
-                path.addArc(tangent1End: b.p, tangent2End: pts[(i + 1) % n].p, radius: k.radius)
-            } else if a.outC != nil || b.inC != nil {
-                path.addCurve(to: b.p, control1: a.outC ?? a.p, control2: b.inC ?? b.p)
-            } else {
-                path.addLine(to: b.p)
+        // Share space between adjacent corners. An acute corner can use spare length
+        // on a straight side, while each curve keeps its own half for the other end.
+        let requested = trims
+        for i in edges.indices {
+            let j = (i + 1) % n
+            let total = requested[i] + requested[j]
+            if !edges[i].isLine {
+                trims[i] = min(trims[i], lengths[i] / 2)
+                trims[j] = min(trims[j], lengths[i] / 2)
+            } else if total > lengths[i] {
+                let scale = lengths[i] / total
+                trims[i] = min(trims[i], requested[i] * scale)
+                trims[j] = min(trims[j], requested[j] * scale)
             }
         }
-        if closed, n > 2, let k = corners[0] {
-            // Start on the far side of the first corner's arc, so the arc closes the loop.
-            let b = pts[0].p, w = pts[1].p - b
-            let d = (k.entry - b).length
-            path.move(to: b + w * (d / w.length))
-        } else {
-            path.move(to: pts[0].p)
+
+        let cuts = edges.indices.map { i in
+            let edge = edges[i], length = lengths[i]
+            let start = edge.parameter(distance: trims[i], length: length)
+            // Measure from the nearer endpoint to avoid subtracting two long,
+            // nearly equal lengths for small radii on long curves.
+            let end = 1 - edge.reversed.parameter(distance: trims[(i + 1) % n], length: length)
+            return (start: start, end: max(start, end))
         }
-        for i in 1..<max(1, n) where i < n { segment(to: i) }
-        if closed && n > 2 {
-            segment(to: 0)
-            path.closeSubpath()
+        let pieces = edges.indices.map { edges[$0].portion(from: cuts[$0].start, to: cuts[$0].end) }
+        path.move(to: pieces[0].p0)
+        for i in pieces.indices {
+            let j = (i + 1) % n
+            let left = pieces[i]
+            left.append(to: path)
+            guard trims[j] > 0 else { continue }
+            let right = pieces[j]
+            if edges[i].isLine && edges[j].isLine,
+               let u = edges[i].endDirection, let v = edges[j].startDirection {
+                let r = trims[j] * (u + v).length / (u - v).length
+                path.addArc(tangent1End: edges[j].p0, tangent2End: edges[j].p3, radius: r)
+            } else {
+                // Match the tangents at the actual cuts, including on concave joins.
+                // Use the circular arc cubic handle length expressed in chord and turn.
+                let u = edges[i].direction(at: cuts[i].end), v = edges[j].direction(at: cuts[j].start)
+                let chord = right.p0 - left.p3
+                let handle = chord.length * (2 / 3) / (1 + (u + v).length / 2)
+                path.addCurve(to: right.p0, control1: left.p3 + u * handle, control2: right.p0 - v * handle)
+            }
         }
     }
 
@@ -219,5 +252,69 @@ nonisolated enum ShapeGeometry {
             return left.dropLast() + right
         }
         return [a, b]
+    }
+}
+
+private nonisolated extension Cubic {
+    func append(to path: CGMutablePath) {
+        if isLine { path.addLine(to: p3) }
+        else { path.addCurve(to: p3, control1: c1, control2: c2) }
+    }
+
+    // SVGs and pen paths often place the first control directly on its anchor.
+    // The first distinct control gives the limiting tangent in that case.
+    var startDirection: CGPoint? { unit(c1 - p0) ?? unit(c2 - p0) ?? unit(p3 - p0) }
+    var endDirection: CGPoint? { unit(p3 - c2) ?? unit(p3 - c1) ?? unit(p3 - p0) }
+
+    private func unit(_ d: CGPoint) -> CGPoint? {
+        let size = d.length
+        return size > 1e-9 ? d / size : nil
+    }
+
+    private func derivative(_ t: CGFloat) -> CGPoint {
+        let s = 1 - t
+        return ((c1 - p0) * (s * s) + (c2 - c1) * (2 * s * t) + (p3 - c2) * (t * t)) * 3
+    }
+
+    func direction(at t: CGFloat) -> CGPoint {
+        if isLine { return unit(p3 - p0) ?? .zero }
+        return unit(derivative(t)) ?? (t < 0.5 ? startDirection : endDirection) ?? .zero
+    }
+
+    var reversed: Cubic { Cubic(p3, c2, c1, p0, isLine: isLine) }
+
+    // Five-point Gauss–Legendre integration measures distance along the curve.
+    func arcLength(to t: CGFloat) -> CGFloat {
+        if isLine { return p0.distance(to: p3) * t }
+        let m = t / 2
+        func pair(_ x: CGFloat) -> CGFloat {
+            derivative(m - m * x).length + derivative(m + m * x).length
+        }
+        return m * (0.5688888889 * derivative(m).length + 0.4786286705 * pair(0.5384693101)
+                    + 0.2369268851 * pair(0.9061798459))
+    }
+
+    func parameter(distance: CGFloat, length: CGFloat) -> CGFloat {
+        guard distance > 0 else { return 0 }
+        guard distance < length else { return 1 }
+        if isLine { return distance / length }
+        // Safeguarded Newton iteration also handles a stationary endpoint.
+        var lo: CGFloat = 0, hi: CGFloat = 1
+        var t = distance / length
+        for _ in 0..<20 {
+            let error = arcLength(to: t) - distance
+            if abs(error) < 1e-6 { break }
+            if error < 0 { lo = t } else { hi = t }
+            let speed = derivative(t).length
+            let next = speed > 1e-9 ? t - error / speed : lo
+            t = next > lo && next < hi ? next : (lo + hi) / 2
+        }
+        return t
+    }
+
+    func portion(from start: CGFloat, to end: CGFloat) -> Cubic {
+        if start == 0 && end == 1 { return self }
+        let prefix = end == 1 ? self : split(at: end).0
+        return start == 0 ? prefix : prefix.split(at: start / end).1
     }
 }

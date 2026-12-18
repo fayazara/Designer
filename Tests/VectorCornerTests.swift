@@ -2,7 +2,7 @@ import AppKit
 import Testing
 @testable import DesignerRendering
 
-/// Corner radius on vector paths: sharp straight-sided corners round, everything else stays.
+/// Corner radius on vector paths: round sharp joins while preserving smooth transitions.
 struct VectorCornerTests {
     /// Rasterises `path` filled black on white and returns a red-channel sampler.
     static func raster(_ path: CGPath, size: Int = 100) -> (CGPoint) -> UInt8 {
@@ -42,7 +42,7 @@ struct VectorCornerTests {
         #expect(red(CGPoint(x: 50, y: 12)) < 35)           // still touches the side midpoints
     }
 
-    @Test func openPathKeepsEndpointsAndCurvesSharp() {
+    @Test func openPathKeepsEndpointsAndRoundsLineToCurve() {
         let open = VectorPath(points: [PathPoint(CGPoint(x: 0, y: 70)), PathPoint(CGPoint(x: 50, y: 20)),
                                        PathPoint(CGPoint(x: 70, y: 100), inC: CGPoint(x: 70, y: 80))])
         let path = ShapeGeometry.vector(open, cornerRadius: 10)
@@ -59,8 +59,92 @@ struct VectorCornerTests {
         }
         #expect(points.first == CGPoint(x: 0, y: 70))
         #expect(points.last == CGPoint(x: 70, y: 100))
-        // The middle corner borders a curve, so it stays sharp: the anchor itself is on the path.
-        #expect(points.contains(CGPoint(x: 50, y: 20)))
+        #expect(!points.contains(CGPoint(x: 50, y: 20)))
+    }
+
+    // Mixed line/cubic outline from the original radius-23 regression. Includes
+    // zero-length endpoint handles, two smooth joins, and a tight concave notch.
+    static let mixed = VectorPath(points: [
+        PathPoint(CGPoint(x: 0, y: 125.711)),
+        PathPoint(CGPoint(x: 122, y: 3.711), outC: CGPoint(x: 122, y: 3.711)),
+        PathPoint(CGPoint(x: 323, y: 109.711), inC: CGPoint(x: 417.112, y: -30.646), outC: CGPoint(x: 228.888, y: 250.068)),
+        PathPoint(CGPoint(x: 228, y: 249.711), inC: CGPoint(x: 228, y: 249.711), outC: CGPoint(x: 228, y: 249.711)),
+        PathPoint(CGPoint(x: 394, y: 251.711), inC: CGPoint(x: 474.43, y: 123.499), outC: CGPoint(x: 313.57, y: 379.924)),
+        PathPoint(CGPoint(x: 126, y: 289.711), inC: CGPoint(x: 126, y: 289.711)),
+        PathPoint(CGPoint(x: 138, y: 96.711))
+    ], closed: true)
+
+    @Test func mixedOutlineRoundsOnlySharpJoins() {
+        let path = ShapeGeometry.vector(Self.mixed, cornerRadius: 23)
+        let stroke = path.copy(strokingWithWidth: 0.25, lineCap: .round, lineJoin: .round, miterLimit: 4)
+        for (i, anchor) in Self.mixed.points.enumerated() {
+            #expect(stroke.contains(anchor.p) == (i == 2 || i == 4), "join \(i)")
+        }
+        // Probe both sides of the notch to catch a missing curve or an excessive cut.
+        #expect(path.contains(CGPoint(x: 238, y: 240)))
+        #expect(!path.contains(CGPoint(x: 282, y: 205)))
+    }
+
+    @Test func explicitClosingLineDoesNotHideFirstCorner() {
+        var repeated = Self.mixed
+        repeated.points.append(Self.mixed.points[0])
+        #expect(ShapeGeometry.vector(repeated, cornerRadius: 23) == ShapeGeometry.vector(Self.mixed, cornerRadius: 23))
+    }
+
+    @Test func continuousCurveIsUnchanged() {
+        let smooth = VectorPath(points: [
+            PathPoint(.zero, outC: CGPoint(x: 25, y: 0)),
+            PathPoint(CGPoint(x: 50, y: 50), inC: CGPoint(x: 50, y: 20), outC: CGPoint(x: 50, y: 90)),
+            PathPoint(CGPoint(x: 100, y: 100))
+        ])
+        #expect(ShapeGeometry.vector(smooth, cornerRadius: 23) == ShapeGeometry.vector(smooth))
+    }
+
+    @Test func mixedOutlineExportsRoundedNotch() async throws {
+        _ = NSApplication.shared
+        var node = Node(kind: .path, name: "Vector", rect: CGRect(x: 0, y: 0, width: 410, height: 321))
+        node.path = Self.mixed
+        node.strokes = [Stroke(color: .black, width: 8.5, align: .center)]
+        node.cornerRadius = 23
+        var doc = DesignDocument()
+        doc.insert(node, parent: nil, pageIndex: 0)
+        let bounds = try #require(Exporter.bounds([node.id], in: doc))
+        let size = CGSize(width: ceil(bounds.width), height: ceil(bounds.height))
+        for format in [ExportFormat.png, .svg, .pdf] {
+            let data = try #require(Exporter.data(ids: [node.id], document: doc, format: format, scale: 1))
+            let ctx = try #require(CGContext(data: nil, width: Int(size.width), height: Int(size.height),
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let rect = CGRect(origin: .zero, size: size)
+            ctx.setFillColor(RGBA.white.cgColor)
+            ctx.fill(rect)
+            switch format {
+            case .pdf:
+                let pdf = try #require(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+                ctx.drawPDFPage(try #require(pdf.page(at: 1)))
+            case .svg:
+                let reader = SVGReader()
+                ctx.draw(try await reader.render(data, size: size), in: rect)
+            default:
+                let image = try #require(NSBitmapImageRep(data: data)?.cgImage)
+                ctx.draw(image, in: rect)
+            }
+            func red(_ x: CGFloat, _ y: CGFloat) -> UInt8 {
+                let offset = Int(y - bounds.minY) * ctx.bytesPerRow + Int(x - bounds.minX) * 4
+                return ctx.data!.load(fromByteOffset: offset, as: UInt8.self)
+            }
+            #expect(red(228, 249) > 220, "\(format) should cut away the original cusp")
+            #expect(red(253, 224) < 35, "\(format) should stroke the rounded notch")
+        }
+    }
+
+    @Test func mixedOutlineRemainsFiniteAtExtremeRadii() {
+        for radius: CGFloat in [0.02, 1, 23, 100, 10_000] {
+            let path = ShapeGeometry.vector(Self.mixed, cornerRadius: radius)
+            let bounds = path.boundingBoxOfPath
+            #expect(!bounds.isNull && !bounds.isInfinite)
+            #expect(CGRect(x: -10, y: -40, width: 500, height: 430).contains(bounds))
+        }
     }
 
     @Test func openPolylineRoundsInteriorCorner() {
@@ -87,7 +171,8 @@ struct VectorCornerTests {
             if format == .pdf {
                 ctx.drawPDFPage(CGPDFDocument(CGDataProvider(data: bytes as CFData)!)!.page(at: 1)!)
             } else {
-                ctx.draw(try await SVGReader().render(bytes, size: CGSize(width: 80, height: 80)), in: CGRect(x: 0, y: 0, width: 80, height: 80))
+                let reader = SVGReader()
+                ctx.draw(try await reader.render(bytes, size: CGSize(width: 80, height: 80)), in: CGRect(x: 0, y: 0, width: 80, height: 80))
             }
             func red(_ x: Int, _ y: Int) -> UInt8 { ctx.data!.load(fromByteOffset: y * ctx.bytesPerRow + x * 4, as: UInt8.self) }
             #expect(red(2, 2) > 220 && red(77, 77) > 220, "\(format) corners should be rounded")
