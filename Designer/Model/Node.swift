@@ -1,0 +1,301 @@
+import CoreGraphics
+import Foundation
+
+nonisolated enum NodeKind: String, Codable, CaseIterable, Sendable {
+    case frame, group, rectangle, ellipse, polygon, star, line, arrow, path, text, image
+
+    var displayName: String {
+        switch self {
+        case .frame: "Frame"
+        case .group: "Group"
+        case .rectangle: "Rectangle"
+        case .ellipse: "Ellipse"
+        case .polygon: "Polygon"
+        case .star: "Star"
+        case .line: "Line"
+        case .arrow: "Arrow"
+        case .path: "Vector"
+        case .text: "Text"
+        case .image: "Image"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .frame: "number"
+        case .group: "square.on.square.dashed"
+        case .rectangle: "rectangle"
+        case .ellipse: "circle"
+        case .polygon: "triangle"
+        case .star: "star"
+        case .line: "line.diagonal"
+        case .arrow: "arrow.up.right"
+        case .path: "point.bottomleft.forward.to.point.topright.scurvepath"
+        case .text: "textformat"
+        case .image: "photo"
+        }
+    }
+
+    /// Kinds whose geometry is a vector path stored in node-local coordinates.
+    var isPathBased: Bool { self == .line || self == .arrow || self == .path }
+    var isContainer: Bool { self == .frame || self == .group }
+    var supportsCornerRadius: Bool { self == .rectangle || self == .frame || self == .image }
+}
+
+nonisolated enum PaintKind: String, Codable, CaseIterable, Sendable {
+    case solid, linear, radial
+    var title: String { self == .solid ? "Solid" : self == .linear ? "Linear" : "Radial" }
+}
+
+nonisolated struct GradientStop: Codable, Equatable, Sendable {
+    var position: Double
+    var color: RGBA
+}
+
+nonisolated struct Paint: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var kind: PaintKind = .solid
+    var color: RGBA
+    var stops: [GradientStop] = []
+    /// Gradient direction in degrees; 90 runs top → bottom.
+    var angle: Double = 90
+    var isEnabled = true
+
+    init(_ color: RGBA) { self.color = color }
+
+    var gradientStops: [GradientStop] {
+        stops.count >= 2 ? stops : [GradientStop(position: 0, color: color), GradientStop(position: 1, color: color.withAlpha(0))]
+    }
+}
+
+nonisolated enum StrokeAlign: String, Codable, CaseIterable, Sendable {
+    case inside, center, outside
+    var title: String { rawValue.capitalized }
+}
+
+nonisolated struct Stroke: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var color: RGBA = .black
+    var width: Double = 1
+    var align: StrokeAlign = .inside
+    var dash: Double = 0
+    var isEnabled = true
+}
+
+nonisolated struct Shadow: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var color: RGBA = .shadowDefault
+    var x: Double = 0
+    var y: Double = 4
+    var blur: Double = 12
+    var isInner = false
+    var isEnabled = true
+}
+
+nonisolated enum Marker: String, Codable, CaseIterable, Sendable {
+    case none, arrow, triangle, circle
+    var title: String { rawValue.capitalized }
+}
+
+nonisolated enum BlendMode: String, Codable, CaseIterable, Sendable {
+    case normal, multiply, screen, overlay, darken, lighten, colorDodge, colorBurn, softLight, hardLight, difference, exclusion
+
+    var title: String {
+        switch self {
+        case .colorDodge: "Color Dodge"
+        case .colorBurn: "Color Burn"
+        case .softLight: "Soft Light"
+        case .hardLight: "Hard Light"
+        default: rawValue.capitalized
+        }
+    }
+
+    var cgBlendMode: CGBlendMode {
+        switch self {
+        case .normal: .normal
+        case .multiply: .multiply
+        case .screen: .screen
+        case .overlay: .overlay
+        case .darken: .darken
+        case .lighten: .lighten
+        case .colorDodge: .colorDodge
+        case .colorBurn: .colorBurn
+        case .softLight: .softLight
+        case .hardLight: .hardLight
+        case .difference: .difference
+        case .exclusion: .exclusion
+        }
+    }
+
+    var css: String {
+        switch self {
+        case .colorDodge: "color-dodge"
+        case .colorBurn: "color-burn"
+        case .softLight: "soft-light"
+        case .hardLight: "hard-light"
+        default: rawValue
+        }
+    }
+}
+
+nonisolated enum TextAlign: String, Codable, CaseIterable, Sendable { case left, center, right }
+nonisolated enum TextSizing: String, Codable, Sendable { case autoWidth, fixedWidth }
+
+nonisolated struct TextStyle: Codable, Equatable, Sendable {
+    var fontFamily = TextStyle.systemFamily
+    var fontSize: Double = 16
+    var weight: Int = 400
+    var italic = false
+    var align: TextAlign = .left
+    /// Line height as a multiple of the font size; 0 means automatic.
+    var lineHeight: Double = 0
+    /// Letter spacing in points.
+    var letterSpacing: Double = 0
+    var sizing: TextSizing = .autoWidth
+    var underline = false
+
+    static let systemFamily = "System"
+}
+
+nonisolated struct PathPoint: Codable, Equatable, Sendable {
+    var p: CGPoint
+    var inC: CGPoint?
+    var outC: CGPoint?
+
+    init(_ p: CGPoint, inC: CGPoint? = nil, outC: CGPoint? = nil) {
+        self.p = p; self.inC = inC; self.outC = outC
+    }
+
+    var isSmooth: Bool { inC != nil || outC != nil }
+
+    func offset(by d: CGPoint) -> PathPoint {
+        PathPoint(p + d, inC: inC.map { $0 + d }, outC: outC.map { $0 + d })
+    }
+
+    func scaled(sx: CGFloat, sy: CGFloat) -> PathPoint {
+        func s(_ q: CGPoint) -> CGPoint { CGPoint(x: q.x * sx, y: q.y * sy) }
+        return PathPoint(s(p), inC: inC.map(s), outC: outC.map(s))
+    }
+}
+
+nonisolated struct VectorPath: Codable, Equatable, Sendable {
+    var points: [PathPoint]
+    var closed: Bool = false
+}
+
+nonisolated enum ExportFormat: String, Codable, CaseIterable, Identifiable, Sendable {
+    case png, jpg, heic, tiff, pdf, svg
+    var id: String { rawValue }
+    var title: String { rawValue.uppercased() }
+    var isRaster: Bool { self != .pdf && self != .svg }
+    var fileExtension: String { rawValue }
+}
+
+nonisolated struct ExportSetting: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var scale: Double = 1
+    var format: ExportFormat = .png
+    var suffix: String = ""
+}
+
+/// One layer in the document. Every node stores absolute page coordinates — a frame is a
+/// container and clip, not a coordinate space — which keeps hit-testing, snapping and export
+/// free of nested transforms. Rotation and flips happen around the node's centre.
+nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
+    var id = UUID()
+    var kind: NodeKind
+    var name: String
+    var parentID: UUID?
+    var childIDs: [UUID] = []
+
+    var x: Double = 0
+    var y: Double = 0
+    var width: Double = 100
+    var height: Double = 100
+    var rotation: Double = 0
+    var flipX = false
+    var flipY = false
+
+    var opacity: Double = 1
+    var blendMode: BlendMode = .normal
+    var isVisible = true
+    var isLocked = false
+
+    var fills: [Paint] = []
+    var strokes: [Stroke] = []
+    var shadows: [Shadow] = []
+    var cornerRadius: Double = 0
+    var clipsContent = true
+
+    /// Polygon sides / star points.
+    var sides: Int = 5
+    /// Star inner radius ratio.
+    var innerRadius: Double = 0.4
+
+    var path: VectorPath?
+    var startMarker: Marker = .none
+    var endMarker: Marker = .none
+
+    var text: String?
+    var textStyle: TextStyle?
+
+    var imageRef: UUID?
+    var lockAspect = false
+
+    var exports: [ExportSetting] = []
+
+    init(kind: NodeKind, name: String, rect: CGRect) {
+        self.kind = kind
+        self.name = name
+        x = rect.minX; y = rect.minY; width = rect.width; height = rect.height
+    }
+
+    // MARK: Geometry
+
+    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+    var localRect: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
+    var center: CGPoint { CGPoint(x: x + width / 2, y: y + height / 2) }
+
+    /// Node-local (0…w, 0…h) → page.
+    var transform: CGAffineTransform {
+        var t = CGAffineTransform(translationX: x + width / 2, y: y + height / 2)
+        if rotation != 0 { t = t.rotated(by: radians(rotation)) }
+        if flipX || flipY { t = t.scaledBy(x: flipX ? -1 : 1, y: flipY ? -1 : 1) }
+        return t.translatedBy(x: -width / 2, y: -height / 2)
+    }
+
+    var pageCorners: [CGPoint] { localRect.corners.map { $0.applying(transform) } }
+
+    /// Axis-aligned bounds in page space.
+    var aabb: CGRect {
+        if rotation == 0 { return rect }
+        return CGRect(points: pageCorners)
+    }
+
+    mutating func setCenter(_ c: CGPoint) {
+        x = c.x - width / 2
+        y = c.y - height / 2
+    }
+
+    var isPathBased: Bool { kind.isPathBased }
+    var hasVisibleFill: Bool { fills.contains { $0.isEnabled } }
+    var hasVisibleStroke: Bool { strokes.contains { $0.isEnabled && $0.width > 0 } }
+
+    /// How far strokes and drop shadows reach past the geometric bounds.
+    var visualOutset: CGFloat {
+        var outset: CGFloat = 0
+        for s in strokes where s.isEnabled {
+            let w = CGFloat(s.width)
+            let reach: CGFloat = isPathBased ? w / 2 : (s.align == .inside ? 0 : s.align == .center ? w / 2 : w)
+            outset = max(outset, reach)
+        }
+        if isPathBased && (startMarker != .none || endMarker != .none) {
+            let w = CGFloat(strokes.first { $0.isEnabled }?.width ?? 1)
+            outset = max(outset, max(8, w * 4))
+        }
+        for s in shadows where s.isEnabled && !s.isInner {
+            outset = max(outset, CGFloat(s.blur) * 1.5 + max(abs(s.x), abs(s.y)))
+        }
+        return outset
+    }
+}

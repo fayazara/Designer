@@ -1,0 +1,119 @@
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+
+/// Raster and PDF export through the same renderer the canvas uses.
+enum Exporter {
+    static func bounds(_ ids: [UUID], in doc: DesignDocument) -> CGRect? {
+        CGRect.union(ids.compactMap { id -> CGRect? in
+            guard let n = doc.nodes[id] else { return nil }
+            if n.kind == .frame && n.clipsContent { return n.aabb }
+            return doc.visualBounds(id)
+        })
+    }
+
+    static func image(ids: [UUID], document doc: DesignDocument, scale: CGFloat, background: RGBA? = nil) -> CGImage? {
+        guard let b = bounds(ids, in: doc), b.width > 0, b.height > 0 else { return nil }
+        let w = max(1, Int(ceil(b.width * scale))), h = max(1, Int(ceil(b.height * scale)))
+        guard w * h < 400_000_000,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        if let background {
+            ctx.setFillColor(background.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: scale, y: -scale)
+        ctx.translateBy(x: -b.minX, y: -b.minY)
+        var renderer = Renderer(document: doc)
+        renderer.drawNodes(doc.sortedByZ(ids), in: ctx)
+        return ctx.makeImage()
+    }
+
+    static func data(ids: [UUID], document doc: DesignDocument, format: ExportFormat, scale: CGFloat) -> Data? {
+        switch format {
+        case .svg:
+            return SVGExporter.svg(ids: ids, document: doc).data(using: .utf8)
+        case .pdf:
+            return pdf(ids: ids, document: doc)
+        case .png, .jpg, .heic, .tiff:
+            let bg: RGBA? = (format == .jpg) ? .white : nil
+            guard let image = image(ids: ids, document: doc, scale: scale, background: bg) else { return nil }
+            let type: UTType = format == .png ? .png : format == .jpg ? .jpeg : format == .heic ? .heic : .tiff
+            let out = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return nil }
+            var props: [CFString: Any] = [:]
+            if format == .jpg || format == .heic { props[kCGImageDestinationLossyCompressionQuality] = 0.92 }
+            // Record the pixel density so 2× exports open at the right size.
+            props[kCGImagePropertyDPIWidth] = 72 * scale
+            props[kCGImagePropertyDPIHeight] = 72 * scale
+            CGImageDestinationAddImage(dest, image, props as CFDictionary)
+            guard CGImageDestinationFinalize(dest) else { return nil }
+            return out as Data
+        }
+    }
+
+    static func pdf(ids: [UUID], document doc: DesignDocument) -> Data? {
+        guard let b = bounds(ids, in: doc) else { return nil }
+        let out = NSMutableData()
+        var box = CGRect(origin: .zero, size: b.size)
+        guard let consumer = CGDataConsumer(data: out), let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+        ctx.beginPDFPage(nil)
+        ctx.translateBy(x: 0, y: b.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.translateBy(x: -b.minX, y: -b.minY)
+        var renderer = Renderer(document: doc)
+        renderer.drawNodes(doc.sortedByZ(ids), in: ctx)
+        ctx.endPDFPage()
+        ctx.closePDF()
+        return out as Data
+    }
+
+    static func fileName(for node: Node?, setting: ExportSetting) -> String {
+        let base = (node?.name ?? "Export").replacingOccurrences(of: "/", with: "-")
+        let scaleSuffix = setting.format.isRaster && setting.scale != 1 ? "@\(formatNumber(setting.scale))x" : ""
+        return base + setting.suffix + scaleSuffix + "." + setting.format.fileExtension
+    }
+
+    /// Exports each node with each of its settings. One file → save panel; many → folder.
+    @MainActor
+    static func run(_ jobs: [(ids: [UUID], node: Node?, setting: ExportSetting)], document doc: DesignDocument, window: NSWindow?) {
+        guard !jobs.isEmpty else { return }
+        if jobs.count == 1, let job = jobs.first {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = fileName(for: job.node, setting: job.setting)
+            panel.allowedContentTypes = [UTType(filenameExtension: job.setting.format.fileExtension) ?? .data]
+            panel.canCreateDirectories = true
+            let handler: (NSApplication.ModalResponse) -> Void = { response in
+                guard response == .OK, let url = panel.url,
+                      let data = data(ids: job.ids, document: doc, format: job.setting.format, scale: job.setting.scale) else { return }
+                try? data.write(to: url)
+            }
+            if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Export"
+        panel.message = "Choose a folder for \(jobs.count) files"
+        let handler: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let folder = panel.url else { return }
+            var used: [String: Int] = [:]
+            for job in jobs {
+                guard let data = data(ids: job.ids, document: doc, format: job.setting.format, scale: job.setting.scale) else { continue }
+                var name = fileName(for: job.node, setting: job.setting)
+                if let n = used[name] {
+                    used[name] = n + 1
+                    let ext = (name as NSString).pathExtension
+                    name = (name as NSString).deletingPathExtension + " \(n + 1)." + ext
+                } else { used[name] = 1 }
+                try? data.write(to: folder.appendingPathComponent(name))
+            }
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }
+    }
+}

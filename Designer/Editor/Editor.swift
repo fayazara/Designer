@@ -1,0 +1,441 @@
+import AppKit
+import Observation
+import SwiftUI
+
+enum Tool: String, CaseIterable, Identifiable {
+    case move, hand, frame, rectangle, ellipse, polygon, star, line, arrow, pen, pencil, text
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .move: "Move"
+        case .hand: "Hand"
+        case .frame: "Frame"
+        case .rectangle: "Rectangle"
+        case .ellipse: "Ellipse"
+        case .polygon: "Polygon"
+        case .star: "Star"
+        case .line: "Line"
+        case .arrow: "Arrow"
+        case .pen: "Pen"
+        case .pencil: "Pencil"
+        case .text: "Text"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .move: "cursorarrow"
+        case .hand: "hand.raised"
+        case .frame: "number"
+        case .rectangle: "rectangle"
+        case .ellipse: "circle"
+        case .polygon: "triangle"
+        case .star: "star"
+        case .line: "line.diagonal"
+        case .arrow: "arrow.up.right"
+        case .pen: "pencil.tip"
+        case .pencil: "scribble"
+        case .text: "textformat"
+        }
+    }
+
+    var shortcut: String? {
+        switch self {
+        case .move: "V"
+        case .hand: "H"
+        case .frame: "F"
+        case .rectangle: "R"
+        case .ellipse: "O"
+        case .line: "L"
+        case .arrow: "⇧L"
+        case .pen: "P"
+        case .pencil: "⇧P"
+        case .text: "T"
+        default: nil
+        }
+    }
+
+    var nodeKind: NodeKind? {
+        switch self {
+        case .frame: .frame
+        case .rectangle: .rectangle
+        case .ellipse: .ellipse
+        case .polygon: .polygon
+        case .star: .star
+        case .line: .line
+        case .arrow: .arrow
+        case .text: .text
+        default: nil
+        }
+    }
+
+    static let shapeTools: [Tool] = [.rectangle, .ellipse, .polygon, .star, .line, .arrow]
+    var isShape: Bool { Tool.shapeTools.contains(self) }
+}
+
+struct Camera: Equatable {
+    /// Page point shown at the view's top-left corner.
+    var origin: CGPoint = .zero
+    var zoom: CGFloat = 1
+
+    func toPage(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x / zoom + origin.x, y: p.y / zoom + origin.y) }
+    func toScreen(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - origin.x) * zoom, y: (p.y - origin.y) * zoom) }
+    func toScreen(_ r: CGRect) -> CGRect {
+        CGRect(x: (r.minX - origin.x) * zoom, y: (r.minY - origin.y) * zoom, width: r.width * zoom, height: r.height * zoom)
+    }
+    /// Page → screen as an affine transform.
+    var transform: CGAffineTransform {
+        CGAffineTransform(scaleX: zoom, y: zoom).translatedBy(x: -origin.x, y: -origin.y)
+    }
+
+    static let minZoom: CGFloat = 0.02
+    static let maxZoom: CGFloat = 256
+    static let steps: [CGFloat] = [0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, 128, 256]
+}
+
+/// Holds the document, selection, tool and camera for one window. Views observe the cheap
+/// version counters instead of the document itself, so dragging a shape doesn't make the layer
+/// list re-diff on every frame.
+@Observable
+final class Editor {
+    @ObservationIgnored private(set) var document: DesignDocument
+
+    var currentPageID: UUID
+    var selection: Set<UUID> = [] { didSet { if oldValue != selection { selectionChanged() } } }
+    var tool: Tool = .move { didSet { if oldValue != tool { toolChanged(from: oldValue) } } }
+    var lastShapeTool: Tool = .rectangle
+
+    /// Bumped when the layer tree changes (add, remove, reorder, rename, visibility…).
+    private(set) var structureVersion = 0
+    /// Bumped on any document change, including geometry while dragging.
+    private(set) var contentVersion = 0
+
+    var zoomLevel: CGFloat = 1
+    var editingTextID: UUID?
+    var editingPathID: UUID? { didSet { invalidateCanvas() } }
+    var selectedPathPoint: Int?
+    var expandedLayers: Set<UUID> = []
+    var renamingLayerID: UUID?
+    var isExportSheetPresented = false
+    var isInspectorPresented = true
+    var snapToPixels = true
+    var showPixelGrid = true
+
+    @ObservationIgnored var camera = Camera() {
+        didSet { if zoomLevel != camera.zoom { zoomLevel = camera.zoom }; invalidateCanvas() }
+    }
+    @ObservationIgnored weak var undoManager: UndoManager?
+    @ObservationIgnored var hoveredID: UUID? { didSet { if oldValue != hoveredID { invalidateCanvas() } } }
+    @ObservationIgnored var viewportSize: CGSize = .zero
+
+    // Canvas hooks.
+    @ObservationIgnored var onInvalidate: (() -> Void)?
+    @ObservationIgnored var onAnimateCamera: ((Camera) -> Void)?
+    @ObservationIgnored var onBeginTextEditing: ((UUID, Bool) -> Void)?
+    @ObservationIgnored var onFocusCanvas: (() -> Void)?
+    @ObservationIgnored var onToolChange: (() -> Void)?
+
+    @ObservationIgnored private var pendingSnapshot: Snapshot?
+    @ObservationIgnored private var coalesce: (key: String, time: Date)?
+    @ObservationIgnored private var didInitialFit = false
+
+    struct Snapshot {
+        var document: DesignDocument
+        var selection: Set<UUID>
+        var pageID: UUID
+    }
+
+    init(document: DesignDocument = DesignDocument()) {
+        self.document = document
+        currentPageID = document.pages[0].id
+    }
+
+    // MARK: Pages
+
+    var pageIndex: Int { document.pageIndex(of: currentPageID) ?? 0 }
+    var currentPage: Page { document.pages[pageIndex] }
+
+    func selectPage(_ id: UUID) {
+        guard id != currentPageID else { return }
+        commitTextEditing()
+        currentPageID = id
+        selection = []
+        editingPathID = nil
+        didInitialFit = false
+        fitInitialCamera(force: true)
+        changed(structure: true)
+    }
+
+    func addPage() {
+        let page = Page(name: "Page \(document.pages.count + 1)")
+        perform("Add Page") { $0.pages.append(page) }
+        selectPage(page.id)
+    }
+
+    func renamePage(_ id: UUID, to name: String) {
+        guard let i = document.pageIndex(of: id), !name.isEmpty else { return }
+        perform("Rename Page") { $0.pages[i].name = name }
+    }
+
+    func deletePage(_ id: UUID) {
+        guard document.pages.count > 1, let i = document.pageIndex(of: id) else { return }
+        let wasCurrent = id == currentPageID
+        perform("Delete Page") { doc in
+            for root in doc.pages[i].rootIDs {
+                for d in doc.descendants(of: root) { doc.nodes[d] = nil }
+                doc.nodes[root] = nil
+            }
+            doc.pages.remove(at: i)
+        }
+        if wasCurrent { selectPage(document.pages[max(0, i - 1)].id) }
+    }
+
+    func duplicatePage(_ id: UUID) {
+        guard let i = document.pageIndex(of: id) else { return }
+        var page = document.pages[i]
+        page.id = UUID()
+        page.name += " Copy"
+        let roots = page.rootIDs
+        page.rootIDs = []
+        perform("Duplicate Page") { doc in
+            doc.pages.insert(page, at: i + 1)
+            for r in roots {
+                guard let clone = doc.cloneSubtree(r) else { continue }
+                for n in clone.nodes { doc.nodes[n.id] = n }
+                doc.nodes[clone.root]?.parentID = nil
+                doc.pages[i + 1].rootIDs.append(clone.root)
+            }
+        }
+        selectPage(page.id)
+    }
+
+    func setPageBackground(_ color: RGBA) {
+        let i = pageIndex
+        performCoalesced(key: "page-bg-\(currentPageID)", name: "Page Color", structure: false) { $0.pages[i].background = color }
+    }
+
+    // MARK: Change tracking
+
+    func changed(structure: Bool) {
+        contentVersion &+= 1
+        if structure { structureVersion &+= 1 }
+        invalidateCanvas()
+    }
+
+    func invalidateCanvas() { onInvalidate?() }
+
+    private func selectionChanged() {
+        // Reveal selected layers in the tree.
+        for id in selection {
+            for a in document.ancestors(of: id) { expandedLayers.insert(a) }
+        }
+        if let editing = editingPathID, !selection.contains(editing) { editingPathID = nil }
+        selectedPathPoint = nil
+        invalidateCanvas()
+    }
+
+    private func toolChanged(from old: Tool) {
+        if tool.isShape { lastShapeTool = tool }
+        if tool != .move { editingPathID = nil }
+        onToolChange?()
+        invalidateCanvas()
+    }
+
+    // MARK: Undo
+
+    private func snapshot() -> Snapshot { Snapshot(document: document, selection: selection, pageID: currentPageID) }
+
+    /// One undoable step.
+    func perform(_ name: String, structure: Bool = true, _ body: (inout DesignDocument) -> Void) {
+        let before = snapshot()
+        body(&document)
+        coalesce = nil
+        registerUndo(before, name: name)
+        changed(structure: structure)
+    }
+
+    /// Repeated edits with the same key within a second collapse into one undo step —
+    /// used by colour wells, sliders and scrubbing.
+    func performCoalesced(key: String, name: String, structure: Bool = false, _ body: (inout DesignDocument) -> Void) {
+        let now = Date()
+        if let c = coalesce, c.key == key, now.timeIntervalSince(c.time) < 1.0 {
+            body(&document)
+        } else {
+            let before = snapshot()
+            body(&document)
+            registerUndo(before, name: name)
+        }
+        coalesce = (key, now)
+        changed(structure: structure)
+    }
+
+    func beginGesture() {
+        pendingSnapshot = snapshot()
+        coalesce = nil
+    }
+
+    var isInGesture: Bool { pendingSnapshot != nil }
+
+    /// Mutates without registering undo; must be bracketed by begin/endGesture.
+    func updateInGesture(structure: Bool = false, _ body: (inout DesignDocument) -> Void) {
+        body(&document)
+        changed(structure: structure)
+    }
+
+    func endGesture(_ name: String, structure: Bool = true) {
+        guard let snap = pendingSnapshot else { return }
+        pendingSnapshot = nil
+        registerUndo(snap, name: name)
+        changed(structure: structure)
+    }
+
+    func cancelGesture() {
+        guard let snap = pendingSnapshot else { return }
+        pendingSnapshot = nil
+        document = snap.document
+        selection = snap.selection.filter { document.nodes[$0] != nil }
+        changed(structure: true)
+    }
+
+    private func registerUndo(_ snap: Snapshot, name: String) {
+        guard let um = undoManager else { return }
+        um.registerUndo(withTarget: self) { editor in
+            MainActor.assumeIsolated { editor.restore(snap, name: name) }
+        }
+        um.setActionName(name)
+    }
+
+    private func restore(_ snap: Snapshot, name: String) {
+        commitTextEditing()
+        let current = snapshot()
+        registerUndo(current, name: name)
+        document = snap.document
+        if document.pageIndex(of: snap.pageID) != nil { currentPageID = snap.pageID }
+        selection = snap.selection.filter { document.nodes[$0] != nil }
+        editingPathID = nil
+        coalesce = nil
+        changed(structure: true)
+    }
+
+    // MARK: Camera
+
+    func fitInitialCamera(force: Bool = false) {
+        guard viewportSize.width > 0, !didInitialFit || force else { return }
+        didInitialFit = true
+        if currentPage.rootIDs.isEmpty {
+            camera = Camera(origin: CGPoint(x: -viewportSize.width / 2, y: -viewportSize.height / 2), zoom: 1)
+        } else if let target = cameraToFit(contentBounds(), maxZoom: 1) {
+            camera = target
+        }
+    }
+
+    func contentBounds() -> CGRect? {
+        CGRect.union(currentPage.rootIDs.filter { document.nodes[$0]?.isVisible == true }.map { document.visualBounds($0) })
+    }
+
+    func cameraToFit(_ rect: CGRect?, padding: CGFloat = 64, maxZoom: CGFloat = 4) -> Camera? {
+        guard let rect, !rect.isNull, viewportSize.width > 0 else { return nil }
+        let w = max(rect.width, 1), h = max(rect.height, 1)
+        let zoom = clamp(min((viewportSize.width - padding * 2) / w, (viewportSize.height - padding * 2) / h), Camera.minZoom, maxZoom)
+        let origin = CGPoint(x: rect.midX - viewportSize.width / 2 / zoom, y: rect.midY - viewportSize.height / 2 / zoom)
+        return Camera(origin: origin, zoom: zoom)
+    }
+
+    func zoom(to level: CGFloat, around screenPoint: CGPoint? = nil, animated: Bool = true) {
+        let p = screenPoint ?? CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+        let z = clamp(level, Camera.minZoom, Camera.maxZoom)
+        let page = camera.toPage(p)
+        let target = Camera(origin: CGPoint(x: page.x - p.x / z, y: page.y - p.y / z), zoom: z)
+        setCamera(target, animated: animated)
+    }
+
+    func zoomIn() { zoom(to: Camera.steps.first { $0 > camera.zoom * 1.01 } ?? Camera.maxZoom) }
+    func zoomOut() { zoom(to: Camera.steps.last { $0 < camera.zoom / 1.01 } ?? Camera.minZoom) }
+
+    func zoomToFit() {
+        if let target = cameraToFit(contentBounds(), maxZoom: 1) { setCamera(target, animated: true) } else { zoom(to: 1) }
+    }
+
+    func zoomToSelection() {
+        let boxes = selection.map { document.visualBounds($0) }
+        if let target = cameraToFit(CGRect.union(boxes), maxZoom: 8) { setCamera(target, animated: true) } else { zoomToFit() }
+    }
+
+    func setCamera(_ target: Camera, animated: Bool) {
+        if animated, let animate = onAnimateCamera { animate(target) } else { camera = target }
+    }
+
+    func panBy(_ screenDelta: CGPoint) {
+        camera.origin = camera.origin - screenDelta / camera.zoom
+    }
+
+    func zoomBy(_ factor: CGFloat, around screenPoint: CGPoint) {
+        let z = clamp(camera.zoom * factor, Camera.minZoom, Camera.maxZoom)
+        let page = camera.toPage(screenPoint)
+        camera = Camera(origin: CGPoint(x: page.x - screenPoint.x / z, y: page.y - screenPoint.y / z), zoom: z)
+    }
+
+    var visiblePageRect: CGRect {
+        CGRect(origin: camera.origin, size: CGSize(width: viewportSize.width / camera.zoom, height: viewportSize.height / camera.zoom))
+    }
+
+    // MARK: Queries
+
+    func node(_ id: UUID) -> Node? { document.nodes[id] }
+
+    /// Selected nodes, observed by SwiftUI (reads the content version).
+    var selectedNodes: [Node] {
+        _ = contentVersion
+        return document.sortedByZ(Array(selection)).compactMap { document.nodes[$0] }
+    }
+
+    /// Selected IDs with any descendant of another selected node removed.
+    var topLevelSelection: [UUID] {
+        selection.filter { id in !document.ancestors(of: id).contains { selection.contains($0) } }
+    }
+
+    var selectionBounds: CGRect? {
+        CGRect.union(selection.compactMap { document.nodes[$0]?.aabb })
+    }
+
+    func nextName(for kind: NodeKind) -> String {
+        let count = document.nodes.values.reduce(0) { $0 + ($1.kind == kind ? 1 : 0) }
+        return "\(kind.displayName) \(count + 1)"
+    }
+
+    /// Deepest visible, unlocked frame containing the point (excluding `excluding` and its subtree).
+    func frame(at p: CGPoint, excluding: Set<UUID> = []) -> UUID? {
+        func search(_ ids: [UUID]) -> UUID? {
+            for id in ids.reversed() {
+                guard let n = document.nodes[id], n.isVisible, !excluding.contains(id) else { continue }
+                if n.kind == .frame {
+                    let local = p.applying(n.transform.inverted())
+                    if n.localRect.contains(local) {
+                        return search(n.childIDs) ?? id
+                    }
+                } else if n.kind == .group {
+                    if let f = search(n.childIDs) { return f }
+                }
+            }
+            return nil
+        }
+        return search(currentPage.rootIDs)
+    }
+
+    // MARK: Text editing bridge
+
+    func beginTextEditing(_ id: UUID, isNew: Bool = false) {
+        guard document.nodes[id]?.kind == .text else { return }
+        selection = [id]
+        onBeginTextEditing?(id, isNew)
+    }
+
+    @ObservationIgnored var commitTextEditingHandler: (() -> Void)?
+    func commitTextEditing() { commitTextEditingHandler?() }
+}
+
+extension FocusedValues {
+    @Entry var editor: Editor?
+}

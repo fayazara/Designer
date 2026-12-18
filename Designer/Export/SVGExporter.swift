@@ -1,0 +1,274 @@
+import AppKit
+
+/// Writes nodes as standalone SVG. Geometry comes from the same `ShapeGeometry` the renderer
+/// uses, so exports match the canvas (including smooth corners, stars and Bézier paths).
+enum SVGExporter {
+    static func svg(ids: [UUID], document doc: DesignDocument) -> String {
+        guard let b = Exporter.bounds(ids, in: doc) else { return "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" }
+        var w = Writer(doc: doc)
+        for id in doc.sortedByZ(ids) { w.node(id, indent: 1) }
+        var out = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
+        out += "width=\"\(f(b.width))\" height=\"\(f(b.height))\" viewBox=\"\(f(b.minX)) \(f(b.minY)) \(f(b.width)) \(f(b.height))\" fill=\"none\">\n"
+        if !w.defs.isEmpty { out += "  <defs>\n" + w.defs + "  </defs>\n" }
+        out += w.body
+        out += "</svg>\n"
+        return out
+    }
+
+    static func f(_ v: CGFloat) -> String { formatNumber(Double(v), decimals: 3) }
+    static func f(_ v: Double) -> String { formatNumber(v, decimals: 3) }
+
+    static func d(_ path: CGPath) -> String {
+        var s = ""
+        path.applyWithBlock { el in
+            let p = el.pointee.points
+            switch el.pointee.type {
+            case .moveToPoint: s += "M\(f(p[0].x)) \(f(p[0].y))"
+            case .addLineToPoint: s += "L\(f(p[0].x)) \(f(p[0].y))"
+            case .addQuadCurveToPoint: s += "Q\(f(p[0].x)) \(f(p[0].y)) \(f(p[1].x)) \(f(p[1].y))"
+            case .addCurveToPoint: s += "C\(f(p[0].x)) \(f(p[0].y)) \(f(p[1].x)) \(f(p[1].y)) \(f(p[2].x)) \(f(p[2].y))"
+            case .closeSubpath: s += "Z"
+            @unknown default: break
+            }
+        }
+        return s
+    }
+
+    static func escape(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private struct Writer {
+        let doc: DesignDocument
+        var defs = ""
+        var body = ""
+        var counter = 0
+
+        mutating func uid(_ prefix: String) -> String { counter += 1; return "\(prefix)\(counter)" }
+
+        func pad(_ n: Int) -> String { String(repeating: "  ", count: n) }
+
+        func transformAttr(_ n: Node) -> String {
+            let t = n.transform
+            if n.rotation == 0 && !n.flipX && !n.flipY {
+                return n.x == 0 && n.y == 0 ? "" : " transform=\"translate(\(f(n.x)) \(f(n.y)))\""
+            }
+            return " transform=\"matrix(\(f(t.a)) \(f(t.b)) \(f(t.c)) \(f(t.d)) \(f(t.tx)) \(f(t.ty)))\""
+        }
+
+        func commonAttrs(_ n: Node) -> String {
+            var s = " id=\"\(escape(n.name.replacingOccurrences(of: " ", with: "_")))\""
+            if n.opacity < 1 { s += " opacity=\"\(f(n.opacity))\"" }
+            if n.blendMode != .normal { s += " style=\"mix-blend-mode:\(n.blendMode.css)\"" }
+            return s
+        }
+
+        mutating func paintAttr(_ p: Paint, n: Node) -> String {
+            switch p.kind {
+            case .solid:
+                var s = "\"\(p.color.svgColor)\""
+                if p.color.a < 1 { s += " fill-opacity=\"\(f(p.color.a))\"" }
+                return s
+            case .linear, .radial:
+                let id = uid("g")
+                let stops = p.gradientStops.sorted { $0.position < $1.position }.map {
+                    "<stop offset=\"\(f($0.position))\" stop-color=\"\($0.color.svgColor)\"\($0.color.a < 1 ? " stop-opacity=\"\(f($0.color.a))\"" : "")/>"
+                }.joined()
+                if p.kind == .linear {
+                    let (a, b) = Renderer.gradientPoints(angle: p.angle, rect: n.localRect)
+                    defs += "    <linearGradient id=\"\(id)\" gradientUnits=\"userSpaceOnUse\" x1=\"\(f(a.x))\" y1=\"\(f(a.y))\" x2=\"\(f(b.x))\" y2=\"\(f(b.y))\">\(stops)</linearGradient>\n"
+                } else {
+                    defs += "    <radialGradient id=\"\(id)\" gradientUnits=\"userSpaceOnUse\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"translate(\(f(n.width / 2)) \(f(n.height / 2))) scale(\(f(max(n.width / 2, 0.01))) \(f(max(n.height / 2, 0.01))))\">\(stops)</radialGradient>\n"
+                }
+                return "\"url(#\(id))\""
+            }
+        }
+
+        mutating func shadowFilter(_ n: Node) -> String? {
+            let shadows = n.shadows.filter(\.isEnabled)
+            guard !shadows.isEmpty else { return nil }
+            let id = uid("fx")
+            var s = "    <filter id=\"\(id)\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\" color-interpolation-filters=\"sRGB\">\n"
+            var drops: [String] = [], inners: [String] = []
+            for (i, sh) in shadows.enumerated() {
+                let r = "s\(i)"
+                let blur = f(sh.blur / 2)
+                if sh.isInner {
+                    s += "      <feComponentTransfer in=\"SourceAlpha\" result=\"\(r)a\"><feFuncA type=\"table\" tableValues=\"1 0\"/></feComponentTransfer>\n"
+                    s += "      <feOffset in=\"\(r)a\" dx=\"\(f(sh.x))\" dy=\"\(f(sh.y))\" result=\"\(r)b\"/>\n"
+                    s += "      <feGaussianBlur in=\"\(r)b\" stdDeviation=\"\(blur)\" result=\"\(r)c\"/>\n"
+                    s += "      <feFlood flood-color=\"\(sh.color.svgColor)\" flood-opacity=\"\(f(sh.color.a))\"/>\n"
+                    s += "      <feComposite operator=\"in\" in2=\"\(r)c\" result=\"\(r)d\"/>\n"
+                    s += "      <feComposite operator=\"in\" in=\"\(r)d\" in2=\"SourceAlpha\" result=\"\(r)\"/>\n"
+                    inners.append(r)
+                } else {
+                    s += "      <feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"\(blur)\"/>\n"
+                    s += "      <feOffset dx=\"\(f(sh.x))\" dy=\"\(f(sh.y))\" result=\"\(r)b\"/>\n"
+                    s += "      <feFlood flood-color=\"\(sh.color.svgColor)\" flood-opacity=\"\(f(sh.color.a))\"/>\n"
+                    s += "      <feComposite operator=\"in\" in2=\"\(r)b\" result=\"\(r)\"/>\n"
+                    drops.append(r)
+                }
+            }
+            s += "      <feMerge>" + drops.map { "<feMergeNode in=\"\($0)\"/>" }.joined() + "<feMergeNode in=\"SourceGraphic\"/>" + inners.map { "<feMergeNode in=\"\($0)\"/>" }.joined() + "</feMerge>\n"
+            s += "    </filter>\n"
+            defs += s
+            return id
+        }
+
+        mutating func node(_ id: UUID, indent: Int) {
+            guard let n = doc.nodes[id], n.isVisible else { return }
+            let p = pad(indent)
+            switch n.kind {
+            case .group:
+                body += "\(p)<g\(commonAttrs(n))>\n"
+                for c in n.childIDs { node(c, indent: indent + 1) }
+                body += "\(p)</g>\n"
+            case .frame:
+                let shape = d(ShapeGeometry.path(for: n))
+                body += "\(p)<g\(commonAttrs(n))>\n"
+                let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
+                shapeElements(n, d: shape, indent: indent + 1, filter: filter, strokes: false)
+                if n.clipsContent && !n.childIDs.isEmpty {
+                    let clip = uid("clip")
+                    defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"\(transformAttr(n))/></clipPath>\n"
+                    body += "\(pad(indent + 1))<g clip-path=\"url(#\(clip))\">\n"
+                    for c in n.childIDs { node(c, indent: indent + 2) }
+                    body += "\(pad(indent + 1))</g>\n"
+                } else {
+                    for c in n.childIDs { node(c, indent: indent + 1) }
+                }
+                strokeElements(n, d: shape, indent: indent + 1)
+                body += "\(p)</g>\n"
+            case .text:
+                text(n, indent: indent)
+            case .image:
+                image(n, indent: indent)
+            default:
+                let shape = d(ShapeGeometry.path(for: n))
+                let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
+                body += "\(p)<g\(commonAttrs(n))\(filter)>\n"
+                shapeElements(n, d: shape, indent: indent + 1, filter: "", strokes: true)
+                body += "\(p)</g>\n"
+            }
+        }
+
+        mutating func shapeElements(_ n: Node, d shape: String, indent: Int, filter: String, strokes: Bool) {
+            let p = pad(indent)
+            let open = n.isPathBased && !(n.path?.closed ?? false)
+            let fills = n.fills.filter(\.isEnabled)
+            if fills.isEmpty && !filter.isEmpty {
+                // Shadows need something to cast from.
+                body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) fill=\"#000\" fill-opacity=\"0.001\"\(filter)/>\n"
+            }
+            for (i, fill) in fills.enumerated() where !open || n.kind == .path {
+                body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) fill=\(paintAttr(fill, n: n))\(i == 0 ? filter : "")/>\n"
+            }
+            if strokes { strokeElements(n, d: shape, indent: indent) }
+        }
+
+        mutating func strokeElements(_ n: Node, d shape: String, indent: Int) {
+            let p = pad(indent)
+            let open = n.isPathBased && !(n.path?.closed ?? false)
+            for s in n.strokes where s.isEnabled && s.width > 0 {
+                var attrs = " stroke=\"\(s.color.svgColor)\""
+                if s.color.a < 1 { attrs += " stroke-opacity=\"\(f(s.color.a))\"" }
+                if s.dash > 0 { attrs += " stroke-dasharray=\"\(f(s.dash)) \(f(s.dash))\"" }
+                if n.isPathBased { attrs += " stroke-linecap=\"round\" stroke-linejoin=\"round\"" }
+                if open || s.align == .center {
+                    body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) stroke-width=\"\(f(s.width))\"\(attrs)/>\n"
+                } else if s.align == .inside {
+                    let clip = uid("sc")
+                    defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"/></clipPath>\n"
+                    body += "\(p)<g\(transformAttr(n))><path d=\"\(shape)\" stroke-width=\"\(f(s.width * 2))\" clip-path=\"url(#\(clip))\"\(attrs)/></g>\n"
+                } else {
+                    let mask = uid("sm")
+                    let r = n.localRect.insetBy(dx: -s.width * 2 - 2, dy: -s.width * 2 - 2)
+                    defs += "    <mask id=\"\(mask)\" maskUnits=\"userSpaceOnUse\" x=\"\(f(r.minX))\" y=\"\(f(r.minY))\" width=\"\(f(r.width))\" height=\"\(f(r.height))\"><rect x=\"\(f(r.minX))\" y=\"\(f(r.minY))\" width=\"\(f(r.width))\" height=\"\(f(r.height))\" fill=\"#fff\"/><path d=\"\(shape)\" fill=\"#000\"/></mask>\n"
+                    body += "\(p)<g\(transformAttr(n))><path d=\"\(shape)\" stroke-width=\"\(f(s.width * 2))\" mask=\"url(#\(mask))\"\(attrs)/></g>\n"
+                }
+            }
+            // Arrowheads and other markers.
+            if n.isPathBased, let v = n.path, !v.closed, let t = ShapeGeometry.endTangents(v), let s = n.strokes.first(where: \.isEnabled) {
+                for (m, end) in [(n.startMarker, t.start), (n.endMarker, t.end)] {
+                    guard let mk = ShapeGeometry.marker(m, tip: end.0, from: end.1, strokeWidth: CGFloat(s.width)) else { continue }
+                    let md = d(mk.path)
+                    if mk.filled {
+                        body += "\(p)<path d=\"\(md)\"\(transformAttr(n)) fill=\"\(s.color.svgColor)\"/>\n"
+                    } else {
+                        body += "\(p)<path d=\"\(md)\"\(transformAttr(n)) stroke=\"\(s.color.svgColor)\" stroke-width=\"\(f(s.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n"
+                    }
+                }
+            }
+        }
+
+        mutating func text(_ n: Node, indent: Int) {
+            let style = n.textStyle ?? TextStyle()
+            let p = pad(indent)
+            let color = n.fills.first(where: \.isEnabled)?.color ?? .black
+            let family = style.fontFamily == TextStyle.systemFamily ? "-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" : "'\(escape(style.fontFamily))', sans-serif"
+            let anchor = style.align == .left ? "start" : style.align == .center ? "middle" : "end"
+            let ax: CGFloat = style.align == .left ? 0 : style.align == .center ? CGFloat(n.width) / 2 : CGFloat(n.width)
+            var attrs = " font-family=\"\(family)\" font-size=\"\(f(style.fontSize))\" font-weight=\"\(style.weight)\" fill=\"\(color.svgColor)\""
+            if color.a < 1 { attrs += " fill-opacity=\"\(f(color.a))\"" }
+            if style.italic { attrs += " font-style=\"italic\"" }
+            if style.letterSpacing != 0 { attrs += " letter-spacing=\"\(f(style.letterSpacing))\"" }
+            if style.underline { attrs += " text-decoration=\"underline\"" }
+            if style.align != .left { attrs += " text-anchor=\"\(anchor)\"" }
+            let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
+            body += "\(p)<text\(commonAttrs(n))\(transformAttr(n))\(attrs)\(filter) xml:space=\"preserve\">"
+            for line in TextLayout.lines(n) {
+                body += "<tspan x=\"\(f(ax))\" y=\"\(f(line.baseline))\">\(escape(line.text))</tspan>"
+            }
+            body += "</text>\n"
+        }
+
+        mutating func image(_ n: Node, indent: Int) {
+            let p = pad(indent)
+            guard let ref = n.imageRef, var data = doc.assets[ref] else { return }
+            var mime = "image/png"
+            let bytes = [UInt8](data.prefix(12))
+            if bytes.starts(with: [0xFF, 0xD8]) { mime = "image/jpeg" }
+            else if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { mime = "image/png" }
+            else if bytes.starts(with: [0x47, 0x49, 0x46]) { mime = "image/gif" }
+            else if String(data: data.prefix(256), encoding: .utf8)?.contains("<svg") == true { mime = "image/svg+xml" }
+            else if let png = NSImage(data: data)?.pngData { data = png }
+            let shape = d(ShapeGeometry.path(for: n))
+            let clip = uid("ic")
+            defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"/></clipPath>\n"
+            let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
+            body += "\(p)<g\(commonAttrs(n))\(transformAttr(n))\(filter)>"
+            body += "<image width=\"\(f(n.width))\" height=\"\(f(n.height))\" preserveAspectRatio=\"xMidYMid slice\" clip-path=\"url(#\(clip))\" href=\"data:\(mime);base64,\(data.base64EncodedString())\"/>"
+            body += "</g>\n"
+            for s in n.strokes where s.isEnabled { _ = s; strokeElements(n, d: shape, indent: indent); break }
+        }
+    }
+}
+
+extension TextLayout {
+    /// Laid-out lines with baselines in node-local coordinates — used by SVG export.
+    static func lines(_ n: Node) -> [(text: String, baseline: CGFloat)] {
+        let style = n.textStyle ?? TextStyle()
+        let storage = NSTextStorage(attributedString: attributed(n))
+        let layout = NSLayoutManager()
+        let width = style.sizing == .fixedWidth ? CGFloat(n.width) : CGFloat(n.width) + 2
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        var result: [(String, CGFloat)] = []
+        let string = storage.string as NSString
+        var index = 0
+        while index < layout.numberOfGlyphs {
+            var range = NSRange()
+            let rect = layout.lineFragmentRect(forGlyphAt: index, effectiveRange: &range)
+            let charRange = layout.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            let line = string.substring(with: charRange).trimmingCharacters(in: .newlines)
+            let glyphLoc = layout.location(forGlyphAt: range.location)
+            result.append((line, rect.minY + glyphLoc.y))
+            index = NSMaxRange(range)
+        }
+        return result
+    }
+}

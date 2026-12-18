@@ -1,0 +1,284 @@
+import AppKit
+import QuartzCore
+
+/// Selection frame used for handles: a (possibly rotated) box described in page space.
+struct SelectionFrame {
+    var center: CGPoint
+    var size: CGSize
+    var rotation: CGFloat  // radians
+
+    func toPage(_ local: CGPoint) -> CGPoint { local.rotated(by: rotation) + center }
+    func toLocal(_ page: CGPoint) -> CGPoint { (page - center).rotated(by: -rotation) }
+    var corners: [CGPoint] {
+        let w = size.width / 2, h = size.height / 2
+        return [CGPoint(x: -w, y: -h), CGPoint(x: w, y: -h), CGPoint(x: w, y: h), CGPoint(x: -w, y: h)].map(toPage)
+    }
+    var aabb: CGRect { CGRect(points: corners) }
+}
+
+enum Handle: Equatable {
+    case resize(x: Int, y: Int)  // -1, 0, 1 per axis
+    case rotate(x: Int, y: Int)
+
+    func local(in size: CGSize) -> CGPoint {
+        switch self {
+        case let .resize(x, y), let .rotate(x, y):
+            CGPoint(x: CGFloat(x) * size.width / 2, y: CGFloat(y) * size.height / 2)
+        }
+    }
+}
+
+enum PathPart { case anchor, inC, outC }
+
+struct PenState {
+    var points: [PathPoint] = []
+    var closed = false
+    var draggingHandle = false
+    var parent: UUID?
+}
+
+enum CanvasGesture {
+    case idle
+    case panning(last: CGPoint)
+    case pointing(start: CGPoint, startScreen: CGPoint, hit: UUID?, wasSelected: Bool, shift: Bool, alt: Bool)
+    case translating(TranslateState)
+    case marquee(start: CGPoint, base: Set<UUID>, context: UUID?)
+    case resizing(ResizeState)
+    case rotating(RotateState)
+    case creating(CreateState)
+    case pencil
+    case pathPoint(PathDragState)
+    case penHandle
+
+    struct TranslateState {
+        var start: CGPoint
+        var applied: CGPoint = .zero
+        var ids: [UUID]
+        var startBox: CGRect
+        var snap: SnapEngine
+    }
+
+    struct ResizeState {
+        var handle: Handle
+        var frame: SelectionFrame
+        var grab: CGPoint
+        var ids: [UUID]
+        var single: UUID?
+        var originals: [UUID: Node]
+        var snap: SnapEngine
+        var lockAspect: Bool
+    }
+
+    struct RotateState {
+        var pivot: CGPoint
+        var startAngle: CGFloat
+        var base: Double
+        var ids: [UUID]
+        var originals: [UUID: Node]
+    }
+
+    struct CreateState {
+        var kind: NodeKind
+        var start: CGPoint
+        var startScreen: CGPoint
+        var nodeID: UUID?
+        var parent: UUID?
+        var snap: SnapEngine
+    }
+
+    struct PathDragState {
+        var nodeID: UUID
+        var index: Int
+        var part: PathPart
+        var original: Node
+    }
+}
+
+/// The drawing surface: AppKit event handling and Core Graphics painting. All document state
+/// lives in the `Editor`; this view keeps only transient gesture state.
+final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
+    let editor: Editor
+
+    var gesture: CanvasGesture = .idle
+    var spaceHeld = false
+    var pen: PenState?
+    var guides: [SnapGuide] = []
+    var marqueeRect: CGRect?
+    var pencilPoints: [CGPoint] = []
+    var cursorPage: CGPoint?
+    var rotationLabel: String?
+    var lastMouseEvent: NSEvent?
+
+    // Text editing
+    var textView: CanvasTextView?
+    var textEditingID: UUID?
+    var textEditingIsNew = false
+    let textUndoManager = UndoManager()
+
+    // Camera animation
+    var displayLink: CADisplayLink?
+    var cameraAnimation: (from: Camera, to: Camera, start: CFTimeInterval)?
+
+    init(editor: Editor) {
+        self.editor = editor
+        super.init(frame: .zero)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        layer?.drawsAsynchronously = true
+        registerForDraggedTypes([.fileURL, .png, .tiff])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Design canvas")
+        attach()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func attach() {
+        editor.onInvalidate = { [weak self] in
+            self?.needsDisplay = true
+            self?.layoutTextEditor()
+        }
+        editor.onAnimateCamera = { [weak self] in self?.animateCamera(to: $0) }
+        editor.onBeginTextEditing = { [weak self] id, isNew in self?.beginTextEditing(id, isNew: isNew) }
+        editor.commitTextEditingHandler = { [weak self] in self?.endTextEditing() }
+        editor.onFocusCanvas = { [weak self] in
+            guard let self, self.textView == nil else { return }
+            self.window?.makeFirstResponder(self)
+        }
+        editor.onToolChange = { [weak self] in self?.toolDidChange() }
+    }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var isOpaque: Bool { true }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        editor.viewportSize = newSize
+        editor.fitInitialCamera()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.makeFirstResponder(self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    func toolDidChange() {
+        if editor.tool != .pen, pen != nil { commitPen() }
+        updateCursor()
+        needsDisplay = true
+    }
+
+    // MARK: Coordinates
+
+    func screenPoint(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+    func pagePoint(_ event: NSEvent) -> CGPoint { editor.camera.toPage(screenPoint(event)) }
+    var zoom: CGFloat { editor.camera.zoom }
+
+    func screenPath(for n: Node) -> CGPath {
+        var t = n.transform.concatenating(editor.camera.transform)
+        let base = n.kind == .group ? CGPath(rect: n.localRect, transform: nil) : ShapeGeometry.path(for: n)
+        return base.copy(using: &t) ?? base
+    }
+
+    /// The handle box for the current selection.
+    func selectionFrame() -> SelectionFrame? {
+        let nodes = editor.selection.compactMap { editor.document.nodes[$0] }
+        guard !nodes.isEmpty else { return nil }
+        if nodes.count == 1, let n = nodes.first, n.kind != .group {
+            return SelectionFrame(center: n.center, size: CGSize(width: n.width, height: n.height), rotation: radians(n.rotation))
+        }
+        guard let box = CGRect.union(nodes.map(\.aabb)) else { return nil }
+        return SelectionFrame(center: box.center, size: box.size, rotation: 0)
+    }
+
+    /// A lone line or arrow shows endpoint handles instead of a box.
+    var singleLine: Node? {
+        guard editor.selection.count == 1, let id = editor.selection.first, let n = editor.document.nodes[id],
+              n.kind == .line || n.kind == .arrow, n.path?.points.count == 2 else { return nil }
+        return n
+    }
+
+    // MARK: Camera animation
+
+    func animateCamera(to target: Camera) {
+        cameraAnimation = (editor.camera, target, CACurrentMediaTime())
+        if displayLink == nil {
+            let link = displayLink(target: self, selector: #selector(stepAnimation(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+    }
+
+    func stopCameraAnimation() {
+        cameraAnimation = nil
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    @objc private func stepAnimation(_ link: CADisplayLink) {
+        guard let a = cameraAnimation else { stopCameraAnimation(); return }
+        let t = min(1, (CACurrentMediaTime() - a.start) / 0.32)
+        let e = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+        let half = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+        let z = exp(log(a.from.zoom) + (log(a.to.zoom) - log(a.from.zoom)) * e)
+        let c0 = a.from.origin + half / a.from.zoom
+        let c1 = a.to.origin + half / a.to.zoom
+        let c = c0 + (c1 - c0) * e
+        editor.camera = Camera(origin: c - half / z, zoom: z)
+        if t >= 1 {
+            editor.camera = a.to
+            stopCameraAnimation()
+        }
+    }
+
+    // MARK: Drag & drop
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self, NSImage.self], options: nil) ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let p = editor.camera.toPage(convert(sender.draggingLocation, from: nil))
+        let board = sender.draggingPasteboard
+        var offset: CGFloat = 0
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            for url in urls {
+                guard let data = try? Data(contentsOf: url), NSImage(data: data) != nil else { continue }
+                editor.insertImage(data: data, at: CGPoint(x: p.x + offset, y: p.y + offset), name: url.deletingPathExtension().lastPathComponent)
+                offset += 24
+            }
+            return true
+        }
+        if let image = NSImage(pasteboard: board), let data = image.pngData {
+            editor.insertImage(data: data, at: p)
+            return true
+        }
+        return false
+    }
+}
+
+final class CanvasTextView: NSTextView {
+    var onCommit: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) { onCommit?() }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 36, event.modifierFlags.contains(.command) { onCommit?(); return }
+        super.keyDown(with: event)
+    }
+}
+
+extension NSImage {
+    var pngData: Data? {
+        guard let tiff = tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+}

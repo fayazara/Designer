@@ -1,0 +1,94 @@
+import CoreGraphics
+import Foundation
+
+extension Editor {
+    /// Does the node's painted geometry contain the page point?
+    func nodeContains(_ n: Node, _ p: CGPoint, tolerance tol: CGFloat) -> Bool {
+        let local = p.applying(n.transform.inverted())
+        switch n.kind {
+        case .rectangle, .image, .text, .frame, .group:
+            return n.localRect.insetBy(dx: -tol, dy: -tol).contains(local)
+        case .ellipse, .polygon, .star:
+            let path = ShapeGeometry.path(for: n)
+            if path.contains(local) { return true }
+            return path.copy(strokingWithWidth: tol * 2, lineCap: .round, lineJoin: .round, miterLimit: 10).contains(local)
+        case .line, .arrow, .path:
+            let path = ShapeGeometry.path(for: n)
+            let closed = n.path?.closed ?? false
+            if closed && path.contains(local) { return true }
+            if n.hasVisibleFill && path.contains(local) { return true }
+            let w = CGFloat(n.strokes.first { $0.isEnabled }?.width ?? 1)
+            return path.copy(strokingWithWidth: max(w, tol * 2), lineCap: .round, lineJoin: .round, miterLimit: 10).contains(local)
+        }
+    }
+
+    /// The ancestor chain (root first) of the top-most node under the point.
+    func hitChain(at p: CGPoint, tolerance: CGFloat) -> [UUID]? {
+        let doc = document
+        func search(_ ids: [UUID]) -> [UUID]? {
+            for id in ids.reversed() {
+                guard let n = doc.nodes[id], n.isVisible, !n.isLocked else { continue }
+                switch n.kind {
+                case .group:
+                    guard n.aabb.insetBy(dx: -tolerance, dy: -tolerance).contains(p) else { continue }
+                    if let chain = search(n.childIDs) { return [id] + chain }
+                case .frame:
+                    let inside = nodeContains(n, p, tolerance: 0)
+                    if n.clipsContent && !inside { continue }
+                    if let chain = search(n.childIDs) { return [id] + chain }
+                    if inside { return [id] }
+                default:
+                    if nodeContains(n, p, tolerance: tolerance) { return [id] }
+                }
+            }
+            return nil
+        }
+        return search(currentPage.rootIDs)
+    }
+
+    /// The layer a click selects. Root frames are transparent containers, groups are entered
+    /// by double-clicking (or when the selection already lives inside them); ⌘ selects the leaf.
+    func selectableHit(at p: CGPoint, deep: Bool) -> UUID? {
+        guard let chain = hitChain(at: p, tolerance: 4 / camera.zoom) else { return nil }
+        if deep { return chain.last }
+        var i = 0
+        if chain.count > 1, document.nodes[chain[0]]?.kind == .frame { i = 1 }
+        var entered = Set<UUID>()
+        for s in selection {
+            entered.insert(s)
+            entered.formUnion(document.ancestors(of: s))
+        }
+        // Enter groups that contain (or are) the current selection's context.
+        while i < chain.count - 1 {
+            let id = chain[i]
+            let isEnteredGroup = entered.contains(id) && !selection.contains(id)
+            let siblingSelected = document.nodes[id].map { n in n.childIDs.contains { selection.contains($0) } } ?? false
+            if isEnteredGroup || siblingSelected { i += 1 } else { break }
+        }
+        return chain[i]
+    }
+
+    /// One level deeper than `selectableHit` — used by double-click on groups.
+    func childHit(at p: CGPoint, inside container: UUID) -> UUID? {
+        guard let chain = hitChain(at: p, tolerance: 4 / camera.zoom), let i = chain.firstIndex(of: container), i + 1 < chain.count else { return nil }
+        return chain[i + 1]
+    }
+
+    func isRootFrame(_ id: UUID) -> Bool {
+        guard let n = document.nodes[id] else { return false }
+        return n.kind == .frame && n.parentID == nil
+    }
+
+    /// Normalises a path node so its bounds hug the path again without moving it on the page.
+    static func normalizePath(_ n: inout Node) {
+        guard var v = n.path, !v.points.isEmpty else { return }
+        let b = ShapeGeometry.vector(v).boundingBoxOfPath
+        guard !b.isNull, b.width.isFinite else { return }
+        let newCenter = b.center.applying(n.transform)
+        v.points = v.points.map { $0.offset(by: CGPoint(x: -b.minX, y: -b.minY)) }
+        n.path = v
+        n.width = b.width
+        n.height = b.height
+        n.setCenter(newCenter)
+    }
+}

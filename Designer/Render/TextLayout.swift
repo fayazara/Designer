@@ -1,0 +1,134 @@
+import AppKit
+
+/// Font resolution, attributed strings and measurement for text nodes, with small caches so
+/// the canvas never rebuilds fonts while panning.
+enum TextLayout {
+    private static var fontCache: [String: NSFont] = [:]
+    private static var measureCache: [String: CGSize] = [:]
+
+    static let weights: [(Int, String)] = [
+        (100, "Thin"), (200, "Extra Light"), (300, "Light"), (400, "Regular"), (500, "Medium"),
+        (600, "Semibold"), (700, "Bold"), (800, "Heavy"), (900, "Black"),
+    ]
+
+    static func weightName(_ w: Int) -> String { weights.first { $0.0 == w }?.1 ?? "\(w)" }
+
+    static func font(_ s: TextStyle, scale: CGFloat = 1) -> NSFont {
+        let size = max(1, CGFloat(s.fontSize) * scale)
+        let key = "\(s.fontFamily)|\(s.weight)|\(s.italic)|\(size)"
+        if let f = fontCache[key] { return f }
+        var font: NSFont
+        if s.fontFamily == TextStyle.systemFamily {
+            font = NSFont.systemFont(ofSize: size, weight: systemWeight(s.weight))
+        } else {
+            let traits: NSFontTraitMask = s.italic ? .italicFontMask : []
+            font = NSFontManager.shared.font(withFamily: s.fontFamily, traits: traits, weight: managerWeight(s.weight), size: size)
+                ?? NSFont.systemFont(ofSize: size, weight: systemWeight(s.weight))
+        }
+        if s.italic && s.fontFamily == TextStyle.systemFamily {
+            font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        }
+        if fontCache.count > 512 { fontCache.removeAll() }
+        fontCache[key] = font
+        return font
+    }
+
+    private static func systemWeight(_ w: Int) -> NSFont.Weight {
+        switch w {
+        case ..<150: .ultraLight
+        case ..<250: .thin
+        case ..<350: .light
+        case ..<450: .regular
+        case ..<550: .medium
+        case ..<650: .semibold
+        case ..<750: .bold
+        case ..<850: .heavy
+        default: .black
+        }
+    }
+
+    private static func managerWeight(_ w: Int) -> Int {
+        switch w {
+        case ..<150: 2
+        case ..<250: 3
+        case ..<350: 4
+        case ..<450: 5
+        case ..<550: 6
+        case ..<650: 8
+        case ..<750: 9
+        case ..<850: 10
+        default: 11
+        }
+    }
+
+    static func attributes(_ s: TextStyle, color: NSColor, scale: CGFloat = 1) -> [NSAttributedString.Key: Any] {
+        let f = font(s, scale: scale)
+        let para = NSMutableParagraphStyle()
+        para.alignment = s.align == .left ? .left : s.align == .center ? .center : .right
+        para.lineBreakMode = .byWordWrapping
+        var attrs: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: color, .paragraphStyle: para]
+        if s.lineHeight > 0 {
+            let natural = f.ascender - f.descender + f.leading
+            let lh = CGFloat(s.lineHeight * s.fontSize) * scale
+            para.minimumLineHeight = lh
+            para.maximumLineHeight = lh
+            // Centre glyphs in the line like Figma rather than pinning them to the bottom.
+            attrs[.baselineOffset] = (lh - natural) / 2
+        }
+        if s.letterSpacing != 0 { attrs[.kern] = CGFloat(s.letterSpacing) * scale }
+        if s.underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        return attrs
+    }
+
+    static func textColor(_ n: Node) -> NSColor {
+        (n.fills.first { $0.isEnabled }?.color ?? .black).nsColor
+    }
+
+    static func attributed(_ n: Node, scale: CGFloat = 1) -> NSAttributedString {
+        let style = n.textStyle ?? TextStyle()
+        return NSAttributedString(string: n.text ?? "", attributes: attributes(style, color: textColor(n), scale: scale))
+    }
+
+    /// Size of `text`; `width` constrains wrapping for fixed-width text.
+    static func measure(_ text: String, style: TextStyle, width: CGFloat?) -> CGSize {
+        let key = "\(text.hashValue)|\(text.count)|\(style.fontFamily)|\(style.fontSize)|\(style.weight)|\(style.italic)|\(style.lineHeight)|\(style.letterSpacing)|\(width ?? -1)"
+        if let s = measureCache[key] { return s }
+        var t = text.isEmpty ? " " : text
+        if t.hasSuffix("\n") { t += " " }
+        let attr = NSAttributedString(string: t, attributes: attributes(style, color: .black))
+        let r = attr.boundingRect(
+            with: CGSize(width: width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let size = CGSize(width: width ?? ceil(r.width + 1), height: ceil(r.height))
+        if measureCache.count > 4096 { measureCache.removeAll() }
+        measureCache[key] = size
+        return size
+    }
+
+    /// Resizes a text node to fit its content.
+    static func fit(_ n: inout Node) {
+        guard n.kind == .text, let style = n.textStyle else { return }
+        let center = n.center
+        let oldW = n.width, oldH = n.height
+        let size = measure(n.text ?? "", style: style, width: style.sizing == .fixedWidth ? CGFloat(n.width) : nil)
+        n.width = size.width
+        n.height = size.height
+        // Keep the visual anchor stable for rotated text; for unrotated text keep the top-left
+        // (or the alignment edge for auto-width text).
+        if n.rotation != 0 {
+            let local = CGPoint(x: (n.width - oldW) / 2, y: (n.height - oldH) / 2)
+            n.setCenter(center + local.rotated(by: radians(n.rotation)))
+        } else if style.sizing == .autoWidth {
+            switch style.align {
+            case .left: break
+            case .center: n.x += (oldW - n.width) / 2
+            case .right: n.x += oldW - n.width
+            }
+        }
+    }
+
+    static var availableFamilies: [String] = {
+        [TextStyle.systemFamily] + NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }
+    }()
+}

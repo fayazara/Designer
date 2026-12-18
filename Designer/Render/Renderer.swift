@@ -1,0 +1,290 @@
+import AppKit
+import CoreGraphics
+
+/// Decoded images keyed by asset ID — decoding happens once, drawing reuses the NSImage.
+enum ImageCache {
+    private static var cache: [UUID: NSImage] = [:]
+
+    static func image(_ ref: UUID?, in doc: DesignDocument) -> NSImage? {
+        guard let ref else { return nil }
+        if let img = cache[ref] { return img }
+        guard let data = doc.assets[ref], let img = NSImage(data: data) else { return nil }
+        cache[ref] = img
+        return img
+    }
+}
+
+/// Paints document nodes into any CGContext whose user space is page space with y pointing down.
+/// The same code drives the canvas, raster export, PDF export and clipboard images.
+struct Renderer {
+    let doc: DesignDocument
+    var hidden: Set<UUID> = []
+    /// Page-space rect; nodes entirely outside are skipped.
+    var cull: CGRect?
+
+    private var shadowScale: CGFloat = 1
+    private var shadowYSign: CGFloat = -1
+
+    init(document: DesignDocument) { doc = document }
+
+    mutating func prepare(_ ctx: CGContext) {
+        // Shadow offsets and blur live in the context's base space and ignore the CTM, so derive
+        // the page → base scale (and whether base is y-up) from the current matrix.
+        let m = ctx.ctm
+        let det = m.a * m.d - m.b * m.c
+        shadowScale = sqrt(abs(det))
+        shadowYSign = det < 0 ? -1 : 1
+    }
+
+    mutating func drawPage(_ pageIndex: Int, in ctx: CGContext) {
+        prepare(ctx)
+        for id in doc.pages[pageIndex].rootIDs { draw(id, in: ctx) }
+    }
+
+    mutating func drawNodes(_ ids: [UUID], in ctx: CGContext) {
+        prepare(ctx)
+        for id in ids { draw(id, in: ctx) }
+    }
+
+    func draw(_ id: UUID, in ctx: CGContext) {
+        guard let n = doc.nodes[id], n.isVisible, !hidden.contains(id) else { return }
+
+        if let cull {
+            let isOpenContainer = n.kind == .group || (n.kind == .frame && !n.clipsContent)
+            if !isOpenContainer {
+                let o = n.visualOutset + 1
+                if !n.aabb.insetBy(dx: -o, dy: -o).intersects(cull) { return }
+            }
+        }
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+
+        let enabledPaints = n.fills.filter(\.isEnabled).count + n.strokes.filter(\.isEnabled).count
+        let hasShadow = n.shadows.contains(where: \.isEnabled)
+        let simpleLeaf = !n.kind.isContainer && enabledPaints <= 1 && !hasShadow
+        let needsLayer = (n.opacity < 0.999 && !simpleLeaf) || (n.blendMode != .normal && n.kind.isContainer)
+
+        ctx.setAlpha(CGFloat(n.opacity))
+        if n.blendMode != .normal { ctx.setBlendMode(n.blendMode.cgBlendMode) }
+        if needsLayer {
+            ctx.beginTransparencyLayer(in: doc.visualBounds(id).insetBy(dx: -2, dy: -2), auxiliaryInfo: nil)
+            ctx.setAlpha(1)
+            ctx.setBlendMode(.normal)
+        }
+        defer { if needsLayer { ctx.endTransparencyLayer() } }
+
+        if n.kind == .group {
+            for c in n.childIDs { draw(c, in: ctx) }
+            return
+        }
+
+        ctx.saveGState()
+        ctx.concatenate(n.transform)
+        let path = ShapeGeometry.path(for: n)
+        let local = n.localRect
+
+        switch n.kind {
+        case .text:
+            drawText(n, in: ctx)
+        case .image:
+            drawShadows(n, path: path, in: ctx)
+            drawImage(n, path: path, in: ctx)
+            for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
+            for s in n.strokes where s.isEnabled { stroke(s, path: path, open: false, in: ctx) }
+        case .frame:
+            drawShadows(n, path: path, in: ctx)
+            for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
+            ctx.restoreGState()
+            ctx.saveGState()
+            if n.clipsContent {
+                ctx.concatenate(n.transform)
+                ctx.addPath(path)
+                ctx.clip()
+                ctx.concatenate(n.transform.inverted())
+            }
+            for c in n.childIDs { draw(c, in: ctx) }
+            ctx.restoreGState()
+            ctx.saveGState()
+            ctx.concatenate(n.transform)
+            for s in n.strokes where s.isEnabled { stroke(s, path: path, open: false, in: ctx) }
+        default:
+            let open = n.isPathBased && !(n.path?.closed ?? false)
+            drawShadows(n, path: open ? strokeOutline(n, path) : path, in: ctx)
+            if !open || n.kind == .path {
+                for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
+            }
+            for s in n.strokes where s.isEnabled { stroke(s, path: path, open: open, in: ctx, round: n.isPathBased) }
+            if n.isPathBased { drawMarkers(n, in: ctx) }
+        }
+        ctx.restoreGState()
+    }
+
+    // MARK: Paint
+
+    private func fill(_ paint: Paint, path: CGPath, rect: CGRect, in ctx: CGContext) {
+        switch paint.kind {
+        case .solid:
+            ctx.addPath(path)
+            ctx.setFillColor(paint.color.cgColor)
+            ctx.fillPath()
+        case .linear, .radial:
+            guard let gradient = Self.gradient(paint.gradientStops) else { return }
+            ctx.saveGState()
+            ctx.addPath(path)
+            ctx.clip()
+            if paint.kind == .linear {
+                let (a, b) = Self.gradientPoints(angle: paint.angle, rect: rect)
+                ctx.drawLinearGradient(gradient, start: a, end: b, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            } else {
+                ctx.translateBy(x: rect.midX, y: rect.midY)
+                ctx.scaleBy(x: max(rect.width / 2, 0.01), y: max(rect.height / 2, 0.01))
+                ctx.drawRadialGradient(gradient, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: 1, options: .drawsAfterEndLocation)
+            }
+            ctx.restoreGState()
+        }
+    }
+
+    static func gradient(_ stops: [GradientStop]) -> CGGradient? {
+        let sorted = stops.sorted { $0.position < $1.position }
+        return CGGradient(
+            colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+            colors: sorted.map(\.color.cgColor) as CFArray,
+            locations: sorted.map { CGFloat($0.position) }
+        )
+    }
+
+    static func gradientPoints(angle: Double, rect: CGRect) -> (CGPoint, CGPoint) {
+        let a = radians(angle)
+        let u = CGPoint(x: cos(a), y: sin(a))
+        let half = abs(rect.width / 2 * u.x) + abs(rect.height / 2 * u.y)
+        return (rect.center - u * half, rect.center + u * half)
+    }
+
+    private func stroke(_ s: Stroke, path: CGPath, open: Bool, in ctx: CGContext, round: Bool = false) {
+        guard s.width > 0 else { return }
+        ctx.saveGState()
+        ctx.setStrokeColor(s.color.cgColor)
+        if s.dash > 0 { ctx.setLineDash(phase: 0, lengths: [CGFloat(s.dash), CGFloat(s.dash)]) }
+        if round { ctx.setLineCap(.round); ctx.setLineJoin(.round) }
+        let w = CGFloat(s.width)
+        if open || s.align == .center {
+            ctx.setLineWidth(w)
+        } else if s.align == .inside {
+            ctx.addPath(path)
+            ctx.clip()
+            ctx.setLineWidth(w * 2)
+        } else {
+            let box = path.boundingBoxOfPath.insetBy(dx: -w * 2 - 2, dy: -w * 2 - 2)
+            ctx.addRect(box)
+            ctx.addPath(path)
+            ctx.clip(using: .evenOdd)
+            ctx.setLineWidth(w * 2)
+        }
+        ctx.addPath(path)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func strokeOutline(_ n: Node, _ path: CGPath) -> CGPath {
+        let w = CGFloat(n.strokes.first { $0.isEnabled }?.width ?? 1)
+        return path.copy(strokingWithWidth: max(w, 0.5), lineCap: .round, lineJoin: .round, miterLimit: 10)
+    }
+
+    private func drawMarkers(_ n: Node, in ctx: CGContext) {
+        guard n.startMarker != .none || n.endMarker != .none,
+              let v = n.path, !v.closed, let t = ShapeGeometry.endTangents(v),
+              let s = n.strokes.first(where: \.isEnabled) else { return }
+        let w = CGFloat(s.width)
+        for (marker, end) in [(n.startMarker, t.start), (n.endMarker, t.end)] {
+            guard let m = ShapeGeometry.marker(marker, tip: end.0, from: end.1, strokeWidth: w) else { continue }
+            ctx.addPath(m.path)
+            if m.filled {
+                ctx.setFillColor(s.color.cgColor)
+                ctx.fillPath()
+            } else {
+                ctx.setStrokeColor(s.color.cgColor)
+                ctx.setLineWidth(w)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.strokePath()
+            }
+        }
+    }
+
+    // MARK: Effects
+
+    private func drawShadows(_ n: Node, path: CGPath, in ctx: CGContext) {
+        for s in n.shadows where s.isEnabled {
+            let offset = CGSize(width: CGFloat(s.x) * shadowScale, height: CGFloat(s.y) * shadowScale * shadowYSign * (n.flipY ? -1 : 1))
+            let reach = CGFloat(s.blur) * 3 + CGFloat(max(abs(s.x), abs(s.y))) + 4
+            let box = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
+            ctx.saveGState()
+            if s.isInner {
+                // Clip to the shape, then fill everything *outside* it so its shadow falls inward.
+                ctx.addPath(path)
+                ctx.clip()
+                ctx.setShadow(offset: offset, blur: CGFloat(s.blur) * shadowScale, color: s.color.cgColor)
+                ctx.addRect(box)
+                ctx.addPath(path)
+                ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+                ctx.fillPath(using: .evenOdd)
+            } else {
+                // Clip the shape out so only the shadow lands (Figma's default behaviour) and
+                // translucent fills don't darken.
+                ctx.addRect(box)
+                ctx.addPath(path)
+                ctx.clip(using: .evenOdd)
+                ctx.setShadow(offset: offset, blur: CGFloat(s.blur) * shadowScale, color: s.color.cgColor)
+                ctx.addPath(path)
+                ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+                ctx.fillPath()
+            }
+            ctx.restoreGState()
+        }
+    }
+
+    // MARK: Content
+
+    private func drawImage(_ n: Node, path: CGPath, in ctx: CGContext) {
+        let rect = n.localRect
+        guard let image = ImageCache.image(n.imageRef, in: doc) else {
+            ctx.addPath(path)
+            ctx.setFillColor(CGColor(gray: 0.85, alpha: 1))
+            ctx.fillPath()
+            return
+        }
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.clip()
+        let size = image.size
+        let scale = max(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
+        let drawSize = CGSize(width: size.width * scale, height: size.height * scale)
+        let drawRect = CGRect(x: rect.midX - drawSize.width / 2, y: rect.midY - drawSize.height / 2, width: drawSize.width, height: drawSize.height)
+        withAppKitContext(ctx) {
+            image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawText(_ n: Node, in ctx: CGContext) {
+        let attr = TextLayout.attributed(n)
+        let style = n.textStyle ?? TextStyle()
+        let width = style.sizing == .fixedWidth ? CGFloat(n.width) : CGFloat(n.width) + 2
+        if let s = n.shadows.first(where: { $0.isEnabled && !$0.isInner }) {
+            ctx.setShadow(offset: CGSize(width: CGFloat(s.x) * shadowScale, height: CGFloat(s.y) * shadowScale * shadowYSign),
+                          blur: CGFloat(s.blur) * shadowScale, color: s.color.cgColor)
+        }
+        withAppKitContext(ctx) {
+            attr.draw(with: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude),
+                      options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
+    }
+
+    private func withAppKitContext(_ ctx: CGContext, _ body: () -> Void) {
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        body()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}

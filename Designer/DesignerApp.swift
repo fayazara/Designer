@@ -1,17 +1,101 @@
-//
-//  DesignerApp.swift
-//  Designer
-//
-//  Created by Fayaz Ahmed Aralikatti on 18/12/26.
-//
-
 import SwiftUI
 
 @main
 struct DesignerApp: App {
+    init() {
+        // Open a fresh untitled document on launch instead of the Open panel.
+        UserDefaults.standard.register(defaults: ["NSShowAppCentricOpenPanelInsteadOfUntitledFile": false])
+    }
+
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        DocumentGroup(newDocument: { DesignFile() }) { file in
+            ContentView(editor: file.document.editor)
+        }
+        .defaultSize(width: 1440, height: 900)
+        .windowToolbarStyle(.unified(showsTitle: true))
+        .commands { DesignerCommands() }
+    }
+}
+
+struct DesignerCommands: Commands {
+    @FocusedValue(\.editor) private var editor
+
+    var body: some Commands {
+        CommandGroup(replacing: .importExport) {
+            Button("Place Image…") { editor?.placeImageFromPanel() }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+            Button("Export…") { editor?.isExportSheetPresented = true }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+        }
+
+        CommandGroup(after: .pasteboard) {
+            Button("Duplicate") { editor?.duplicateSelection() }
+                .keyboardShortcut("d", modifiers: .command)
+            Button("Copy as PNG") { editor?.copyAsPNG() }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+            Button("Copy as SVG") { editor?.copyAsSVG() }
+                .keyboardShortcut("c", modifiers: [.command, .shift, .option])
+        }
+
+        CommandMenu("Object") {
+            Button("Group Selection") { editor?.groupSelection() }
+                .keyboardShortcut("g", modifiers: .command)
+            Button("Ungroup") { editor?.ungroupSelection() }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+            Button("Frame Selection") { editor?.frameSelection() }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+            Divider()
+            Button("Bring to Front") { editor?.arrange(.front) }
+                .keyboardShortcut("]", modifiers: [.command, .option])
+            Button("Bring Forward") { editor?.arrange(.forward) }
+                .keyboardShortcut("]", modifiers: .command)
+            Button("Send Backward") { editor?.arrange(.backward) }
+                .keyboardShortcut("[", modifiers: .command)
+            Button("Send to Back") { editor?.arrange(.back) }
+                .keyboardShortcut("[", modifiers: [.command, .option])
+            Divider()
+            Menu("Align") {
+                Button("Left") { editor?.align(.left) }
+                Button("Horizontal Centers") { editor?.align(.hCenter) }
+                Button("Right") { editor?.align(.right) }
+                Divider()
+                Button("Top") { editor?.align(.top) }
+                Button("Vertical Centers") { editor?.align(.vCenter) }
+                Button("Bottom") { editor?.align(.bottom) }
+                Divider()
+                Button("Distribute Horizontally") { editor?.distribute(.horizontal) }
+                Button("Distribute Vertically") { editor?.distribute(.vertical) }
+            }
+            Button("Flip Horizontal") { editor?.flip(.horizontal) }
+            Button("Flip Vertical") { editor?.flip(.vertical) }
+            Divider()
+            Button("Show/Hide Selection") { editor?.toggleVisibility() }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+            Button("Lock/Unlock Selection") { editor?.toggleLock() }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+            Divider()
+            Button("Add Page") { editor?.addPage() }
+        }
+
+        CommandGroup(before: .toolbar) {
+            Button("Zoom In") { editor?.zoomIn() }
+                .keyboardShortcut("=", modifiers: .command)
+            Button("Zoom Out") { editor?.zoomOut() }
+                .keyboardShortcut("-", modifiers: .command)
+            Button("Actual Size") { editor?.zoom(to: 1) }
+                .keyboardShortcut("0", modifiers: .command)
+            Button("Zoom to Fit") { editor?.zoomToFit() }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("Zoom to Selection") { editor?.zoomToSelection() }
+                .keyboardShortcut("2", modifiers: .command)
+            Divider()
+            Toggle("Pixel Grid", isOn: Binding(get: { editor?.showPixelGrid ?? true }, set: { editor?.showPixelGrid = $0; editor?.invalidateCanvas() }))
+                .keyboardShortcut("'", modifiers: .command)
+            Toggle("Snap to Pixel Grid", isOn: Binding(get: { editor?.snapToPixels ?? true }, set: { editor?.snapToPixels = $0 }))
+                .keyboardShortcut("'", modifiers: [.command, .shift])
+            Toggle("Inspector", isOn: Binding(get: { editor?.isInspectorPresented ?? true }, set: { editor?.isInspectorPresented = $0 }))
+                .keyboardShortcut("i", modifiers: [.command, .option])
+            Divider()
         }
     }
 }
