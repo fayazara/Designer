@@ -35,7 +35,7 @@ final class SceneIndex {
             large.remove(i)
             order[n.id] = i
             // Unclipped containers can have descendants outside their own geometry.
-            guard n.kind != .group, n.kind != .frame || n.clipsContent,
+            guard n.kind != .group || n.isBoolean, n.kind != .frame || n.clipsContent,
                   let keys = keys(n.previewBounds) else { large.insert(i); return }
             membership[i] = keys
             for cell in keys { cells[cell, default: []].insert(i) }

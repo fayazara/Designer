@@ -265,11 +265,11 @@ final class Editor {
     // Local edits report both footprints. Unknown edits, reordering and undo
     // conservatively discard the index and all tiles.
     private func footprints(_ ids: [UUID]?) -> [CGRect]? {
-        ids?.map { document.visualBounds($0) }
+        ids.map { includingBooleanAncestors($0).map { document.visualBounds($0) } }
     }
 
     func changed(structure: Bool, affected: [UUID]? = nil, before: [CGRect]? = nil) {
-        if let affected, let before {
+        if let affected = affected.map(includingBooleanAncestors), let before {
             if let cachedIndex {
                 for id in affected {
                     cachedIndex.update([id] + document.descendants(of: id), in: document)

@@ -190,6 +190,13 @@ enum SVGExporter {
             guard let n = doc.nodes[id], n.isVisible else { return }
             let p = pad(indent)
             switch n.kind {
+            case .group where n.isBoolean:
+                // The combined outline is written as one path; the children aren't exported.
+                let shape = d(BooleanGeometry.localPath(for: n, in: doc))
+                let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
+                body += "\(p)<g\(commonAttrs(n))\(transformAttr(n))\(filter)>\n"
+                shapeElements(localNode(n), d: shape, indent: indent + 1, filter: "", strokes: true)
+                body += "\(p)</g>\n"
             case .group:
                 body += "\(p)<g\(commonAttrs(n))>\n"
                 for c in n.childIDs { node(c, indent: indent + 1) }

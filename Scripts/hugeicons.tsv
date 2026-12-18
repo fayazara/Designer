@@ -97,3 +97,10 @@ stroke.join.miter	join-straight
 stroke.join.round	join-round
 stroke.join.bevel	join-bevel
 arrow.left.and.right	arrow-left-right
+# Boolean operations
+boolean.union	pathfinder-unite
+boolean.subtract	pathfinder-minus-front
+boolean.intersect	pathfinder-intersect
+boolean.exclude	pathfinder-exclude
+object.flatten	pathfinder-merge
+object.outlineStroke	pathfinder-outline

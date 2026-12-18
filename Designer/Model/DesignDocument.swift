@@ -117,7 +117,8 @@ nonisolated struct DesignDocument: Codable, Sendable {
     func visualBounds(_ id: UUID) -> CGRect {
         guard let n = nodes[id] else { return .null }
         var r = n.aabb.insetBy(dx: -n.visualOutset, dy: -n.visualOutset)
-        if n.kind == .group || (n.kind == .frame && !n.clipsContent) {
+        // A boolean paints only its own combined outline, never its children.
+        if (n.kind == .group && n.booleanOp == nil) || (n.kind == .frame && !n.clipsContent) {
             for c in n.childIDs where nodes[c]?.isVisible == true { r = r.union(visualBounds(c)) }
             // Blurring the container smears its content past the content's own bounds.
             if let blur = n.activeLayerBlur { r = r.insetBy(dx: -blur.reach, dy: -blur.reach) }
@@ -203,11 +204,12 @@ nonisolated struct DesignDocument: Codable, Sendable {
         if n.kind == .group { fitGroup(id) }
     }
 
-    /// Recomputes a group's bounds from its children.
+    /// Recomputes a group's bounds from its children. A boolean hugs its combined outline
+    /// instead (falling back to its children when the result is empty, so it stays selectable).
     mutating func fitGroup(_ id: UUID) {
         guard var g = nodes[id], g.kind == .group else { return }
         let boxes = g.childIDs.compactMap { nodes[$0]?.aabb }
-        guard let u = CGRect.union(boxes) else { return }
+        guard let u = (g.booleanOp != nil ? BooleanGeometry.resultBounds(of: g, in: self) : nil) ?? CGRect.union(boxes) else { return }
         g.x = u.minX; g.y = u.minY; g.width = u.width; g.height = u.height; g.rotation = 0
         nodes[id] = g
     }

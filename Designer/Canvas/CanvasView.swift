@@ -252,7 +252,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     func screenPath(for n: Node) -> CGPath {
         var t = n.transform.concatenating(editor.camera.transform)
-        let base = n.kind == .group ? CGPath(rect: n.localRect, transform: nil) : editor.previewPaths.path(n)
+        let base = n.isBoolean ? BooleanGeometry.localPath(for: n, in: editor.document)
+            : n.kind == .group ? CGPath(rect: n.localRect, transform: nil) : editor.previewPaths.path(n)
         return base.copy(using: &t) ?? base
     }
 

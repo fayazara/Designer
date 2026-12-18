@@ -5,6 +5,12 @@ extension Editor {
     /// Does the node's painted geometry contain the page point?
     func nodeContains(_ n: Node, _ p: CGPoint, tolerance tol: CGFloat) -> Bool {
         let local = p.applying(n.transform.inverted())
+        if n.isBoolean {
+            // Hit the combined outline (and a stroke-width margin), not the children's boxes.
+            let path = BooleanGeometry.localPath(for: n, in: document)
+            if path.contains(local) { return true }
+            return tol > 0 && path.copy(strokingWithWidth: tol * 2, lineCap: .round, lineJoin: .round, miterLimit: 10).contains(local)
+        }
         switch n.kind {
         case .rectangle, .image, .text, .frame, .group:
             return n.localRect.insetBy(dx: -tol, dy: -tol).contains(local)
@@ -30,6 +36,12 @@ extension Editor {
             for id in sceneIndex.candidates(ids, parent: parent, in: query).reversed() {
                 guard let n = doc.nodes[id], n.isVisible, !n.isLocked else { continue }
                 switch n.kind {
+                case .group where n.isBoolean:
+                    // Operands are reached by entering the boolean (selecting it or one of its children).
+                    let entered = selection.contains(id) || selection.contains { document.isAncestor(id, of: $0) }
+                    if entered, n.aabb.insetBy(dx: -tolerance, dy: -tolerance).contains(p),
+                       let chain = search(n.childIDs, parent: id) { return [id] + chain }
+                    if nodeContains(n, p, tolerance: tolerance) { return [id] }
                 case .group:
                     guard n.aabb.insetBy(dx: -tolerance, dy: -tolerance).contains(p) else { continue }
                     if let chain = search(n.childIDs, parent: id) { return [id] + chain }

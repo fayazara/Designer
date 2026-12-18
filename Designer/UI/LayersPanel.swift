@@ -6,6 +6,8 @@ struct LayerRowModel: Identifiable, Equatable {
     var depth: Int
     var name: String
     var kind: NodeKind
+    /// The kind's icon, or the operation's for a boolean.
+    var symbol: String
     var hasChildren: Bool
     var isExpanded: Bool
     var isVisible: Bool
@@ -27,7 +29,7 @@ extension Editor {
                 guard let n = doc.nodes[id] else { continue }
                 let isSel = sel.contains(id)
                 let open = expanded.contains(id)
-                rows.append(LayerRowModel(id: id, depth: depth, name: n.name, kind: n.kind, hasChildren: !n.childIDs.isEmpty,
+                rows.append(LayerRowModel(id: id, depth: depth, name: n.name, kind: n.kind, symbol: n.booleanOp?.symbol ?? n.kind.symbol, hasChildren: !n.childIDs.isEmpty,
                                           isExpanded: open, isVisible: n.isVisible && !parentHidden, isLocked: n.isLocked,
                                           isSelected: isSel, inSelectedParent: parentSelected))
                 if open { walk(n.childIDs, depth: depth + 1, parentSelected: parentSelected || isSel, parentHidden: parentHidden || !n.isVisible) }
@@ -238,7 +240,7 @@ private struct LayerRow: View {
                     Spacer().frame(width: 12)
                 }
             }
-            Image(icon: row.kind.symbol)
+            Image(icon: row.symbol)
                 .font(.system(size: 11, weight: row.kind == .frame ? .semibold : .medium))
                 .foregroundStyle(selected ? Color.white.opacity(0.9) : row.isVisible ? DS.secondary : DS.tertiary)
                 .frame(width: 16)

@@ -73,7 +73,7 @@ struct Renderer {
     func draw(_ n: Node, in ctx: CGContext) {
         let id = n.id
         if let cull {
-            let isOpenContainer = n.kind == .group || (n.kind == .frame && !n.clipsContent)
+            let isOpenContainer = (n.kind == .group && !n.isBoolean) || (n.kind == .frame && !n.clipsContent)
             if !isOpenContainer {
                 let o = n.visualOutset + 1
                 if !n.aabb.insetBy(dx: -o, dy: -o).intersects(cull) { return }
@@ -100,14 +100,15 @@ struct Renderer {
         }
         defer { if needsLayer { ctx.endTransparencyLayer() } }
 
-        if n.kind == .group {
+        // A boolean is drawn below as one shape; its children only define the outline.
+        if n.kind == .group && !n.isBoolean {
             for c in visible(n.childIDs, parent: n.id) { draw(c, in: ctx) }
             return
         }
 
         ctx.saveGState()
         ctx.concatenate(n.transform)
-        let path = paths?.path(n) ?? ShapeGeometry.path(for: n)
+        let path = n.isBoolean ? BooleanGeometry.localPath(for: n, in: doc) : (paths?.path(n) ?? ShapeGeometry.path(for: n))
         let local = n.localRect
 
         switch n.kind {

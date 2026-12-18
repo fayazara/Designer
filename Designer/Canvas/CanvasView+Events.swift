@@ -798,6 +798,18 @@ extension CanvasView {
             }
         }
 
+        // Boolean operations (Figma's shortcuts). Checked before the ⌥ alignment keys, which
+        // would otherwise take ⌥⇧S as "align bottom".
+        if flags.contains(.option), flags.contains(.shift) {
+            switch chars {
+            case "u": editor.applyBoolean(.union); return
+            case "s": editor.applyBoolean(.subtract); return
+            case "i": editor.applyBoolean(.intersect); return
+            case "x": editor.applyBoolean(.exclude); return
+            default: break
+            }
+        }
+
         if flags.contains(.option) {
             switch chars {
             case "a": editor.align(.left); return
@@ -940,6 +952,14 @@ extension CanvasView {
         if editor.selectedNodes.contains(where: { $0.kind.isContainer }) {
             add("Ungroup", "g", [.command, .shift]) { [weak self] in self?.editor.ungroupSelection() }
         }
+        if editor.canCreateBoolean || editor.selectionIsBoolean {
+            menu.addItem(.separator())
+            for (op, key) in [(BooleanOp.union, "u"), (.subtract, "s"), (.intersect, "i"), (.exclude, "x")] {
+                add(op.title + (editor.canCreateBoolean ? " Selection" : ""), key, [.option, .shift]) { [weak self] in self?.editor.applyBoolean(op) }
+            }
+        }
+        if editor.canFlatten { add("Flatten", "e") { [weak self] in self?.editor.flattenSelection() } }
+        if editor.canOutlineStroke { add("Outline Stroke", "o", [.command, .option]) { [weak self] in self?.editor.outlineStroke() } }
         menu.addItem(.separator())
         add("Flip Horizontal", "h", .shift) { [weak self] in self?.editor.flip(.horizontal) }
         add("Flip Vertical", "v", .shift) { [weak self] in self?.editor.flip(.vertical) }

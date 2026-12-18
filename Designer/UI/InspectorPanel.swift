@@ -29,12 +29,14 @@ struct InspectorPanel: View {
                     AlignSection(editor: editor, count: nodes.count)
                     LayoutSection(editor: editor, nodes: nodes)
                     if editor.isScalePanelOpen { ScaleSection(editor: editor, nodes: nodes) }
+                    BooleanSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .ellipse }) { ArcSection(editor: editor, nodes: nodes) }
                     GroupDivider()
                     LayerSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .text }) { TypographySection(editor: editor, nodes: nodes) }
-                    if !nodes.contains(where: { $0.kind == .group }) {
+                    // Plain groups have no paint of their own; a boolean owns its fills and strokes.
+                    if !nodes.contains(where: { $0.kind == .group && !$0.isBoolean }) {
                         FillSection(editor: editor, nodes: nodes)
                         StrokeSection(editor: editor, nodes: nodes)
                     }
@@ -265,6 +267,45 @@ private struct LayoutSection: View {
                     CellButton(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", help: "Flip Vertical (⇧V)") { editor.flip(.vertical) }
                 }
                 if nodes.allSatisfy({ $0.kind == .frame }) { FrameRow(editor: editor, nodes: nodes) }
+            }
+        }
+    }
+}
+
+// MARK: - Boolean
+
+/// Boolean operations on the selection, the operation of a selected boolean, and the two
+/// commands that turn live geometry into plain vectors (Flatten, Outline Stroke).
+private struct BooleanSection: View {
+    @Bindable var editor: Editor
+    let nodes: [Node]
+
+    var body: some View {
+        let _ = editor.contentVersion
+        let combining = editor.canCreateBoolean
+        let isBoolean = editor.selectionIsBoolean
+        let flatten = editor.canFlatten, outline = editor.canOutlineStroke
+        if combining || isBoolean || flatten || outline {
+            InspectorSection("Boolean") {
+                VStack(spacing: DS.rowGap) {
+                    if combining || isBoolean {
+                        // Combining several layers has no current operation to show.
+                        IconSegments(options: BooleanOp.allCases.map { ($0, $0.symbol, "\($0.title) (\($0.shortcut))") },
+                                     selection: combining ? nil : common(nodes) { $0.booleanOp }.flatMap { $0 }) { editor.applyBoolean($0) }
+                    }
+                    if flatten || outline {
+                        Columns(count: 2) {
+                            Button { editor.flattenSelection() } label: { Label("Flatten", icon: "object.flatten") }
+                                .buttonStyle(PanelButtonStyle())
+                                .disabled(!flatten).opacity(flatten ? 1 : 0.45)
+                                .help("Flatten (⌘E)")
+                            Button { editor.outlineStroke() } label: { Label("Outline", icon: "object.outlineStroke") }
+                                .buttonStyle(PanelButtonStyle())
+                                .disabled(!outline).opacity(outline ? 1 : 0.45)
+                                .help("Outline Stroke (⌥⌘O)")
+                        }
+                    }
+                }
             }
         }
     }

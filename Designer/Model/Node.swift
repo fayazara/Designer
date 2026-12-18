@@ -42,6 +42,29 @@ nonisolated enum NodeKind: String, Codable, CaseIterable, Sendable {
     var supportsCornerRadius: Bool { self == .rectangle || self == .frame || self == .image || self == .path || self == .polygon || self == .star || self == .ellipse }
 }
 
+/// How a boolean layer combines its children. A boolean is a `.group` node with this set, so
+/// every group code path (moving, scaling, flipping, ungrouping, nesting) keeps working; only
+/// drawing, hit-testing and bounds differ.
+nonisolated enum BooleanOp: String, Codable, CaseIterable, Identifiable, Sendable {
+    case union, subtract, intersect, exclude
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    /// Icon name (an SF Symbol name remapped to a Hugeicon, see Hugeicons.swift).
+    var symbol: String { "boolean.\(rawValue)" }
+
+    /// Figma's shortcuts.
+    var shortcut: String {
+        switch self {
+        case .union: "⌥⇧U"
+        case .subtract: "⌥⇧S"
+        case .intersect: "⌥⇧I"
+        case .exclude: "⌥⇧X"
+        }
+    }
+}
+
 nonisolated enum PaintKind: String, Codable, CaseIterable, Sendable {
     case solid, linear, radial
     var title: String { self == .solid ? "Solid" : self == .linear ? "Linear" : "Radial" }
@@ -388,6 +411,11 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     /// Ellipse arc / donut; nil is a plain ellipse. Optional so older documents still decode.
     var arc: EllipseArc?
 
+    /// Set on a `.group` that renders as the combination of its children's outlines. The
+    /// boolean itself owns the fills, strokes and effects; children's own styles are ignored
+    /// while inside it. Optional so older documents still decode.
+    var booleanOp: BooleanOp?
+
     var path: VectorPath?
     var startMarker: Marker = .none
     var endMarker: Marker = .none
@@ -434,6 +462,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     }
 
     var isPathBased: Bool { kind.isPathBased }
+    /// A group that draws as the combined outline of its children.
+    var isBoolean: Bool { kind == .group && booleanOp != nil }
     var hasVisibleFill: Bool { fills.contains { $0.isEnabled } }
     var hasVisibleStroke: Bool { strokes.contains { $0.isEnabled && $0.width > 0 } }
 

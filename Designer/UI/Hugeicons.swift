@@ -98,5 +98,11 @@ enum Hugeicons {
         "stroke.join.round": "huge.join-round",
         "stroke.join.bevel": "huge.join-bevel",
         "arrow.left.and.right": "huge.arrow-left-right",
+        "boolean.union": "huge.pathfinder-unite",
+        "boolean.subtract": "huge.pathfinder-minus-front",
+        "boolean.intersect": "huge.pathfinder-intersect",
+        "boolean.exclude": "huge.pathfinder-exclude",
+        "object.flatten": "huge.pathfinder-merge",
+        "object.outlineStroke": "huge.pathfinder-outline",
     ]
 }

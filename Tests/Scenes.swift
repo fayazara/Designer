@@ -2,7 +2,7 @@ import AppKit
 @testable import DesignerRendering
 
 enum Scene: String, CaseIterable {
-    case rosette, ribbons, clipping, compositing, image, typography, mosaic, glass
+    case rosette, ribbons, clipping, compositing, image, typography, mosaic, glass, booleans
 
     func document() -> DesignDocument {
         var doc = DesignDocument()
@@ -130,6 +130,34 @@ enum Scene: String, CaseIterable {
                 tile.isVisible = !i.isMultiple(of: 13)
                 add(tile)
             }
+        case .booleans:
+            // One boolean per operation over a rounded square and a disc, plus a loose star.
+            func boolean(_ op: BooleanOp, at origin: CGPoint, _ parts: [Node]) -> Node {
+                var group = Node(kind: .group, name: op.title, rect: .zero)
+                group.booleanOp = op
+                group.fills = [Paint(op == .exclude ? pink : teal)]
+                if op == .intersect { group.strokes = [Stroke(color: navy, width: 4, align: .outside)] }
+                add(group)
+                for var part in parts {
+                    part.x += origin.x; part.y += origin.y
+                    doc.insert(part, parent: group.id, pageIndex: 0)
+                }
+                doc.refreshGroups(from: group.id)
+                return doc.nodes[group.id]!
+            }
+            func pair() -> [Node] {
+                var square = shape(.rectangle, 0, 0, 70, 70, navy)
+                square.cornerRadius = 12
+                return [square, shape(.ellipse, 35, 30, 70, 70, pink)]
+            }
+            for (i, op) in BooleanOp.allCases.enumerated() {
+                _ = boolean(op, at: CGPoint(x: 12 + i % 2 * 128, y: 12 + i / 2 * 128), pair())
+            }
+            var star = shape(.star, 0, 0, 60, 60, navy)
+            star.sides = 5
+            star.innerRadius = 0.45
+            star.x = 95; star.y = 95
+            add(star)
         }
         return doc
     }

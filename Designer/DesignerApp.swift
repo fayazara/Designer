@@ -45,6 +45,21 @@ struct DesignerCommands: Commands {
             Button("Frame Selection") { editor?.frameSelection() }
                 .keyboardShortcut("g", modifiers: [.command, .option])
             Divider()
+            Menu("Boolean") {
+                Button("Union") { editor?.applyBoolean(.union) }
+                    .keyboardShortcut("u", modifiers: [.option, .shift])
+                Button("Subtract") { editor?.applyBoolean(.subtract) }
+                    .keyboardShortcut("s", modifiers: [.option, .shift])
+                Button("Intersect") { editor?.applyBoolean(.intersect) }
+                    .keyboardShortcut("i", modifiers: [.option, .shift])
+                Button("Exclude") { editor?.applyBoolean(.exclude) }
+                    .keyboardShortcut("x", modifiers: [.option, .shift])
+            }
+            Button("Flatten") { editor?.flattenSelection() }
+                .keyboardShortcut("e", modifiers: .command)
+            Button("Outline Stroke") { editor?.outlineStroke() }
+                .keyboardShortcut("o", modifiers: [.command, .option])
+            Divider()
             Button("Bring to Front") { editor?.arrange(.front) }
                 .keyboardShortcut("]", modifiers: [.command, .option])
             Button("Bring Forward") { editor?.arrange(.forward) }
