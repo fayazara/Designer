@@ -275,10 +275,3 @@ final class CanvasTextView: NSTextView {
         super.keyDown(with: event)
     }
 }
-
-extension NSImage {
-    var pngData: Data? {
-        guard let tiff = tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
-        return rep.representation(using: .png, properties: [:])
-    }
-}

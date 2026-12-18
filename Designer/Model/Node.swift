@@ -281,6 +281,11 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var hasVisibleFill: Bool { fills.contains { $0.isEnabled } }
     var hasVisibleStroke: Bool { strokes.contains { $0.isEnabled && $0.width > 0 } }
 
+    // Transform the offset as a vector, ignoring the layer's translation.
+    func pageOffset(for shadow: Shadow) -> CGSize {
+        CGSize(width: shadow.x, height: shadow.y).applying(transform)
+    }
+
     /// How far strokes and drop shadows reach past the geometric bounds.
     var visualOutset: CGFloat {
         var outset: CGFloat = 0
@@ -294,7 +299,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
             outset = max(outset, max(8, w * 4))
         }
         for s in shadows where s.isEnabled && !s.isInner {
-            outset = max(outset, CGFloat(s.blur) * 1.5 + max(abs(s.x), abs(s.y)))
+            let delta = pageOffset(for: s)
+            outset = max(outset, CGFloat(s.blur) * 1.5 + max(abs(delta.width), abs(delta.height)))
         }
         return outset
     }

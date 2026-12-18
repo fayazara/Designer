@@ -21,7 +21,7 @@ extension CanvasView {
 
         ctx.saveGState()
         ctx.concatenate(editor.camera.transform)
-        var renderer = Renderer(document: editor.document)
+        var renderer = Renderer(document: editor.document, shadowScale: zoom)
         renderer.cull = editor.visiblePageRect
         if let t = textEditingID { renderer.hidden = [t] }
         renderer.drawPage(editor.pageIndex, in: ctx)

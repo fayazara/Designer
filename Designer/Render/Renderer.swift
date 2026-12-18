@@ -22,27 +22,27 @@ struct Renderer {
     /// Page-space rect; nodes entirely outside are skipped.
     var cull: CGRect?
 
-    private var shadowScale: CGFloat = 1
-    private var shadowYSign: CGFloat = -1
+    // Quartz shadows use base-space units. AppKit already applies the display's
+    // backing scale, while bitmap exports use one base unit per output pixel.
+    private let shadowScale: CGFloat
 
-    init(document: DesignDocument) { doc = document }
-
-    mutating func prepare(_ ctx: CGContext) {
-        // Shadow offsets and blur live in the context's base space and ignore the CTM, so derive
-        // the page → base scale (and whether base is y-up) from the current matrix.
-        let m = ctx.ctm
-        let det = m.a * m.d - m.b * m.c
-        shadowScale = sqrt(abs(det))
-        shadowYSign = det < 0 ? -1 : 1
+    init(document: DesignDocument, shadowScale: CGFloat) {
+        doc = document
+        self.shadowScale = shadowScale
     }
 
-    mutating func drawPage(_ pageIndex: Int, in ctx: CGContext) {
-        prepare(ctx)
+    private func applyShadow(_ shadow: Shadow, of node: Node, in ctx: CGContext) {
+        // Quartz shadow Y points up even in a flipped AppKit view.
+        let delta = node.pageOffset(for: shadow)
+        let offset = CGSize(width: delta.width * shadowScale, height: -delta.height * shadowScale)
+        ctx.setShadow(offset: offset, blur: shadow.blur * shadowScale, color: shadow.color.cgColor)
+    }
+
+    func drawPage(_ pageIndex: Int, in ctx: CGContext) {
         for id in doc.pages[pageIndex].rootIDs { draw(id, in: ctx) }
     }
 
-    mutating func drawNodes(_ ids: [UUID], in ctx: CGContext) {
-        prepare(ctx)
+    func drawNodes(_ ids: [UUID], in ctx: CGContext) {
         for id in ids { draw(id, in: ctx) }
     }
 
@@ -88,12 +88,13 @@ struct Renderer {
         case .text:
             drawText(n, in: ctx)
         case .image:
-            drawShadows(n, path: path, in: ctx)
+            drawShadows(n, path: path, inner: false, in: ctx)
             drawImage(n, path: path, in: ctx)
             for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
+            drawShadows(n, path: path, inner: true, in: ctx)
             for s in n.strokes where s.isEnabled { stroke(s, path: path, open: false, in: ctx) }
         case .frame:
-            drawShadows(n, path: path, in: ctx)
+            drawShadows(n, path: path, inner: false, in: ctx)
             for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             ctx.restoreGState()
             ctx.saveGState()
@@ -107,14 +108,18 @@ struct Renderer {
             ctx.restoreGState()
             ctx.saveGState()
             ctx.concatenate(n.transform)
+            drawShadows(n, path: path, inner: true, in: ctx)
             for s in n.strokes where s.isEnabled { stroke(s, path: path, open: false, in: ctx) }
         default:
             let open = n.isPathBased && !(n.path?.closed ?? false)
-            drawShadows(n, path: open ? strokeOutline(n, path) : path, in: ctx)
+            let silhouette = open && hasShadow ? strokeOutline(n, path) : path
+            drawShadows(n, path: silhouette, inner: false, in: ctx)
             if !open || n.kind == .path {
                 for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             }
+            if !open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
             for s in n.strokes where s.isEnabled { stroke(s, path: path, open: open, in: ctx, round: n.isPathBased) }
+            if open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
             if n.isPathBased { drawMarkers(n, in: ctx) }
         }
         ctx.restoreGState()
@@ -214,17 +219,16 @@ struct Renderer {
 
     // MARK: Effects
 
-    private func drawShadows(_ n: Node, path: CGPath, in ctx: CGContext) {
-        for s in n.shadows where s.isEnabled {
-            let offset = CGSize(width: CGFloat(s.x) * shadowScale, height: CGFloat(s.y) * shadowScale * shadowYSign * (n.flipY ? -1 : 1))
+    private func drawShadows(_ n: Node, path: CGPath, inner: Bool, in ctx: CGContext) {
+        for s in n.shadows where s.isEnabled && s.isInner == inner {
             let reach = CGFloat(s.blur) * 3 + CGFloat(max(abs(s.x), abs(s.y))) + 4
             let box = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
             ctx.saveGState()
+            applyShadow(s, of: n, in: ctx)
             if s.isInner {
                 // Clip to the shape, then fill everything *outside* it so its shadow falls inward.
                 ctx.addPath(path)
                 ctx.clip()
-                ctx.setShadow(offset: offset, blur: CGFloat(s.blur) * shadowScale, color: s.color.cgColor)
                 ctx.addRect(box)
                 ctx.addPath(path)
                 ctx.setFillColor(CGColor(gray: 0, alpha: 1))
@@ -235,7 +239,6 @@ struct Renderer {
                 ctx.addRect(box)
                 ctx.addPath(path)
                 ctx.clip(using: .evenOdd)
-                ctx.setShadow(offset: offset, blur: CGFloat(s.blur) * shadowScale, color: s.color.cgColor)
                 ctx.addPath(path)
                 ctx.setFillColor(CGColor(gray: 0, alpha: 1))
                 ctx.fillPath()
@@ -272,8 +275,7 @@ struct Renderer {
         let style = n.textStyle ?? TextStyle()
         let width = style.sizing == .fixedWidth ? CGFloat(n.width) : CGFloat(n.width) + 2
         if let s = n.shadows.first(where: { $0.isEnabled && !$0.isInner }) {
-            ctx.setShadow(offset: CGSize(width: CGFloat(s.x) * shadowScale, height: CGFloat(s.y) * shadowScale * shadowYSign),
-                          blur: CGFloat(s.blur) * shadowScale, color: s.color.cgColor)
+            applyShadow(s, of: n, in: ctx)
         }
         withAppKitContext(ctx) {
             attr.draw(with: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude),

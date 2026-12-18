@@ -27,7 +27,7 @@ enum Exporter {
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: scale, y: -scale)
         ctx.translateBy(x: -b.minX, y: -b.minY)
-        var renderer = Renderer(document: doc)
+        let renderer = Renderer(document: doc, shadowScale: scale)
         renderer.drawNodes(doc.sortedByZ(ids), in: ctx)
         return ctx.makeImage()
     }
@@ -64,7 +64,7 @@ enum Exporter {
         ctx.translateBy(x: 0, y: b.height)
         ctx.scaleBy(x: 1, y: -1)
         ctx.translateBy(x: -b.minX, y: -b.minY)
-        var renderer = Renderer(document: doc)
+        let renderer = Renderer(document: doc, shadowScale: 1)
         renderer.drawNodes(doc.sortedByZ(ids), in: ctx)
         ctx.endPDFPage()
         ctx.closePDF()
@@ -115,5 +115,12 @@ enum Exporter {
             }
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }
+    }
+}
+
+extension NSImage {
+    var pngData: Data? {
+        guard let tiff = tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
     }
 }
