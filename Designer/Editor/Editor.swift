@@ -49,7 +49,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .rectangle: "R"
         case .ellipse: "O"
         case .line: "L"
-        case .arrow: "⇧L"
+        case .arrow: "A"
         case .pen: "P"
         case .pencil: "⇧P"
         case .text: "T"

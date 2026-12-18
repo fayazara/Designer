@@ -808,7 +808,8 @@ extension CanvasView {
         switch chars {
         case "v": editor.tool = .move
         case "h": editor.tool = .hand
-        case "f", "a": editor.tool = .frame
+        case "f": editor.tool = .frame
+        case "a": editor.tool = .arrow
         case "r": editor.tool = .rectangle
         case "o": editor.tool = .ellipse
         case "l": editor.tool = .line
