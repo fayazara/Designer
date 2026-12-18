@@ -44,6 +44,9 @@ struct DesignerCommands: Commands {
                 .keyboardShortcut("g", modifiers: [.command, .shift])
             Button("Frame Selection") { editor?.frameSelection() }
                 .keyboardShortcut("g", modifiers: [.command, .option])
+            Button(editor?.selectionIsMask == true ? "Remove Mask" : "Use as Mask") { editor?.toggleMask() }
+                .keyboardShortcut("m", modifiers: [.control, .command])
+                .disabled(editor?.selection.isEmpty ?? true)
             Divider()
             Menu("Boolean") {
                 Button("Union") { editor?.applyBoolean(.union) }

@@ -743,7 +743,11 @@ extension Paint {
     /// Equatable projection without identity, for "are these fills the same" checks.
     struct Key: Equatable {
         let kind: PaintKind, color: RGBA, stops: [GradientStop], angle: Double, enabled: Bool
-        init(_ p: Paint) { kind = p.kind; color = p.color; stops = p.stops; angle = p.angle; enabled = p.isEnabled }
+        let image: UUID?, mode: ImageFillMode?, scale: Double?
+        init(_ p: Paint) {
+            kind = p.kind; color = p.color; stops = p.stops; angle = p.angle; enabled = p.isEnabled
+            image = p.imageRef; mode = p.imageMode; scale = p.imageScale
+        }
     }
 }
 
@@ -787,6 +791,8 @@ private struct PaintRow: View {
                 Group {
                     if paint.kind == .solid {
                         ColorField(color: paint.color) { c in update("Fill Color", key: "c") { $0.color = c } }
+                    } else if paint.kind == .image {
+                        ImageFillField(editor: editor, paint: paint, index: index)
                     } else {
                         GradientField(paint: paint) { stops in update("Gradient", key: "g") { $0.stops = stops } }
                     }
@@ -802,11 +808,13 @@ private struct PaintRow: View {
             }
             Columns {
                 Menu {
-                    ForEach(PaintKind.allCases, id: \.self) { kind in
+                    ForEach(PaintKind.allCases.filter { $0 != .image || !editor.selectedNodes.contains { $0.kind == .text } }, id: \.self) { kind in
                         Button {
+                            // An image fill with no picture yet asks for one first.
+                            if kind == .image && paint.imageRef == nil { editor.chooseImageFill(index: index); return }
                             update("Fill Type") { p in
                                 p.kind = kind
-                                if kind != .solid && p.stops.count < 2 {
+                                if kind != .solid && kind != .image && p.stops.count < 2 {
                                     p.stops = [GradientStop(position: 0, color: p.color.withAlpha(1)), GradientStop(position: 1, color: p.color.withAlpha(0))]
                                 }
                             }
@@ -815,7 +823,7 @@ private struct PaintRow: View {
                         }
                     }
                 } label: {
-                    MenuFieldLabel(title: paint.kind.title, icon: paint.kind == .solid ? "square.fill" : paint.kind == .linear ? "square.bottomhalf.filled" : "circle.circle")
+                    MenuFieldLabel(title: paint.kind.title, icon: paint.kind == .solid ? "square.fill" : paint.kind == .linear ? "square.bottomhalf.filled" : paint.kind == .image ? "photo" : "circle.circle")
                 }
                 .menuStyle(.button)
                 .buttonStyle(.plain)
@@ -831,6 +839,14 @@ private struct PaintRow: View {
                 }
             }
             .opacity(paint.isEnabled ? 1 : 0.5)
+            if paint.kind == .image {
+                ImageFillOptions(paint: paint) { mode in
+                    update("Image Scale Mode") { $0.imageMode = mode }
+                } onScale: { scale in
+                    update("Image Scale", key: "s") { $0.imageScale = scale }
+                }
+                .opacity(paint.isEnabled ? 1 : 0.5)
+            }
         }
     }
 }

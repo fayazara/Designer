@@ -66,8 +66,15 @@ nonisolated enum BooleanOp: String, Codable, CaseIterable, Identifiable, Sendabl
 }
 
 nonisolated enum PaintKind: String, Codable, CaseIterable, Sendable {
-    case solid, linear, radial
-    var title: String { self == .solid ? "Solid" : self == .linear ? "Linear" : "Radial" }
+    case solid, linear, radial, image
+    var title: String {
+        switch self {
+        case .solid: "Solid"
+        case .linear: "Linear"
+        case .radial: "Radial"
+        case .image: "Image"
+        }
+    }
 }
 
 nonisolated struct GradientStop: Codable, Equatable, Sendable {
@@ -83,6 +90,11 @@ nonisolated struct Paint: Codable, Equatable, Identifiable, Sendable {
     /// Gradient direction in degrees; 90 runs top → bottom.
     var angle: Double = 90
     var isEnabled = true
+    /// Image fills: the asset in `DesignDocument.assets`, how it is placed and its scale for
+    /// crop and tile (see `ImageFillMode`). Optional so older documents still decode.
+    var imageRef: UUID?
+    var imageMode: ImageFillMode?
+    var imageScale: Double?
 
     init(_ color: RGBA) { self.color = color }
 
@@ -425,6 +437,10 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
 
     var imageRef: UUID?
     var lockAspect = false
+
+    /// Figma-style mask: this layer's outline clips every sibling above it. Nil (or false)
+    /// is an ordinary layer; optional so older documents still decode.
+    var isMask: Bool?
 
     var exports: [ExportSetting] = []
 

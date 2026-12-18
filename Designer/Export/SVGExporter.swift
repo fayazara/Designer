@@ -9,7 +9,7 @@ enum SVGExporter {
         guard let b = Exporter.bounds(ids, in: doc) else { return "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" }
         var w = Writer(doc: doc)
         w.roots = doc.sortedByZ(ids)
-        for id in w.roots { w.node(id, indent: 1) }
+        w.siblings(w.roots, indent: 1, uniform: false)
         var out = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
         out += "width=\"\(f(b.width))\" height=\"\(f(b.height))\" viewBox=\"\(f(b.minX)) \(f(b.minY)) \(f(b.width)) \(f(b.height))\" fill=\"none\">\n"
         if !w.defs.isEmpty { out += "  <defs>\n" + w.defs + "  </defs>\n" }
@@ -52,6 +52,8 @@ enum SVGExporter {
         var roots: [UUID] = []
         /// The next layer's blend mode was moved onto its blur wrapper.
         var blendMovedOut = false
+        /// Picture definitions already written, by asset.
+        var imageDefs: [UUID: String] = [:]
 
         mutating func uid(_ prefix: String) -> String {
             var candidate: String
@@ -64,12 +66,58 @@ enum SVGExporter {
 
         func pad(_ n: Int) -> String { String(repeating: "  ", count: n) }
 
-        func transformAttr(_ n: Node) -> String {
-            let t = n.transform
-            if n.rotation == 0 && !n.flipX && !n.flipY {
-                return n.x == 0 && n.y == 0 ? "" : " transform=\"translate(\(f(n.x)) \(f(n.y)))\""
+        func transformAttr(_ n: Node) -> String { SVGExporter.transformAttribute(n) }
+
+        /// Writes sibling layers bottom → top. Each visible mask wraps the layers above it in a
+        /// clip group and paints nothing itself. `uniform`: one parent's complete child list;
+        /// otherwise the layers may come from several parents and masks only reach their own.
+        mutating func siblings(_ ids: [UUID], indent: Int, uniform: Bool) {
+            guard Masks.containsMask(ids, in: doc) else {
+                for id in ids { node(id, indent: indent) }
+                return
             }
-            return " transform=\"matrix(\(f(t.a)) \(f(t.b)) \(f(t.c)) \(f(t.d)) \(f(t.tx)) \(f(t.ty)))\""
+            var clips: [(parent: UUID?, id: String)] = []
+            var open = 0
+            for id in ids {
+                guard let n = doc.nodes[id] else { continue }
+                if n.isActiveMask {
+                    let clip = uid("mask")
+                    defs += SVGExporter.maskClipPath(id: clip, mask: id, in: doc)
+                    clips.append((n.parentID, clip))
+                    if uniform {
+                        body += "\(pad(indent + open))<g clip-path=\"url(#\(clip))\">\n"
+                        open += 1
+                    }
+                } else if uniform {
+                    node(id, indent: indent + open)
+                } else {
+                    let own = clips.filter { $0.parent == n.parentID }
+                    for (k, c) in own.enumerated() { body += "\(pad(indent + k))<g clip-path=\"url(#\(c.id))\">\n" }
+                    node(id, indent: indent + own.count)
+                    for k in own.indices.reversed() { body += "\(pad(indent + k))</g>\n" }
+                }
+            }
+            while open > 0 {
+                open -= 1
+                body += "\(pad(indent + open))</g>\n"
+            }
+        }
+
+        /// A `<pattern>` for an image fill, or nil when its picture is missing.
+        mutating func imagePaint(_ p: Paint, n: Node) -> String? {
+            guard let ref = p.imageRef, let data = doc.assets[ref], let picture = ImageCache.picture(ref, in: doc) else { return nil }
+            let image: String
+            if let known = imageDefs[ref] {
+                image = known
+            } else {
+                image = uid("pic")
+                imageDefs[ref] = image
+                defs += SVGExporter.imageDefinition(id: image, data: data, size: picture.size)
+            }
+            let id = uid("fillimg")
+            let layout = ImageFillLayout.layout(mode: p.fillMode, imageSize: picture.size, in: n.localRect, scale: p.tileScale)
+            defs += SVGExporter.imagePattern(id: id, image: image, size: picture.size, layout: layout, bounds: n.localRect)
+            return id
         }
 
         mutating func commonAttrs(_ n: Node) -> String {
@@ -89,6 +137,9 @@ enum SVGExporter {
                 var s = "\"\(p.color.svgColor)\""
                 if p.color.a < 1 { s += " fill-opacity=\"\(f(p.color.a))\"" }
                 return s
+            case .image:
+                // A missing picture paints nothing rather than a broken reference.
+                return imagePaint(p, n: n).map { "\"url(#\($0))\"" } ?? "\"none\""
             case .linear, .radial:
                 let id = uid("g")
                 let stops = p.gradientStops.sorted { $0.position < $1.position }.map {
@@ -199,7 +250,7 @@ enum SVGExporter {
                 body += "\(p)</g>\n"
             case .group:
                 body += "\(p)<g\(commonAttrs(n))>\n"
-                for c in n.childIDs { node(c, indent: indent + 1) }
+                siblings(n.childIDs, indent: indent + 1, uniform: true)
                 body += "\(p)</g>\n"
             case .frame:
                 let shape = d(ShapeGeometry.path(for: n))
@@ -210,10 +261,10 @@ enum SVGExporter {
                     let clip = uid("clip")
                     defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"\(transformAttr(n))/></clipPath>\n"
                     body += "\(pad(indent + 1))<g clip-path=\"url(#\(clip))\">\n"
-                    for c in n.childIDs { node(c, indent: indent + 2) }
+                    siblings(n.childIDs, indent: indent + 2, uniform: true)
                     body += "\(pad(indent + 1))</g>\n"
                 } else {
-                    for c in n.childIDs { node(c, indent: indent + 1) }
+                    siblings(n.childIDs, indent: indent + 1, uniform: true)
                 }
                 strokeElements(n, d: shape, indent: indent + 1)
                 body += "\(p)</g>\n"
@@ -315,20 +366,13 @@ enum SVGExporter {
 
         mutating func image(_ n: Node, indent: Int) {
             let p = pad(indent)
-            guard let ref = n.imageRef, var data = doc.assets[ref] else { return }
-            var mime = "image/png"
-            let bytes = [UInt8](data.prefix(12))
-            if bytes.starts(with: [0xFF, 0xD8]) { mime = "image/jpeg" }
-            else if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { mime = "image/png" }
-            else if bytes.starts(with: [0x47, 0x49, 0x46]) { mime = "image/gif" }
-            else if String(data: data.prefix(256), encoding: .utf8)?.contains("<svg") == true { mime = "image/svg+xml" }
-            else if let png = NSImage(data: data)?.pngData { data = png }
+            guard let ref = n.imageRef, let data = doc.assets[ref] else { return }
             let shape = d(ShapeGeometry.path(for: n))
             let clip = uid("ic")
             defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"/></clipPath>\n"
             let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
             body += "\(p)<g\(commonAttrs(n))\(transformAttr(n))\(filter)>"
-            body += "<image width=\"\(f(n.width))\" height=\"\(f(n.height))\" preserveAspectRatio=\"xMidYMid slice\" clip-path=\"url(#\(clip))\" href=\"data:\(mime);base64,\(data.base64EncodedString())\"/>"
+            body += "<image width=\"\(f(n.width))\" height=\"\(f(n.height))\" preserveAspectRatio=\"xMidYMid slice\" clip-path=\"url(#\(clip))\" href=\"\(SVGExporter.dataURI(data))\"/>"
             body += "\n"
             shapeElements(localNode(n), d: shape, indent: indent + 1, filter: "", strokes: true)
             body += "\(p)</g>\n"

@@ -4,6 +4,28 @@ import CoreGraphics
 /// Decoded images keyed by asset ID — decoding happens once, drawing reuses the NSImage.
 enum ImageCache {
     private static var cache: [UUID: NSImage] = [:]
+    private static var pictures: [UUID: Picture] = [:]
+    private static var pictureBytes = 0
+
+    /// A decoded bitmap and its size in points, for image fills.
+    struct Picture {
+        let image: CGImage
+        let size: CGSize
+    }
+
+    /// Image-fill bitmaps are decoded once per asset and dropped together if they pile up.
+    static func picture(_ ref: UUID?, in doc: DesignDocument) -> Picture? {
+        guard let ref else { return nil }
+        if let hit = pictures[ref] { return hit }
+        guard let source = image(ref, in: doc),
+              let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let picture = Picture(image: cg, size: source.size)
+        let bytes = cg.bytesPerRow * cg.height
+        if pictureBytes + bytes > 384 * 1024 * 1024 { pictures.removeAll(); pictureBytes = 0 }
+        pictures[ref] = picture
+        pictureBytes += bytes
+        return picture
+    }
 
     static func image(_ ref: UUID?, in doc: DesignDocument) -> NSImage? {
         guard let ref else { return nil }
@@ -51,13 +73,57 @@ struct Renderer {
         let roots = doc.pages[pageIndex].rootIDs
         var renderer = self
         if renderer.blur.roots == nil { renderer.blur.roots = roots }
-        for id in visible(roots, parent: nil) { renderer.draw(id, in: ctx) }
+        renderer.drawSiblings(roots, parent: nil, uniform: true, in: ctx)
     }
 
+    /// Draws the given layers bottom → top, which may come from different parents.
     func drawNodes(_ ids: [UUID], in ctx: CGContext) {
         var renderer = self
         if renderer.blur.roots == nil { renderer.blur.roots = ids }
-        for id in ids { renderer.draw(id, in: ctx) }
+        renderer.drawSiblings(ids, parent: nil, uniform: false, in: ctx)
+    }
+
+    /// Draws a list of layers, applying any masks in it: each visible mask clips the layers
+    /// above it (with the same parent) and is not painted itself. `uniform` means `ids` is
+    /// one complete child list of `parent`, so it can be culled through the scene index.
+    func drawSiblings(_ ids: [UUID], parent: UUID?, uniform: Bool, in ctx: CGContext) {
+        guard Masks.containsMask(ids, in: doc) else {
+            for id in uniform ? visible(ids, parent: parent) : ids { draw(id, in: ctx) }
+            return
+        }
+        // A mask outside the culled area still clips what is inside it, so cull the layers
+        // but never the masks.
+        let shown: Set<UUID>? = uniform && cull != nil ? Set(visible(ids, parent: parent)) : nil
+        func reaches(_ box: CGRect) -> Bool { !box.isNull && (cull.map { box.intersects($0) } ?? true) }
+        if uniform {
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            for id in ids {
+                guard let n = doc.nodes[id] else { continue }
+                if n.isActiveMask {
+                    let path = Masks.path(for: id, in: doc)
+                    // Nothing above an empty or off-screen mask can show.
+                    guard reaches(path.boundingBoxOfPath) else { return }
+                    ctx.addPath(path)
+                    ctx.clip()
+                } else if shown?.contains(id) ?? true {
+                    draw(id, in: ctx)
+                }
+            }
+            return
+        }
+        var masks: [(parent: UUID?, path: CGPath)] = []
+        for id in ids {
+            guard let n = doc.nodes[id] else { continue }
+            if n.isActiveMask { masks.append((n.parentID, Masks.path(for: id, in: doc))); continue }
+            let applicable = masks.filter { $0.parent == n.parentID }.map(\.path)
+            if applicable.isEmpty { draw(id, in: ctx); continue }
+            if applicable.contains(where: { $0.boundingBoxOfPath.isNull }) { continue }
+            ctx.saveGState()
+            for path in applicable { ctx.addPath(path); ctx.clip() }
+            draw(id, in: ctx)
+            ctx.restoreGState()
+        }
     }
 
     func draw(_ id: UUID, in ctx: CGContext) {
@@ -102,7 +168,7 @@ struct Renderer {
 
         // A boolean is drawn below as one shape; its children only define the outline.
         if n.kind == .group && !n.isBoolean {
-            for c in visible(n.childIDs, parent: n.id) { draw(c, in: ctx) }
+            drawSiblings(n.childIDs, parent: n.id, uniform: true, in: ctx)
             return
         }
 
@@ -131,7 +197,7 @@ struct Renderer {
                 ctx.clip()
                 ctx.concatenate(n.transform.inverted())
             }
-            for c in visible(n.childIDs, parent: n.id) { draw(c, in: ctx) }
+            drawSiblings(n.childIDs, parent: n.id, uniform: true, in: ctx)
             ctx.restoreGState()
             ctx.saveGState()
             ctx.concatenate(n.transform)
@@ -163,6 +229,8 @@ struct Renderer {
             ctx.addPath(path)
             ctx.setFillColor(paint.color.cgColor)
             ctx.fillPath()
+        case .image:
+            drawImageFill(paint, path: path, rect: rect, in: ctx)
         case .linear, .radial:
             guard let gradient = Self.gradient(paint.gradientStops) else { return }
             ctx.saveGState()
@@ -178,6 +246,38 @@ struct Renderer {
             }
             ctx.restoreGState()
         }
+    }
+
+    private func drawImageFill(_ paint: Paint, path: CGPath, rect: CGRect, in ctx: CGContext) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.addPath(path)
+        ctx.clip()
+        guard let picture = ImageCache.picture(paint.imageRef, in: doc) else {
+            // The asset is missing or unreadable: show a neutral placeholder.
+            ctx.setFillColor(CGColor(gray: 0.85, alpha: 1))
+            ctx.fill(rect)
+            return
+        }
+        ctx.interpolationQuality = .high
+        switch ImageFillLayout.layout(mode: paint.fillMode, imageSize: picture.size, in: rect, scale: paint.tileScale) {
+        case .single(let r):
+            Self.draw(picture.image, in: r, ctx)
+        case let .tiled(size, origin):
+            let area = ctx.boundingBoxOfClipPath.intersection(rect)
+            for o in ImageFillLayout.tileOrigins(size: size, origin: origin, covering: area) {
+                Self.draw(picture.image, in: CGRect(origin: o, size: size), ctx)
+            }
+        }
+    }
+
+    /// Draws a bitmap upright into a rect of the y-down page space.
+    private static func draw(_ image: CGImage, in r: CGRect, _ ctx: CGContext) {
+        ctx.saveGState()
+        ctx.translateBy(x: r.minX, y: r.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: r.width, height: r.height))
+        ctx.restoreGState()
     }
 
     static func gradient(_ stops: [GradientStop]) -> CGGradient? {

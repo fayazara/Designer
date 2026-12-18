@@ -186,7 +186,8 @@ final class MetalPreview {
         renderer.cull = key.padded
         renderer.blur = BlurOptions(base: frame.background, roots: frame.document.pages[frame.page].rootIDs)
         if let id = frame.hidden { renderer.hidden = [id] }
-        renderer.drawNodes(ids, in: ctx)
+        // Whole page, so a mask outside this tile still clips what is inside it.
+        renderer.drawPage(frame.page, in: ctx)
         guard let data = ctx.data else { return false }
         texture.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, withBytes: data, bytesPerRow: ctx.bytesPerRow)
         return true

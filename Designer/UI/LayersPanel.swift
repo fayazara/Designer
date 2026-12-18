@@ -14,6 +14,9 @@ struct LayerRowModel: Identifiable, Equatable {
     var isLocked: Bool
     var isSelected: Bool
     var inSelectedParent: Bool
+    /// A mask layer, and a layer that a mask below it clips.
+    var isMask = false
+    var isMasked = false
 }
 
 extension Editor {
@@ -25,13 +28,15 @@ extension Editor {
         let expanded = expandedLayers
         var rows: [LayerRowModel] = []
         func walk(_ ids: [UUID], depth: Int, parentSelected: Bool, parentHidden: Bool) {
+            let masked = Masks.masked(ids, in: doc)
             for id in ids.reversed() {
                 guard let n = doc.nodes[id] else { continue }
                 let isSel = sel.contains(id)
                 let open = expanded.contains(id)
                 rows.append(LayerRowModel(id: id, depth: depth, name: n.name, kind: n.kind, symbol: n.booleanOp?.symbol ?? n.kind.symbol, hasChildren: !n.childIDs.isEmpty,
                                           isExpanded: open, isVisible: n.isVisible && !parentHidden, isLocked: n.isLocked,
-                                          isSelected: isSel, inSelectedParent: parentSelected))
+                                          isSelected: isSel, inSelectedParent: parentSelected,
+                                          isMask: n.isMask == true, isMasked: masked.contains(id)))
                 if open { walk(n.childIDs, depth: depth + 1, parentSelected: parentSelected || isSel, parentHidden: parentHidden || !n.isVisible) }
             }
         }
@@ -220,7 +225,7 @@ private struct LayerRow: View {
         let fg: Color = selected ? .white : row.isVisible ? .primary : DS.tertiary
 
         HStack(spacing: 5) {
-            Spacer().frame(width: CGFloat(row.depth) * 14)
+            Spacer().frame(width: CGFloat(row.depth) * 14 + (row.isMasked ? 10 : 0))
             Group {
                 if row.hasChildren {
                     Button {
@@ -240,7 +245,7 @@ private struct LayerRow: View {
                     Spacer().frame(width: 12)
                 }
             }
-            Image(icon: row.symbol)
+            Image(icon: row.isMask ? "square.on.circle" : row.symbol)
                 .font(.system(size: 11, weight: row.kind == .frame ? .semibold : .medium))
                 .foregroundStyle(selected ? Color.white.opacity(0.9) : row.isVisible ? DS.secondary : DS.tertiary)
                 .frame(width: 16)
@@ -281,7 +286,7 @@ private struct LayerRow: View {
         )
         .overlay(alignment: dropIndicator == .above ? .top : .bottom) {
             if let d = dropIndicator, d != .inside {
-                Capsule().fill(Color.accentColor).frame(height: 2).padding(.leading, CGFloat(row.depth) * 14 + 20)
+                Capsule().fill(Color.accentColor).frame(height: 2).padding(.leading, CGFloat(row.depth) * 14 + (row.isMasked ? 10 : 0) + 20)
             }
         }
         .overlay {
@@ -344,6 +349,7 @@ private struct LayerRow: View {
         Divider()
         Button(row.isVisible ? "Hide" : "Show") { editor.toggleVisibility([row.id]) }
         Button(row.isLocked ? "Unlock" : "Lock") { editor.toggleLock([row.id]) }
+        Button(row.isMask ? "Remove Mask" : "Use as Mask") { editor.selection = [row.id]; editor.toggleMask() }
         Divider()
         Button("Bring to Front") { editor.selection = [row.id]; editor.arrange(.front) }
         Button("Send to Back") { editor.selection = [row.id]; editor.arrange(.back) }

@@ -28,13 +28,27 @@ extension Editor {
         }
     }
 
+    /// Layers in a child list that a mask below them hides at `p`: clicks outside the mask
+    /// pass through them.
+    private func maskedOut(_ ids: [UUID], at p: CGPoint) -> Set<UUID> {
+        var hidden = Set<UUID>()
+        var outside = false
+        for id in ids {
+            guard let n = document.nodes[id] else { continue }
+            if outside { hidden.insert(id) }
+            if n.isActiveMask && !outside && !Masks.path(for: id, in: document).contains(p) { outside = true }
+        }
+        return hidden
+    }
+
     /// The ancestor chain (root first) of the top-most node under the point.
     func hitChain(at p: CGPoint, tolerance: CGFloat) -> [UUID]? {
         let doc = document
         let query = CGRect(origin: p, size: .zero).insetBy(dx: -tolerance, dy: -tolerance)
         func search(_ ids: [UUID], parent: UUID? = nil) -> [UUID]? {
+            let clipped = Masks.containsMask(ids, in: doc) ? maskedOut(ids, at: p) : []
             for id in sceneIndex.candidates(ids, parent: parent, in: query).reversed() {
-                guard let n = doc.nodes[id], n.isVisible, !n.isLocked else { continue }
+                guard let n = doc.nodes[id], n.isVisible, !n.isLocked, !clipped.contains(id) else { continue }
                 switch n.kind {
                 case .group where n.isBoolean:
                     // Operands are reached by entering the boolean (selecting it or one of its children).

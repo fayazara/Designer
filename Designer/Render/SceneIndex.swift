@@ -54,6 +54,8 @@ final class SceneIndex {
 
     private var grids: [UUID?: Grid] = [:]
     private(set) var frames: [UUID] = []
+    /// The page has a visible mask. Masked content must stay off the GPU fast path.
+    private(set) var hasMasks = false
 
     init(_ doc: DesignDocument, page: Int) {
         func build(_ ids: [UUID], parent: UUID?) {
@@ -62,6 +64,7 @@ final class SceneIndex {
             for (i, id) in ids.enumerated() {
                 guard let n = doc.nodes[id] else { continue }
                 if parent == nil && n.kind == .frame { frames.append(id) }
+                if n.isActiveMask { hasMasks = true }
                 grid?.update(n, at: i)
                 if !n.childIDs.isEmpty { build(n.childIDs, parent: id) }
             }

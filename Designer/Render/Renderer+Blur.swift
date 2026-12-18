@@ -121,7 +121,7 @@ extension Renderer {
         below.shadowScale = bitmap.scale
         below.cull = bitmap.rect
         below.blur.stop = BackdropStop(n.id)
-        for id in below.visible(roots, parent: nil) { below.draw(id, in: bitmap.ctx) }
+        below.drawSiblings(roots, parent: nil, uniform: false, in: bitmap.ctx)
         Self.gaussianBlur(bitmap.ctx, sigma: b.sigma * bitmap.scale)
         return bitmap
     }

@@ -133,6 +133,8 @@ final class MetalShapes {
 
     func encode(_ ids: [UUID], frame: PreviewFrame, tile: PreviewTile, target: MTLTexture,
                 command: MTLCommandBuffer) -> Bool {
+        // Masks clip with arbitrary outlines; leave such pages to Quartz.
+        guard !frame.index.hasMasks else { return false }
         let scale = tile.scale
         let bounds = tile.padded
         var items: [Item] = []
@@ -158,6 +160,8 @@ final class MetalShapes {
                           n.text?.unicodeScalars.allSatisfy({ $0.value < 0x2000 || $0.value == 0x2022 }) == true
                     else { return false }
                 }
+                // Image fills need the bitmap pipeline.
+                if paints.first?.kind == .image { return false }
                 if let paint = paints.first, paint.kind != .solid {
                     let stops = paint.gradientStops
                     guard stops.count <= 4, stops.allSatisfy({ $0.color.a == 1 }) else { return false }

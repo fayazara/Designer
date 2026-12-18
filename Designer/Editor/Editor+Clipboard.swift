@@ -21,7 +21,7 @@ extension Editor {
             for nid in [id] + document.descendants(of: id) {
                 guard let n = document.nodes[nid] else { continue }
                 nodes.append(n)
-                if let ref = n.imageRef, let data = document.assets[ref] { assets[ref.uuidString] = data }
+                for ref in n.assetRefs { if let data = document.assets[ref] { assets[ref.uuidString] = data } }
             }
         }
         let payload = ClipboardPayload(nodes: nodes, roots: ids, assets: assets)
@@ -108,14 +108,16 @@ extension Editor {
         for (k, v) in payload.assets {
             guard let old = UUID(uuidString: k) else { continue }
             // Reuse an identical asset already in the document.
-            if document.assets[old] == v { assetMap[old] = old } else { let new = UUID(); assetMap[old] = new; newAssets[new] = v }
+            if document.assets[old] == v { assetMap[old] = old }
+            else if let same = document.assets.first(where: { $0.value.count == v.count && $0.value == v })?.key { assetMap[old] = same }
+            else { let new = UUID(); assetMap[old] = new; newAssets[new] = v }
         }
         var nodes: [UUID: Node] = [:]
         for var n in payload.nodes {
             n.id = map[n.id]!
             n.parentID = n.parentID.flatMap { map[$0] }
             n.childIDs = n.childIDs.compactMap { map[$0] }
-            if let ref = n.imageRef { n.imageRef = assetMap[ref] ?? ref }
+            n.remapAssets(assetMap)
             nodes[n.id] = n
         }
         let roots = payload.roots.compactMap { map[$0] }
