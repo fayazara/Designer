@@ -25,7 +25,6 @@ struct InspectorPanel: View {
                 } else {
                     AlignSection(editor: editor, count: nodes.count)
                     LayoutSection(editor: editor, nodes: nodes)
-                    if nodes.allSatisfy({ $0.kind == .frame }) { FrameSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }
                     GroupDivider()
                     LayerSection(editor: editor, nodes: nodes)
@@ -247,6 +246,7 @@ private struct LayoutSection: View {
                     CellButton(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", help: "Flip Horizontal (⇧H)") { editor.flip(.horizontal) }
                     CellButton(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", help: "Flip Vertical (⇧V)") { editor.flip(.vertical) }
                 }
+                if nodes.allSatisfy({ $0.kind == .frame }) { FrameRow(editor: editor, nodes: nodes) }
             }
         }
     }
@@ -254,56 +254,37 @@ private struct LayoutSection: View {
 
 // MARK: - Frame
 
-private struct FrameSection: View {
+/// Frame-only row inside the Layout section: resize-to-preset plus the clip toggle.
+private struct FrameRow: View {
     @Bindable var editor: Editor
     let nodes: [Node]
 
     var body: some View {
-        InspectorSection("Frame") {
-            VStack(alignment: .leading, spacing: DS.rowGap + 2) {
-                Columns {
-                    Menu {
-                        ForEach(framePresets, id: \.0) { group in
-                            Section(group.0) {
-                                ForEach(group.1) { preset in
-                                    Button("\(preset.name)  \(Int(preset.size.width))×\(Int(preset.size.height))") {
-                                        editor.setSize(width: preset.size.width, height: preset.size.height)
-                                    }
-                                }
+        let clips = common(nodes) { $0.clipsContent }
+        Columns {
+            Menu {
+                ForEach(framePresets, id: \.0) { group in
+                    Section(group.0) {
+                        ForEach(group.1) { preset in
+                            Button("\(preset.name)  \(Int(preset.size.width))×\(Int(preset.size.height))") {
+                                editor.setSize(width: preset.size.width, height: preset.size.height)
                             }
                         }
-                    } label: {
-                        MenuFieldLabel(title: "Resize to preset", icon: "rectangle.dashed")
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .span(3)
                 }
-                SwitchRow(title: "Clip content", isOn: common(nodes) { $0.clipsContent } ?? true) { v in
-                    editor.updateSelection(key: "", name: "Clip Content") { $0.clipsContent = v }
-                }
+            } label: {
+                MenuFieldLabel(title: "Resize to preset", icon: "rectangle.dashed")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .span(2)
+            // Icon-only toggle in the grid's third column; the tooltip names it.
+            CellButton(symbol: "crop", help: clips == false ? "Clip Content: Off" : "Clip Content: On", isOn: clips ?? true) {
+                let v = !(clips ?? true)
+                editor.updateSelection(key: "", name: "Clip Content") { $0.clipsContent = v }
             }
         }
-    }
-}
-
-/// Switch first, label after — the Sketch arrangement, which keeps switches on the grid's left edge.
-private struct SwitchRow: View {
-    let title: String
-    let isOn: Bool
-    let onChange: (Bool) -> Void
-
-    var body: some View {
-        HStack(spacing: DS.md) {
-            Toggle("", isOn: Binding(get: { isOn }, set: onChange))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-            Text(title).font(DS.bodyFont)
-            Spacer(minLength: 0)
-        }
-        .frame(height: 22)
     }
 }
 

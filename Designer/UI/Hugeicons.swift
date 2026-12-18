@@ -84,5 +84,6 @@ enum Hugeicons {
         "sidebar.leading": "huge.panel-left",
         "arrow.left.and.right.righttriangle.left.righttriangle.right": "huge.flip-horizontal",
         "arrow.up.and.down.righttriangle.up.righttriangle.down": "huge.flip-vertical",
+        "crop": "huge.crop",
     ]
 }

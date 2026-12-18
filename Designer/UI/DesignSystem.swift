@@ -184,12 +184,13 @@ struct CellButton: View {
         Button(action: action) {
             Image(icon: symbol)
                 .font(.system(size: 13))
-                .foregroundStyle(isOn ? Color.white : hovering ? Color.primary : DS.secondary)
+                .foregroundStyle(isOn ? Color.accentColor : hovering ? Color.primary : DS.secondary)
                 .frame(maxWidth: .infinity)
                 .frame(height: DS.fieldHeight)
                 .background(
                     RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous)
-                        .fill(isOn ? Color.accentColor : hovering ? DS.fieldFillHover : DS.fieldFill)
+                        // On: the same light accent tint as the dock's active tool — no solid fill.
+                        .fill(isOn ? Color.accentColor.opacity(hovering ? 0.18 : 0.13) : hovering ? DS.fieldFillHover : DS.fieldFill)
                 )
                 .contentShape(Rectangle())
                 .animation(.easeOut(duration: 0.12), value: hovering)
