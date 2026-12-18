@@ -60,8 +60,15 @@ private struct CanvasArea: View {
                 .ignoresSafeArea(edges: .bottom)
             EmptyCanvasHint(editor: editor)
                 .allowsHitTesting(false)
-            ToolDock(editor: editor)
-                .padding(.bottom, 18)
+            VStack(spacing: 10) {
+                if editor.editingPathID != nil {
+                    PathEditBar(editor: editor)
+                        .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                }
+                ToolDock(editor: editor)
+            }
+            .padding(.bottom, 18)
+            .animation(.snappy(duration: 0.24), value: editor.editingPathID != nil)
         }
     }
 }
@@ -224,6 +231,76 @@ private struct ToolDock: View {
             .menuIndicator(.hidden)
             .fixedSize()
         }
+    }
+}
+
+// MARK: - Vector edit bar
+
+/// Shown above the dock while a vector is being edited: Move / Bend / Cut, and Done.
+private struct PathEditBar: View {
+    @Bindable var editor: Editor
+    @Namespace private var selectionNS
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(PathEditTool.allCases) { t in
+                    EditBarButton(title: t.title, symbol: t.symbol, isSelected: editor.pathEditTool == t,
+                                  help: "\(t.title) (\(t.shortcut))", namespace: selectionNS) {
+                        editor.pathEditTool = t
+                        editor.onFocusCanvas?()
+                    }
+                }
+                Rectangle()
+                    .fill(Color.primary.opacity(0.12))
+                    .frame(width: 1, height: 18)
+                    .padding(.horizontal, 5)
+                EditBarButton(title: nil, symbol: "xmark", isSelected: false, help: "Done (Esc)", namespace: selectionNS) {
+                    editor.editingPathID = nil
+                    editor.onFocusCanvas?()
+                }
+            }
+            .padding(5)
+            .glassEffect(.regular, in: .capsule)
+        }
+        .animation(.snappy(duration: 0.22), value: editor.pathEditTool)
+    }
+}
+
+private struct EditBarButton: View {
+    let title: String?
+    let symbol: String
+    let isSelected: Bool
+    let help: String
+    let namespace: Namespace.ID
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(icon: symbol)
+                    .font(.system(size: 13.5, weight: .medium))
+                if let title {
+                    Text(title).font(.system(size: 13, weight: .medium))
+                }
+            }
+            .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(hovering ? 1 : 0.82))
+            .padding(.horizontal, title == nil ? 0 : 12)
+            .frame(width: title == nil ? 32 : nil, height: 32)
+            .background {
+                if !isSelected && hovering {
+                    Capsule().fill(Color.primary.opacity(0.06))
+                }
+            }
+            // Same clear, lightly tinted glass bead as the dock's active tool.
+            .glassEffect(isSelected ? .clear.tint(Color.accentColor.opacity(0.14)).interactive() : .identity, in: .capsule)
+            .glassEffectID(isSelected ? "selection" : symbol, in: namespace)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
     }
 }
 

@@ -85,5 +85,10 @@ enum Hugeicons {
         "arrow.left.and.right.righttriangle.left.righttriangle.right": "huge.flip-horizontal",
         "arrow.up.and.down.righttriangle.up.righttriangle.down": "huge.flip-vertical",
         "crop": "huge.crop",
+        "arrow.up.and.down.and.arrow.left.and.right": "huge.cursor-move-02",
+        "point.topleft.down.to.point.bottomright.curvepath": "huge.bend-tool",
+        "scissors": "huge.scissor",
+        "xmark": "huge.cancel-01",
+        "pencil.tip.crop.circle.badge.plus": "huge.pen-tool-add",
     ]
 }

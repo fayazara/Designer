@@ -79,3 +79,9 @@ sidebar.leading	panel-left
 arrow.left.and.right.righttriangle.left.righttriangle.right	flip-horizontal
 arrow.up.and.down.righttriangle.up.righttriangle.down	flip-vertical
 crop	crop
+# Vector edit bar
+arrow.up.and.down.and.arrow.left.and.right	cursor-move-02
+point.topleft.down.to.point.bottomright.curvepath	bend-tool
+scissors	scissor
+xmark	cancel-01
+pencil.tip.crop.circle.badge.plus	pen-tool-add

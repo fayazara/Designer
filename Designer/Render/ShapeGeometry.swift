@@ -25,18 +25,26 @@ nonisolated enum ShapeGeometry {
         }
     }
 
-    /// A vector outline with its sharp corners rounded, like Figma's vector corner radius.
-    /// Only corners where both neighbouring segments are straight are rounded; endpoints of
-    /// open paths and curve joints stay as drawn. Each corner's radius shrinks so its arc never
-    /// takes more than half of either neighbouring segment.
-    static func vector(_ v: VectorPath, cornerRadius: CGFloat) -> CGPath {
-        let pts = v.points, n = pts.count
-        let closed = v.closed && n > 2
-        guard cornerRadius > 0.01, n > 2 else { return vector(v) }
+    /// A vector outline, contour by contour. With a corner radius, sharp corners are rounded
+    /// like Figma's vector corner radius: only corners where both neighbouring segments are
+    /// straight are rounded; endpoints of open contours and curve joints stay as drawn. Each
+    /// corner's radius shrinks so its arc never takes more than half of either neighbour.
+    static func vector(_ v: VectorPath, cornerRadius: CGFloat = 0) -> CGPath {
+        let path = CGMutablePath()
+        let closed = v.isClosedContour
+        for r in v.contours {
+            addContour(Array(v.points[r]), closed: closed, cornerRadius: cornerRadius, to: path)
+        }
+        return path
+    }
+
+    private static func addContour(_ pts: [PathPoint], closed: Bool, cornerRadius: CGFloat, to path: CGMutablePath) {
+        let n = pts.count
+        guard n > 0 else { return }
 
         struct Corner { var entry: CGPoint; var radius: CGFloat }
         func corner(_ i: Int) -> Corner? {
-            guard closed || (i > 0 && i < n - 1) else { return nil }
+            guard cornerRadius > 0.01, n > 2, closed || (i > 0 && i < n - 1) else { return nil }
             let a = pts[(i - 1 + n) % n], b = pts[i], c = pts[(i + 1) % n]
             guard !b.isSmooth, a.outC == nil, c.inC == nil else { return nil }
             let u = a.p - b.p, w = c.p - b.p
@@ -52,7 +60,6 @@ nonisolated enum ShapeGeometry {
         }
         let corners = (0..<n).map(corner)
 
-        let path = CGMutablePath()
         func segment(to i: Int) {
             let a = pts[(i - 1 + n) % n], b = pts[i]
             if let k = corners[i] {
@@ -64,7 +71,7 @@ nonisolated enum ShapeGeometry {
                 path.addLine(to: b.p)
             }
         }
-        if closed, let k = corners[0] {
+        if closed, n > 2, let k = corners[0] {
             // Start on the far side of the first corner's arc, so the arc closes the loop.
             let b = pts[0].p, w = pts[1].p - b
             let d = (k.entry - b).length
@@ -72,33 +79,11 @@ nonisolated enum ShapeGeometry {
         } else {
             path.move(to: pts[0].p)
         }
-        for i in 1..<n { segment(to: i) }
-        if closed {
+        for i in 1..<max(1, n) where i < n { segment(to: i) }
+        if closed && n > 2 {
             segment(to: 0)
             path.closeSubpath()
         }
-        return path
-    }
-
-    static func vector(_ v: VectorPath) -> CGPath {
-        let path = CGMutablePath()
-        guard let first = v.points.first else { return path }
-        path.move(to: first.p)
-        func segment(_ a: PathPoint, _ b: PathPoint) {
-            if a.outC != nil || b.inC != nil {
-                path.addCurve(to: b.p, control1: a.outC ?? a.p, control2: b.inC ?? b.p)
-            } else {
-                path.addLine(to: b.p)
-            }
-        }
-        for i in 1..<max(1, v.points.count) where i < v.points.count {
-            segment(v.points[i - 1], v.points[i])
-        }
-        if v.closed && v.points.count > 2 {
-            segment(v.points[v.points.count - 1], first)
-            path.closeSubpath()
-        }
-        return path
     }
 
     static func polygon(in rect: CGRect, sides: Int) -> CGPath {
@@ -162,9 +147,12 @@ nonisolated enum ShapeGeometry {
             guard let c, c.distance(to: anchor) > 0.001 else { return nil }
             return c
         }
-        let a = v.points[0], b = v.points[1]
+        // Markers sit on the start of the first contour and the end of the last one.
+        let all = v.contours
+        guard let first = all.first, let last = all.last, first.count >= 2, last.count >= 2 else { return nil }
+        let a = v.points[first.lowerBound], b = v.points[first.lowerBound + 1]
         let startFrom: CGPoint = usable(a.outC, a.p) ?? usable(b.inC, a.p) ?? b.p
-        let y = v.points[v.points.count - 2], z = v.points[v.points.count - 1]
+        let y = v.points[last.upperBound - 2], z = v.points[last.upperBound - 1]
         let endFrom: CGPoint = usable(z.inC, z.p) ?? usable(y.outC, z.p) ?? y.p
         return ((a.p, startFrom), (z.p, endFrom))
     }

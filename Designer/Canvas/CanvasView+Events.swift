@@ -78,6 +78,8 @@ extension CanvasView {
             needsDisplay = true
         case let .pathPoint(st):
             updatePathPoint(st, page: page, shift: flags.contains(.shift), alt: flags.contains(.option))
+        case let .pathBend(st):
+            updateBend(st, page: page)
         case .penHandle:
             penDrag(page: page, shift: flags.contains(.shift))
         }
@@ -105,8 +107,10 @@ extension CanvasView {
             finishCreate(st, page: page)
         case .pencil:
             finishPencil()
-        case .pathPoint:
-            editor.endGesture("Edit Path")
+        case let .pathPoint(st):
+            editor.endGesture(st.undoName)
+        case .pathBend:
+            editor.endGesture("Bend Path")
         case .penHandle:
             pen?.draggingHandle = false
         case .idle:
@@ -149,6 +153,7 @@ extension CanvasView {
         lastMouseEvent = event
         cursorPage = pagePoint(event)
         if pen != nil { needsDisplay = true }
+        if editor.editingPathID != nil { updatePathHover(screen: screenPoint(event)) } else if pathHover != nil { pathHover = nil }
         updateHover(event)
         updateCursor()
     }
@@ -203,16 +208,10 @@ extension CanvasView {
 
     private func selectDown(_ event: NSEvent, screen: CGPoint, page: CGPoint, flags: NSEvent.ModifierFlags) {
         // Path editing takes precedence.
-        if let id = editor.editingPathID, let n = editor.document.nodes[id] {
-            if let (i, part) = pathHandleHit(n, screen: screen) {
-                if event.clickCount == 2, part == .anchor { togglePointSmooth(n, i); return }
-                editor.selectedPathPoint = i
-                editor.beginGesture()
-                gesture = .pathPoint(.init(nodeID: id, index: i, part: part, original: n))
-                return
-            }
-            if editor.nodeContains(n, page, tolerance: 4 / zoom) { editor.selectedPathPoint = nil; needsDisplay = true; return }
+        if let n = editingPathNode {
+            if pathEditMouseDown(n, event: event, screen: screen, page: page) { return }
             editor.editingPathID = nil
+            pathHover = nil
         }
 
         if let line = singleLine, let v = line.path {
@@ -221,6 +220,17 @@ extension CanvasView {
                 gesture = .pathPoint(.init(nodeID: line.id, index: i, part: .anchor, original: line))
                 return
             }
+        }
+
+        // Double-clicking the selected path edits it, even where its outline runs under a
+        // resize handle (a path's bounding box always touches its outermost segments).
+        if event.clickCount == 2, editor.selection.count == 1, let sel = editor.selection.first,
+           let n = editor.document.nodes[sel], n.isPathBased, !n.isLocked, editor.nodeContains(n, page, tolerance: 4 / zoom) {
+            if case .resizing = gesture { editor.cancelGesture() }
+            gesture = .idle
+            editor.editingPathID = sel
+            needsDisplay = true
+            return
         }
 
         if let handle = handleHit(screen) {
@@ -690,18 +700,6 @@ extension CanvasView {
 
     // MARK: Path editing
 
-    func pathHandleHit(_ n: Node, screen: CGPoint) -> (Int, PathPart)? {
-        guard let v = n.path else { return nil }
-        let t = n.transform
-        func s(_ p: CGPoint) -> CGPoint { editor.camera.toScreen(p.applying(t)) }
-        for (i, p) in v.points.enumerated() {
-            if let c = p.outC, s(c).distance(to: screen) < 6 { return (i, .outC) }
-            if let c = p.inC, s(c).distance(to: screen) < 6 { return (i, .inC) }
-        }
-        for (i, p) in v.points.enumerated() where s(p.p).distance(to: screen) < 7 { return (i, .anchor) }
-        return nil
-    }
-
     private func updatePathPoint(_ st: CanvasGesture.PathDragState, page: CGPoint, shift: Bool, alt: Bool) {
         let orig = st.original
         guard var v = orig.path, st.index < v.points.count else { return }
@@ -741,39 +739,6 @@ extension CanvasView {
         }
     }
 
-    private func togglePointSmooth(_ n: Node, _ i: Int) {
-        guard var v = n.path, i < v.points.count else { return }
-        var pt = v.points[i]
-        if pt.isSmooth {
-            pt.inC = nil; pt.outC = nil
-        } else {
-            let prev = v.points[(i - 1 + v.points.count) % v.points.count].p
-            let next = v.points[(i + 1) % v.points.count].p
-            let t = (next - prev) / 4
-            pt.inC = pt.p - t
-            pt.outC = pt.p + t
-        }
-        v.points[i] = pt
-        let id = n.id
-        editor.update([id], key: "", name: "Edit Path") { m in
-            m.path = v
-            Editor.normalizePath(&m)
-        }
-    }
-
-    func deleteSelectedPathPoint() -> Bool {
-        guard let id = editor.editingPathID, let i = editor.selectedPathPoint, let n = editor.document.nodes[id],
-              var v = n.path, v.points.count > 2, i < v.points.count else { return false }
-        v.points.remove(at: i)
-        if v.points.count < 3 { v.closed = false }
-        editor.update([id], key: "", name: "Delete Point") { m in
-            m.path = v
-            Editor.normalizePath(&m)
-        }
-        editor.selectedPathPoint = nil
-        return true
-    }
-
     // MARK: Scroll & zoom
 
     override func scrollWheel(with event: NSEvent) {
@@ -810,6 +775,7 @@ extension CanvasView {
         case .move:
             guard let e = lastMouseEvent ?? NSApp.currentEvent, window != nil else { NSCursor.arrow.set(); return }
             let screen = convert(e.locationInWindow, from: nil)
+            if let cursor = pathEditCursor(screen: screen) { cursor.set(); return }
             if let handle = handleHit(screen), let frame = selectionFrame() {
                 switch handle {
                 case let .resize(x, y):
@@ -888,6 +854,16 @@ extension CanvasView {
 
         if flags.contains(.command) { super.keyDown(with: event); return }
 
+        // Vector edit bar: V move, B bend, X cut.
+        if editor.editingPathID != nil, !flags.contains(.option), !flags.contains(.shift) {
+            switch chars {
+            case "v": editor.pathEditTool = .move; updateCursor(); return
+            case "b": editor.pathEditTool = .bend; updateCursor(); return
+            case "x": editor.pathEditTool = .cut; updateCursor(); return
+            default: break
+            }
+        }
+
         if flags.contains(.option) {
             switch chars {
             case "a": editor.align(.left); return
@@ -945,6 +921,7 @@ extension CanvasView {
     override func flagsChanged(with event: NSEvent) {
         super.flagsChanged(with: event)
         if pen != nil { needsDisplay = true }   // Shift toggles the pen preview's angle snap.
+        if editor.editingPathID != nil { needsDisplay = true; updateCursor() }   // ⌘ turns Move into Bend.
         if let e = lastMouseEvent, NSEvent.pressedMouseButtons & 1 == 1 {
             // Re-run the drag with the new modifiers (shift-constrain, alt-from-centre…).
             if let synthetic = NSEvent.mouseEvent(with: .leftMouseDragged, location: e.locationInWindow, modifierFlags: event.modifierFlags,

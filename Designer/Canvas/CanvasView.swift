@@ -48,6 +48,7 @@ enum CanvasGesture {
     case creating(CreateState)
     case pencil
     case pathPoint(PathDragState)
+    case pathBend(PathBendState)
     case penHandle
 
     struct TranslateState {
@@ -91,6 +92,17 @@ enum CanvasGesture {
         var index: Int
         var part: PathPart
         var original: Node
+        var undoName = "Edit Path"
+    }
+
+    /// Dragging a segment with the Bend tool.
+    struct PathBendState {
+        var nodeID: UUID
+        var a: Int
+        var b: Int
+        var t: CGFloat
+        var start: CGPoint
+        var original: Node
     }
 }
 
@@ -107,6 +119,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var marqueeRect: CGRect?
     var pencilPoints: [CGPoint] = []
     var cursorPage: CGPoint?
+    var pathHover: PathHover?
     var rotationLabel: String?
     var lastMouseEvent: NSEvent?
 

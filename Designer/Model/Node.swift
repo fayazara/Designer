@@ -178,9 +178,23 @@ nonisolated struct PathPoint: Codable, Equatable, Sendable {
     }
 }
 
+/// A vector outline: one or more contours stored back to back in `points`.
+///
+/// Most paths have a single contour, and `closed` says whether it loops. Cutting an open
+/// path in vector edit mode splits it into several open contours that stay in one layer;
+/// `contourStarts` lists where the second and later contours begin. A path with more than
+/// one contour is always open (`closed == false`).
 nonisolated struct VectorPath: Codable, Equatable, Sendable {
     var points: [PathPoint]
     var closed: Bool = false
+    /// Indices into `points` where contours after the first begin; nil for a single contour.
+    var contourStarts: [Int]? = nil
+
+    init(points: [PathPoint], closed: Bool = false, contourStarts: [Int]? = nil) {
+        self.points = points
+        self.closed = closed
+        self.contourStarts = contourStarts?.isEmpty == true ? nil : contourStarts
+    }
 }
 
 nonisolated enum ExportFormat: String, Codable, CaseIterable, Identifiable, Sendable {

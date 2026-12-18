@@ -237,28 +237,6 @@ extension CanvasView {
 
     // MARK: Paths
 
-    private func drawPathEditing(_ n: Node, _ ctx: CGContext) {
-        guard let v = n.path else { return }
-        strokeOutline(n, ctx, width: 1)
-        let t = n.transform
-        func s(_ p: CGPoint) -> CGPoint { editor.camera.toScreen(p.applying(t)) }
-        ctx.setStrokeColor(accent)
-        ctx.setLineWidth(1)
-        for (i, pt) in v.points.enumerated() {
-            for c in [pt.inC, pt.outC].compactMap({ $0 }) {
-                ctx.move(to: s(pt.p)); ctx.addLine(to: s(c)); ctx.strokePath()
-                drawRoundHandle(s(c), ctx, radius: 3.5)
-            }
-            let a = s(pt.p)
-            let r = CGRect(x: a.x - 3.5, y: a.y - 3.5, width: 7, height: 7)
-            ctx.setFillColor(editor.selectedPathPoint == i ? accent : .white)
-            ctx.fill(r)
-            ctx.setStrokeColor(accent)
-            ctx.setLineWidth(1.25)
-            ctx.stroke(r)
-        }
-    }
-
     private func drawPen(_ ctx: CGContext) {
         guard let pen, !pen.points.isEmpty else { return }
         let v = VectorPath(points: pen.points, closed: pen.closed)

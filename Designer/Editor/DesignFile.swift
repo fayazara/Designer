@@ -26,6 +26,11 @@ final class DesignFile: ReferenceFileDocument {
             if let name = ProcessInfo.processInfo.environment["DESIGNER_SELECT"],
                let node = doc.nodes.values.first(where: { $0.name == name }) {
                 editor.selection = [node.id]
+                // DESIGNER_EDIT=1 also opens vector edit mode on it (for screenshots).
+                if ProcessInfo.processInfo.environment["DESIGNER_EDIT"] == "1", node.isPathBased {
+                    editor.editingPathID = node.id
+                    editor.selectedPathPoint = 1
+                }
             }
             return
         }

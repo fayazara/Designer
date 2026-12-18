@@ -114,8 +114,18 @@ final class Editor {
 
     var zoomLevel: CGFloat = 1
     var editingTextID: UUID?
-    var editingPathID: UUID? { didSet { invalidateCanvas() } }
+    /// The vector being edited point by point (double-click a path, or Return).
+    var editingPathID: UUID? {
+        didSet {
+            guard oldValue != editingPathID else { return }
+            pathEditTool = .move
+            selectedPathPoint = nil
+            invalidateCanvas()
+        }
+    }
     var selectedPathPoint: Int?
+    /// The active tool of the vector edit bar.
+    var pathEditTool: PathEditTool = .move { didSet { invalidateCanvas() } }
     var expandedLayers: Set<UUID> = []
     var renamingLayerID: UUID?
     var isExportSheetPresented = false
@@ -467,4 +477,31 @@ final class Editor {
 
 extension FocusedValues {
     @Entry var editor: Editor?
+}
+
+/// Tools of the vector edit bar, shown while a path is being edited.
+enum PathEditTool: String, CaseIterable, Identifiable {
+    case move, bend, cut
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .move: "Move"
+        case .bend: "Bend"
+        case .cut: "Cut"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .move: "arrow.up.and.down.and.arrow.left.and.right"
+        case .bend: "point.topleft.down.to.point.bottomright.curvepath"
+        case .cut: "scissors"
+        }
+    }
+    var shortcut: String {
+        switch self {
+        case .move: "V"
+        case .bend: "B"
+        case .cut: "X"
+        }
+    }
 }
