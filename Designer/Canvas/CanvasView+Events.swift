@@ -1083,9 +1083,11 @@ enum Cursors {
                 let p = center + CGPoint(x: cos(ang), y: sin(ang)) * r
                 let tangent = CGPoint(x: -sin(ang), y: cos(ang)) * (ang == start ? -1 : 1)
                 let normal = CGPoint(x: cos(ang), y: sin(ang))
-                path.move(to: p + tangent * 3.2 + normal * 2.6)
-                path.line(to: p + tangent * 3.2 * 0)
-                path.line(to: p + tangent * 3.2 - normal * 2.6)
+                // Tip sits just past the arc's end; the barbs sweep back along the arc.
+                let tip = p + tangent * 2.5
+                path.move(to: tip - tangent * 3.5 + normal * 2.8)
+                path.line(to: tip)
+                path.line(to: tip - tangent * 3.5 - normal * 2.8)
             }
             path.lineCapStyle = .round; path.lineJoinStyle = .round
             NSColor.white.setStroke(); path.lineWidth = 4; path.stroke()
