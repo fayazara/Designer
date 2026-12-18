@@ -80,6 +80,51 @@ nonisolated struct Stroke: Codable, Equatable, Identifiable, Sendable {
     var align: StrokeAlign = .inside
     var dash: Double = 0
     var isEnabled = true
+    /// End caps and corner joins; nil uses the default for the layer (round for paths,
+    /// butt and miter for shapes). Optional so older documents still decode.
+    var cap: StrokeCap? = nil
+    var join: StrokeJoin? = nil
+
+    func resolvedCap(pathBased: Bool) -> StrokeCap { cap ?? (pathBased ? .round : .butt) }
+    func resolvedJoin(pathBased: Bool) -> StrokeJoin { join ?? (pathBased ? .round : .miter) }
+}
+
+nonisolated enum StrokeCap: String, Codable, CaseIterable, Sendable {
+    case butt, round, square
+    var title: String {
+        switch self {
+        case .butt: "No Cap"
+        case .round: "Round Cap"
+        case .square: "Square Cap"
+        }
+    }
+    var icon: String { "stroke.cap.\(rawValue)" }
+    var cg: CGLineCap {
+        switch self {
+        case .butt: .butt
+        case .round: .round
+        case .square: .square
+        }
+    }
+}
+
+nonisolated enum StrokeJoin: String, Codable, CaseIterable, Sendable {
+    case miter, round, bevel
+    var title: String {
+        switch self {
+        case .miter: "Miter Join"
+        case .round: "Round Join"
+        case .bevel: "Bevel Join"
+        }
+    }
+    var icon: String { "stroke.join.\(rawValue)" }
+    var cg: CGLineJoin {
+        switch self {
+        case .miter: .miter
+        case .round: .round
+        case .bevel: .bevel
+        }
+    }
 }
 
 nonisolated struct Shadow: Codable, Equatable, Identifiable, Sendable {
@@ -157,24 +202,98 @@ nonisolated struct TextStyle: Codable, Equatable, Sendable {
     static let systemFamily = "System"
 }
 
+/// A part of a path point: the anchor or one of its handles.
+nonisolated enum PathPart: Sendable { case anchor, inC, outC }
+
+/// How a point's two handles follow each other when one is dragged.
+nonisolated enum PathMirror: String, Codable, CaseIterable, Sendable {
+    case none, angle, angleAndLength
+    var title: String {
+        switch self {
+        case .none: "No Mirroring"
+        case .angle: "Mirror Angle"
+        case .angleAndLength: "Mirror Angle and Length"
+        }
+    }
+}
+
 nonisolated struct PathPoint: Codable, Equatable, Sendable {
     var p: CGPoint
     var inC: CGPoint?
     var outC: CGPoint?
+    /// Explicit mirroring; nil infers it from the handles (see `effectiveMirror`).
+    var mirror: PathMirror?
 
-    init(_ p: CGPoint, inC: CGPoint? = nil, outC: CGPoint? = nil) {
-        self.p = p; self.inC = inC; self.outC = outC
+    init(_ p: CGPoint, inC: CGPoint? = nil, outC: CGPoint? = nil, mirror: PathMirror? = nil) {
+        self.p = p; self.inC = inC; self.outC = outC; self.mirror = mirror
     }
 
     var isSmooth: Bool { inC != nil || outC != nil }
 
+    /// The mirroring in effect: the stored choice, or what the handles look like. Handles
+    /// pointing in opposite directions mirror their angle, and their length too when equal.
+    var effectiveMirror: PathMirror {
+        if let mirror { return mirror }
+        guard let i = inC, let o = outC else { return .none }
+        let a = i - p, b = o - p
+        let la = a.length, lb = b.length
+        guard la > 0.001, lb > 0.001 else { return .none }
+        let cross = (a.x * b.y - a.y * b.x) / (la * lb)
+        let dot = (a.x * b.x + a.y * b.y) / (la * lb)
+        guard abs(cross) < 0.01, dot < 0 else { return .none }
+        return abs(la - lb) < max(0.01, 0.005 * max(la, lb)) ? .angleAndLength : .angle
+    }
+
     func offset(by d: CGPoint) -> PathPoint {
-        PathPoint(p + d, inC: inC.map { $0 + d }, outC: outC.map { $0 + d })
+        PathPoint(p + d, inC: inC.map { $0 + d }, outC: outC.map { $0 + d }, mirror: mirror)
     }
 
     func scaled(sx: CGFloat, sy: CGFloat) -> PathPoint {
         func s(_ q: CGPoint) -> CGPoint { CGPoint(x: q.x * sx, y: q.y * sy) }
-        return PathPoint(s(p), inC: inC.map(s), outC: outC.map(s))
+        return PathPoint(s(p), inC: inC.map(s), outC: outC.map(s), mirror: mirror)
+    }
+
+    /// Moves one handle to `c`; the other follows according to `mode`.
+    mutating func setHandle(_ part: PathPart, to c: CGPoint, mode: PathMirror) {
+        let isOut = part == .outC
+        if isOut { outC = c } else { inC = c }
+        guard let other = isOut ? inC : outC, mode != .none else { return }
+        let d = c - p
+        let len = mode == .angleAndLength ? d.length : (other - p).length
+        guard d.length > 0.0001 else {
+            if mode == .angleAndLength { if isOut { inC = p } else { outC = p } }
+            return
+        }
+        let mirrored = p - d / d.length * len
+        if isOut { inC = mirrored } else { outC = mirrored }
+    }
+
+    /// Applies a mirroring choice to the handles that exist, creating them for a corner
+    /// point so it has something to mirror.
+    mutating func applyMirror(_ mode: PathMirror, prev: CGPoint?, next: CGPoint?) {
+        mirror = mode
+        guard mode != .none else { return }
+        switch (inC, outC) {
+        case let (i?, o?):
+            var u = (o - p) - (i - p)
+            if u.length < 0.0001 { u = o - p }
+            guard u.length > 0.0001 else { return }
+            u = u / u.length
+            let li = (i - p).length, lo = (o - p).length
+            let avg = (li + lo) / 2
+            outC = p + u * (mode == .angleAndLength ? avg : lo)
+            inC = p - u * (mode == .angleAndLength ? avg : li)
+        case let (i?, nil):
+            outC = p * 2 - i
+        case let (nil, o?):
+            inC = p * 2 - o
+        case (nil, nil):
+            let a = prev ?? p, b = next ?? p
+            let t = (b - a) / 4
+            guard t.length > 0.001 else { return }
+            inC = p - t
+            outC = p + t
+        }
     }
 }
 
@@ -311,7 +430,10 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
         var outset: CGFloat = 0
         for s in strokes where s.isEnabled {
             let w = CGFloat(s.width)
-            let reach: CGFloat = isPathBased ? w / 2 : (s.align == .inside ? 0 : s.align == .center ? w / 2 : w)
+            // Miter joins can spike out to the miter limit (4); square caps reach past the end.
+            let pathReach = s.resolvedJoin(pathBased: true) == .miter ? w * 2
+                : s.resolvedCap(pathBased: true) == .square ? w / 2 * 1.5 : w / 2
+            let reach: CGFloat = isPathBased ? pathReach : (s.align == .inside ? 0 : s.align == .center ? w / 2 : w)
             outset = max(outset, reach)
         }
         if isPathBased && (startMarker != .none || endMarker != .none) {

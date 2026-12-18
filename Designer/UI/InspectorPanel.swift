@@ -23,6 +23,9 @@ struct InspectorPanel: View {
                         PageExportSection(editor: editor)
                     }
                 } else {
+                    if editor.editingPathID != nil, !editor.validSelectedPathPoints.isEmpty {
+                        PathPointSection(editor: editor)
+                    }
                     AlignSection(editor: editor, count: nodes.count)
                     LayoutSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }
@@ -247,6 +250,36 @@ private struct LayoutSection: View {
                     CellButton(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", help: "Flip Vertical (⇧V)") { editor.flip(.vertical) }
                 }
                 if nodes.allSatisfy({ $0.kind == .frame }) { FrameRow(editor: editor, nodes: nodes) }
+            }
+        }
+    }
+}
+
+// MARK: - Vector points
+
+/// The selected anchors of the path being edited: position and handle mirroring.
+private struct PathPointSection: View {
+    @Bindable var editor: Editor
+
+    var body: some View {
+        let count = editor.validSelectedPathPoints.count
+        let box = editor.selectedPathPointBounds ?? .zero
+        let mirror = editor.selectedPathPointMirror
+        InspectorSection(count == 1 ? "Point" : "\(count) Points") {
+            VStack(spacing: DS.rowGap) {
+                Columns {
+                    NumberField(label: "X", value: box.minX) { editor.setPathPointPosition(x: $0, y: nil) }
+                    NumberField(label: "Y", value: box.minY) { editor.setPathPointPosition(x: nil, y: $0) }
+                    Color.clear
+                }
+                Columns {
+                    FieldMenu(title: mirror?.title ?? "Mixed", icon: "arrow.left.and.right",
+                              options: PathMirror.allCases.map { ($0, $0.title) }, selection: mirror) { m in
+                        editor.setPathPointMirror(m)
+                    }
+                    .span(3)
+                    .help("How a point's two handles follow each other")
+                }
             }
         }
     }
@@ -633,6 +666,21 @@ private struct StrokeRow: View {
                 }
                 NumberField(icon: "circle.dashed", value: stroke.dash, range: 0...1000) { d in update("Dash", key: "d") { $0.dash = d } }
                     .help("Dash length (0 = solid)")
+            }
+            .opacity(stroke.isEnabled ? 1 : 0.5)
+            Columns(count: isPath ? 2 : 1) {
+                if isPath {
+                    let cap = stroke.resolvedCap(pathBased: true)
+                    FieldMenu(title: cap.title, icon: cap.icon, options: StrokeCap.allCases.map { ($0, $0.title) }, selection: cap) { c in
+                        update("Stroke Cap") { $0.cap = c }
+                    }
+                    .help("End caps of open paths")
+                }
+                let join = stroke.resolvedJoin(pathBased: isPath)
+                FieldMenu(title: join.title, icon: join.icon, options: StrokeJoin.allCases.map { ($0, $0.title) }, selection: join) { j in
+                    update("Stroke Join") { $0.join = j }
+                }
+                .help("Corner joins")
             }
             .opacity(stroke.isEnabled ? 1 : 0.5)
         }

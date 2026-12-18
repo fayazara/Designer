@@ -28,7 +28,7 @@ enum Handle: Equatable {
     }
 }
 
-enum PathPart { case anchor, inC, outC }
+
 
 struct PenState {
     var points: [PathPoint] = []
@@ -50,6 +50,8 @@ enum CanvasGesture {
     case pencil
     case pathPoint(PathDragState)
     case pathBend(PathBendState)
+    /// Dragging a selection rectangle over a path's anchors in vector edit mode.
+    case pathMarquee(PathMarqueeState)
     case penHandle
 
     struct TranslateState {
@@ -94,6 +96,22 @@ enum CanvasGesture {
         var part: PathPart
         var original: Node
         var undoName = "Edit Path"
+        /// Other anchors that move with a dragged anchor (the rest of the point selection).
+        var moving: [Int] = []
+        /// Snap targets: other layers plus the path's own anchors that stay put.
+        var snap: SnapEngine? = nil
+        /// Clicking (without dragging) one of several selected anchors selects just it.
+        var collapseOnClick = false
+    }
+
+    struct PathMarqueeState {
+        var start: CGPoint
+        var startScreen: CGPoint
+        /// Anchors selected before the drag (kept when Shift is held).
+        var base: Set<Int>
+        /// Whether the press landed inside the path's shape (a plain click there only
+        /// deselects points; outside it leaves edit mode).
+        var inside: Bool
     }
 
     /// Dragging a segment with the Bend tool.

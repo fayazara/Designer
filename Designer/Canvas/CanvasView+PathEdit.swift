@@ -27,8 +27,6 @@ struct PathHover: Equatable {
 /// - **Cut** splits the outline at a segment or an anchor: a closed shape opens, an open
 ///   path becomes two pieces that stay in the same layer.
 extension CanvasView {
-    var editingPathNode: Node? { editor.editingPathID.flatMap { editor.document.nodes[$0] } }
-
     /// The tool in effect, with ⌘ temporarily turning Move into Bend.
     func effectivePathTool(_ flags: NSEvent.ModifierFlags = NSEvent.modifierFlags) -> PathEditTool {
         if editor.pathEditTool == .move && flags.contains(.command) { return .bend }
@@ -39,7 +37,7 @@ extension CanvasView {
     /// of a segment being bent.
     func pathHandleAnchors(_ v: VectorPath) -> Set<Int> {
         var out: Set<Int> = []
-        if let i = editor.selectedPathPoint, v.points.indices.contains(i) {
+        for i in editor.selectedPathPoints where v.points.indices.contains(i) {
             out.insert(i)
             let n = v.neighbours(of: i)
             if let p = n.prev { out.insert(p) }
@@ -99,7 +97,7 @@ extension CanvasView {
     func updatePathHover(screen: CGPoint) -> Bool {
         var h: PathHover?
         var control: PathControl?
-        if case .idle = gesture, let n = editingPathNode {
+        if case .idle = gesture, let n = editor.editingPathNode {
             if let (i, part) = pathHandleHit(n, screen: screen) {
                 control = PathControl(index: i, part: part)
             } else {
@@ -125,9 +123,24 @@ extension CanvasView {
                 return true
             }
             if event.clickCount == 2, part == .anchor { togglePointSmooth(n, i); return true }
-            editor.selectedPathPoint = i
+            let shift = event.modifierFlags.contains(.shift)
+            let wasSelected = editor.selectedPathPoints.contains(i)
+            if part == .anchor && shift {
+                // Shift-click toggles the anchor; a newly added one can be dragged right away.
+                if wasSelected {
+                    editor.selectedPathPoints.remove(i)
+                    needsDisplay = true
+                    return true
+                }
+                editor.selectedPathPoints.insert(i)
+            } else if !wasSelected {
+                editor.selectedPathPoints = [i]
+            }
+            let moving = part == .anchor ? editor.validSelectedPathPoints : [i]
             editor.beginGesture()
-            gesture = .pathPoint(.init(nodeID: n.id, index: i, part: part, original: n))
+            gesture = .pathPoint(.init(nodeID: n.id, index: i, part: part, original: n, moving: moving,
+                                       snap: pathSnapEngine(n, excluding: Set(moving + [i])),
+                                       collapseOnClick: part == .anchor && wasSelected && !shift && moving.count > 1))
             needsDisplay = true
             return true
         }
@@ -141,16 +154,100 @@ extension CanvasView {
             needsDisplay = true
             return true
         }
-        if editor.nodeContains(n, page, tolerance: 4 / zoom) {
-            editor.selectedPathPoint = nil
-            needsDisplay = true
-            return true
+        // Elsewhere: drag a selection rectangle over the anchors. Pressing on another layer
+        // leaves edit mode instead (the enclosing frame and the path's groups don't count).
+        let inside = editor.nodeContains(n, page, tolerance: 4 / zoom)
+        if !inside, let other = editor.selectableHit(at: page, deep: false), other != n.id,
+           !editor.document.ancestors(of: n.id).contains(other) {
+            return false
         }
-        return false
+        let shift = event.modifierFlags.contains(.shift)
+        let base = shift ? editor.selectedPathPoints : []
+        gesture = .pathMarquee(.init(start: page, startScreen: screen, base: base, inside: inside))
+        if !shift { editor.selectedPathPoints = [] }
+        needsDisplay = true
+        return true
+    }
+
+    /// Snap targets for dragging part of `n`: other layers, plus the path's own anchors
+    /// except `excluding` (the ones that move).
+    func pathSnapEngine(_ n: Node, excluding: Set<Int>) -> SnapEngine {
+        var snap = SnapEngine(editor: editor, excluding: [n.id])
+        if let v = n.path {
+            snap.addPoints(v.points.indices.filter { !excluding.contains($0) }.map { v.points[$0].p.applying(n.transform) })
+        }
+        return snap
+    }
+
+    /// Drags an anchor (with the rest of the point selection) or a handle.
+    func updatePathPoint(_ st: CanvasGesture.PathDragState, page: CGPoint, flags: NSEvent.ModifierFlags) {
+        let orig = st.original
+        guard var v = orig.path, v.points.indices.contains(st.index) else { return }
+        let shift = flags.contains(.shift), alt = flags.contains(.option), noSnap = flags.contains(.control)
+        let t = orig.transform, inv = t.inverted()
+        let start = v.points[st.index]
+        var target = page
+        guides = []
+        func snapped(_ p: CGPoint) -> CGPoint {
+            guard !noSnap, let snap = st.snap else { return p }
+            let r = snap.snapPoint(p, threshold: 6 / zoom)
+            guides = r.1
+            return r.0
+        }
+        switch st.part {
+        case .anchor:
+            if shift {
+                // Constrain to 45° steps: from the other end of a two-point line, otherwise
+                // from where the drag started.
+                let from = v.points.count == 2 ? v.points[1 - st.index].p : start.p
+                target = target.constrained45(from: from.applying(t))
+            } else {
+                target = snapped(target)
+            }
+            if editor.snapToPixels && guides.isEmpty { target = target.rounded }
+            let d = target.applying(inv) - start.p
+            for i in Set(st.moving + [st.index]) where v.points.indices.contains(i) {
+                v.points[i] = v.points[i].offset(by: d)
+            }
+        case .inC, .outC:
+            target = shift ? target.constrained45(from: start.p.applying(t)) : snapped(target)
+            var pt = start
+            // ⌥ breaks the mirroring for good, like Figma.
+            let breaking = alt && start.inC != nil && start.outC != nil
+            pt.setHandle(st.part, to: target.applying(inv), mode: alt ? .none : start.effectiveMirror)
+            if breaking { pt.mirror = PathMirror.none }
+            v.points[st.index] = pt
+        }
+        var m = orig
+        m.path = v
+        Editor.normalizePath(&m)
+        replaceInGesture(m)
+    }
+
+    func updatePathMarquee(_ st: CanvasGesture.PathMarqueeState, page: CGPoint, screen: CGPoint) {
+        guard marqueeRect != nil || screen.distance(to: st.startScreen) > 3,
+              let n = editor.editingPathNode, let v = n.path else { return }
+        let rect = CGRect(x: min(st.start.x, page.x), y: min(st.start.y, page.y),
+                          width: abs(page.x - st.start.x), height: abs(page.y - st.start.y))
+        marqueeRect = rect
+        var sel = st.base
+        for (i, p) in v.points.enumerated() where rect.contains(p.p.applying(n.transform)) { sel.insert(i) }
+        if sel != editor.selectedPathPoints { editor.selectedPathPoints = sel }
+        needsDisplay = true
+    }
+
+    func finishPathMarquee(_ st: CanvasGesture.PathMarqueeState) {
+        let dragged = marqueeRect != nil
+        marqueeRect = nil
+        // A plain click outside the shape leaves edit mode (and deselects, like clicking
+        // empty canvas); inside it only clears the point selection.
+        if !dragged, !st.inside, st.base.isEmpty {
+            editor.selection = []
+        }
     }
 
     /// Writes `m` back during a gesture, keeping its place in the tree.
-    private func replaceInGesture(_ m: Node) {
+    func replaceInGesture(_ m: Node) {
         let id = m.id
         editor.updateInGesture(affecting: [id]) { doc in
             guard let current = doc.nodes[id] else { return }
@@ -171,7 +268,8 @@ extension CanvasView {
         editor.beginGesture()
         replaceInGesture(m)
         editor.selectedPathPoint = index
-        gesture = .pathPoint(.init(nodeID: n.id, index: index, part: .anchor, original: m, undoName: "Add Point"))
+        gesture = .pathPoint(.init(nodeID: n.id, index: index, part: .anchor, original: m, undoName: "Add Point",
+                                   snap: pathSnapEngine(m, excluding: [index])))
     }
 
     private func beginBend(_ n: Node, _ hit: PathHover, page: CGPoint) {
@@ -218,6 +316,7 @@ extension CanvasView {
     func togglePointSmooth(_ n: Node, _ i: Int) {
         guard var v = n.path, v.points.indices.contains(i) else { return }
         var pt = v.points[i]
+        pt.mirror = nil
         if pt.isSmooth {
             pt.inC = nil; pt.outC = nil
         } else {
@@ -236,23 +335,11 @@ extension CanvasView {
         }
     }
 
-    func deleteSelectedPathPoint() -> Bool {
-        guard let id = editor.editingPathID, let i = editor.selectedPathPoint, let n = editor.document.nodes[id],
-              var v = n.path, v.points.indices.contains(i) else { return false }
-        guard v.removePoint(i) else { NSSound.beep(); return true }
-        editor.update([id], key: "", name: "Delete Point") { m in
-            m.path = v
-            Editor.normalizePath(&m)
-        }
-        editor.selectedPathPoint = nil
-        return true
-    }
-
     // MARK: Cursor
 
     /// The cursor for the current spot while editing a path, or nil to fall through.
     func pathEditCursor(screen: CGPoint) -> NSCursor? {
-        guard let n = editingPathNode else { return nil }
+        guard let n = editor.editingPathNode else { return nil }
         let tool = effectivePathTool()
         if case .pathBend = gesture { return Cursors.bend }
         if pathHandleHit(n, screen: screen) != nil { return tool == .cut ? Cursors.scissors : .arrow }
@@ -316,7 +403,7 @@ extension CanvasView {
             }
         }
         for (i, pt) in v.points.enumerated() {
-            drawAnchor(s(pt.p), in: ctx, active: editor.selectedPathPoint == i,
+            drawAnchor(s(pt.p), in: ctx, active: editor.selectedPathPoints.contains(i),
                        highlighted: focused == PathControl(index: i, part: .anchor))
         }
     }

@@ -91,5 +91,12 @@ enum Hugeicons {
         "xmark": "huge.cancel-01",
         "pencil.tip.crop.circle.badge.plus": "huge.pen-tool-add",
         "square.on.circle": "huge.vector-square",
+        "stroke.cap.butt": "huge.cap-straight",
+        "stroke.cap.round": "huge.cap-round",
+        "stroke.cap.square": "huge.cap-projecting",
+        "stroke.join.miter": "huge.join-straight",
+        "stroke.join.round": "huge.join-round",
+        "stroke.join.bevel": "huge.join-bevel",
+        "arrow.left.and.right": "huge.arrow-left-right",
     ]
 }

@@ -76,9 +76,11 @@ extension CanvasView {
             if let last = pencilPoints.last, last.distance(to: page) * zoom > 1 { pencilPoints.append(page) }
             needsDisplay = true
         case let .pathPoint(st):
-            updatePathPoint(st, page: page, shift: flags.contains(.shift), alt: flags.contains(.option))
+            updatePathPoint(st, page: page, flags: flags)
         case let .pathBend(st):
             updateBend(st, page: page)
+        case let .pathMarquee(st):
+            updatePathMarquee(st, page: page, screen: screen)
         case .penHandle:
             penDrag(page: page, flags: flags)
         }
@@ -107,9 +109,14 @@ extension CanvasView {
         case .pencil:
             finishPencil()
         case let .pathPoint(st):
+            if st.collapseOnClick, editor.document.nodes[st.nodeID]?.path == st.original.path {
+                editor.selectedPathPoints = [st.index]
+            }
             editor.endGesture(st.undoName)
         case .pathBend:
             editor.endGesture("Bend Path")
+        case let .pathMarquee(st):
+            finishPathMarquee(st)
         case .penHandle:
             pen?.draggingHandle = false
             penPointer = nil
@@ -214,7 +221,7 @@ extension CanvasView {
 
     private func selectDown(_ event: NSEvent, screen: CGPoint, page: CGPoint, flags: NSEvent.ModifierFlags) {
         // Path editing takes precedence.
-        if let n = editingPathNode {
+        if let n = editor.editingPathNode {
             if pathEditMouseDown(n, event: event, screen: screen, page: page) { return }
             editor.editingPathID = nil
             pathHover = nil
@@ -640,45 +647,6 @@ extension CanvasView {
 
     // MARK: Path editing
 
-    private func updatePathPoint(_ st: CanvasGesture.PathDragState, page: CGPoint, shift: Bool, alt: Bool) {
-        let orig = st.original
-        guard var v = orig.path, st.index < v.points.count else { return }
-        var pagePoint = editor.snapToPixels && st.part == .anchor ? page.rounded : page
-        let inv = orig.transform.inverted()
-        var pt = v.points[st.index]
-        switch st.part {
-        case .anchor:
-            if shift, v.points.count == 2 {
-                let other = v.points[1 - st.index].p.applying(orig.transform)
-                pagePoint = pagePoint.constrained45(from: other)
-            }
-            let local = pagePoint.applying(inv)
-            pt = pt.offset(by: local - pt.p)
-        case .outC, .inC:
-            if shift { pagePoint = pagePoint.constrained45(from: pt.p.applying(orig.transform)) }
-            let local = pagePoint.applying(inv)
-            if st.part == .outC {
-                pt.outC = local
-                if !alt, pt.inC != nil { pt.inC = pt.p * 2 - local }
-            } else {
-                pt.inC = local
-                if !alt, pt.outC != nil { pt.outC = pt.p * 2 - local }
-            }
-        }
-        v.points[st.index] = pt
-        var n = orig
-        n.path = v
-        Editor.normalizePath(&n)
-        let id = st.nodeID
-        editor.updateInGesture(affecting: [id]) { doc in
-            guard let current = doc.nodes[id] else { return }
-            n.childIDs = current.childIDs
-            n.parentID = current.parentID
-            doc.nodes[id] = n
-            doc.refreshAncestorGroups(of: id)
-        }
-    }
-
     // MARK: Scroll & zoom
 
     override func scrollWheel(with event: NSEvent) {
@@ -780,12 +748,16 @@ extension CanvasView {
             editor.selectChildren()
             return
         case 51, 117:  // delete
-            if deleteSelectedPathPoint() { return }
+            if editor.editingPathID != nil, editor.deleteSelectedPathPoints() { needsDisplay = true; return }
             editor.deleteSelection()
             return
         case 123, 124, 125, 126:
             let step: CGFloat = flags.contains(.shift) ? 10 : 1
             let d: CGPoint = code == 123 ? CGPoint(x: -step, y: 0) : code == 124 ? CGPoint(x: step, y: 0) : code == 125 ? CGPoint(x: 0, y: step) : CGPoint(x: 0, y: -step)
+            if editor.editingPathID != nil, !editor.validSelectedPathPoints.isEmpty {
+                editor.movePathPoints(by: d)
+                return
+            }
             nudge(d)
             return
         default:
@@ -892,7 +864,10 @@ extension CanvasView {
     @objc func cut(_ sender: Any?) { editor.copySelection(); editor.deleteSelection() }
     @objc func paste(_ sender: Any?) { editor.paste() }
     @objc func delete(_ sender: Any?) { editor.deleteSelection() }
-    @objc override func selectAll(_ sender: Any?) { editor.selectAll() }
+    @objc override func selectAll(_ sender: Any?) {
+        if editor.editingPathID != nil { editor.selectAllPathPoints(); needsDisplay = true; return }
+        editor.selectAll()
+    }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {

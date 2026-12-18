@@ -119,14 +119,20 @@ final class Editor {
         didSet {
             guard oldValue != editingPathID else { return }
             pathEditTool = .move
-            selectedPathPoint = nil
+            selectedPathPoints = []
             invalidateCanvas()
         }
     }
     enum PenAction { case undo, finish, close }
     var penPointCount = 0
     @ObservationIgnored var onPenAction: ((PenAction) -> Void)?
-    var selectedPathPoint: Int?
+    /// Anchors selected while editing a path (indices into its points).
+    var selectedPathPoints: Set<Int> = []
+    /// The selected anchor when exactly one is selected.
+    var selectedPathPoint: Int? {
+        get { selectedPathPoints.count == 1 ? selectedPathPoints.first : nil }
+        set { selectedPathPoints = newValue.map { [$0] } ?? [] }
+    }
     /// The active tool of the vector edit bar.
     var pathEditTool: PathEditTool = .move { didSet { invalidateCanvas() } }
     var expandedLayers: Set<UUID> = []
@@ -272,7 +278,7 @@ final class Editor {
             for a in document.ancestors(of: id) { expandedLayers.insert(a) }
         }
         if let editing = editingPathID, !selection.contains(editing) { editingPathID = nil }
-        selectedPathPoint = nil
+        selectedPathPoints = []
         invalidateCanvas()
     }
 

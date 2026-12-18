@@ -29,6 +29,11 @@ struct SnapEngine {
         walk(editor.currentPage.rootIDs)
     }
 
+    /// Adds single points (path anchors) as snap targets.
+    mutating func addPoints(_ points: [CGPoint]) {
+        boxes += points.map { CGRect(origin: $0, size: .zero) }
+    }
+
     /// Snaps a moving box. `xs`/`ys` choose which of the box's edges participate
     /// (0 = min, 1 = mid, 2 = max).
     func snap(_ box: CGRect, threshold: CGFloat, xs: [Int] = [0, 1, 2], ys: [Int] = [0, 1, 2]) -> (dx: CGFloat, dy: CGFloat, guides: [SnapGuide]) {

@@ -117,6 +117,8 @@ private struct Builder {
         var strokeOpacity: Double = 1
         var strokeWidth: Double = 1
         var dash: Double = 0
+        var cap: StrokeCap = .butt
+        var join: StrokeJoin = .miter
         var color: String = "black"
     }
 
@@ -331,6 +333,8 @@ private struct Builder {
             p.isEnabled = true
             var stroke = Stroke(color: p.color, width: s.strokeWidth * Double(scale), align: .center)
             stroke.dash = s.dash * Double(scale)
+            stroke.cap = s.cap
+            stroke.join = s.join
             n.strokes = [stroke]
         }
     }
@@ -413,6 +417,16 @@ private struct Builder {
         if let v = p["stroke-opacity"].flatMap(Double.init) { s.strokeOpacity = v }
         if let v = length(p["stroke-width"]) { s.strokeWidth = Double(v) }
         if let v = p["fill-rule"] { s.fillRule = v.trimmingCharacters(in: .whitespaces) }
+        if let v = p["stroke-linecap"].flatMap({ StrokeCap(rawValue: $0.trimmingCharacters(in: .whitespaces)) }) { s.cap = v }
+        if let v = p["stroke-linejoin"].map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            // miter-clip and arcs are SVG 2 extras; treat them as their closest relative.
+            switch v {
+            case "round": s.join = .round
+            case "bevel": s.join = .bevel
+            case "miter", "miter-clip", "arcs": s.join = .miter
+            default: break
+            }
+        }
         if let v = p["stroke-dasharray"] { s.dash = v == "none" ? 0 : Double(numbers(v).first ?? 0) }
     }
 

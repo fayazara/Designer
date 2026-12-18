@@ -88,3 +88,12 @@ pencil.tip.crop.circle.badge.plus	pen-tool-add
 
 # Pen drawing
 square.on.circle	vector-square
+
+# Stroke caps, joins and point mirroring
+stroke.cap.butt	cap-straight
+stroke.cap.round	cap-round
+stroke.cap.square	cap-projecting
+stroke.join.miter	join-straight
+stroke.join.round	join-round
+stroke.join.bevel	join-bevel
+arrow.left.and.right	arrow-left-right

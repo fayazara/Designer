@@ -198,7 +198,9 @@ enum SVGExporter {
                 var attrs = " stroke=\"\(s.color.svgColor)\""
                 if s.color.a < 1 { attrs += " stroke-opacity=\"\(f(s.color.a))\"" }
                 if s.dash > 0 { attrs += " stroke-dasharray=\"\(f(s.dash)) \(f(s.dash))\"" }
-                if n.isPathBased { attrs += " stroke-linecap=\"round\" stroke-linejoin=\"round\"" }
+                let cap = s.resolvedCap(pathBased: n.isPathBased), join = s.resolvedJoin(pathBased: n.isPathBased)
+                if cap != .butt { attrs += " stroke-linecap=\"\(cap.rawValue)\"" }
+                if join != .miter { attrs += " stroke-linejoin=\"\(join.rawValue)\"" }
                 if open || s.align == .center {
                     body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) stroke-width=\"\(f(s.width))\"\(attrs)/>\n"
                 } else if s.align == .inside {

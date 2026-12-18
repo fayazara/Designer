@@ -125,7 +125,7 @@ struct Renderer {
                 for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             }
             if !open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
-            for s in n.strokes where s.isEnabled { stroke(s, path: path, open: open, in: ctx, round: n.isPathBased) }
+            for s in n.strokes where s.isEnabled { stroke(s, path: path, open: open, in: ctx, pathBased: n.isPathBased) }
             if open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
             if n.isPathBased { drawMarkers(n, in: ctx) }
         }
@@ -173,12 +173,14 @@ struct Renderer {
         return (rect.center - u * half, rect.center + u * half)
     }
 
-    private func stroke(_ s: Stroke, path: CGPath, open: Bool, in ctx: CGContext, round: Bool = false) {
+    private func stroke(_ s: Stroke, path: CGPath, open: Bool, in ctx: CGContext, pathBased: Bool = false) {
         guard s.width > 0 else { return }
         ctx.saveGState()
         ctx.setStrokeColor(s.color.cgColor)
         if s.dash > 0 { ctx.setLineDash(phase: 0, lengths: [CGFloat(s.dash), CGFloat(s.dash)]) }
-        if round { ctx.setLineCap(.round); ctx.setLineJoin(.round) }
+        ctx.setLineCap(s.resolvedCap(pathBased: pathBased).cg)
+        ctx.setLineJoin(s.resolvedJoin(pathBased: pathBased).cg)
+        ctx.setMiterLimit(4)
         let w = CGFloat(s.width)
         if open || s.align == .center {
             ctx.setLineWidth(w)
@@ -199,8 +201,10 @@ struct Renderer {
     }
 
     private func strokeOutline(_ n: Node, _ path: CGPath) -> CGPath {
-        let w = CGFloat(n.strokes.first { $0.isEnabled }?.width ?? 1)
-        return path.copy(strokingWithWidth: max(w, 0.5), lineCap: .round, lineJoin: .round, miterLimit: 10)
+        let s = n.strokes.first { $0.isEnabled }
+        let w = CGFloat(s?.width ?? 1)
+        return path.copy(strokingWithWidth: max(w, 0.5), lineCap: s?.resolvedCap(pathBased: true).cg ?? .round,
+                         lineJoin: s?.resolvedJoin(pathBased: true).cg ?? .round, miterLimit: 4)
     }
 
     private func drawMarkers(_ n: Node, in ctx: CGContext) {

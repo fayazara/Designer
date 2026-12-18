@@ -246,6 +246,29 @@ nonisolated extension VectorPath {
         return true
     }
 
+    /// Removes several anchors at once. Contours left with fewer than two anchors go too.
+    /// Returns false (changing nothing) when fewer than two anchors would remain.
+    mutating func removePoints(_ indices: Set<Int>) -> Bool {
+        guard !indices.isEmpty else { return false }
+        let flags = contourClosedFlags
+        var kept: [[PathPoint]] = []
+        var keptFlags: [Bool] = []
+        for (k, r) in contours.enumerated() {
+            let left = r.filter { !indices.contains($0) }.map { points[$0] }
+            guard left.count >= 2 else { continue }
+            kept.append(left)
+            keptFlags.append(k < flags.count ? flags[k] : false)
+        }
+        guard kept.reduce(0, { $0 + $1.count }) >= 2 else { return false }
+        points = kept.flatMap { $0 }
+        var starts: [Int] = []
+        var at = 0
+        for c in kept.dropLast() { at += c.count; starts.append(at) }
+        contourStarts = starts.isEmpty ? nil : starts
+        setContourClosedFlags(keptFlags)
+        return true
+    }
+
     /// Bends segment (a → b) so its point at `t` moves by `delta`. Starts from `original`
     /// every time, so a drag never accumulates error.
     mutating func bend(segment a: Int, _ b: Int, t: CGFloat, delta: CGPoint, from original: VectorPath) {
