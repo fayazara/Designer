@@ -1,0 +1,81 @@
+import AppKit
+import Metal
+import Testing
+@testable import DesignerRendering
+
+// Opt-in because timings depend on the machine and system load. Include GPU
+// completion, but exclude readback, window presentation and AppKit overlays.
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["DESIGNER_BENCHMARK"] == "1"))
+struct PreviewBenchmark {
+    private func measure(_ label: String, _ body: (Int) throws -> Void) rethrows {
+        var times: [Double] = []
+        for i in 0..<35 {
+            let start = CACurrentMediaTime()
+            try autoreleasepool { try body(i) }
+            let elapsed = (CACurrentMediaTime() - start) * 1000
+            if i >= 5 { times.append(elapsed) }
+        }
+        times.sort()
+        print(String(format: "%@ median %.3f ms, p95 %.3f ms", label, times[15], times[28]))
+    }
+
+    @Test func navigation() throws {
+        _ = NSApplication.shared
+        let preview = try #require(MetalPreview())
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2048, height: 1536, mipmapped: false)
+        desc.usage = .renderTarget
+        let target = try #require(preview.device.makeTexture(descriptor: desc))
+        let ctx = try #require(CGContext(data: nil, width: 2048, height: 1536, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+        let rect = CGRect(x: 0, y: 0, width: 2048, height: 1536)
+        for scene in [Scene.mosaic, .rosette, .typography] {
+            var doc = scene.document()
+            if scene != .mosaic {
+                let n = try #require(doc.nodes.values.first { $0.kind != .frame })
+                doc = DesignDocument()
+                for i in 0..<48 {
+                    var copy = n
+                    copy.id = UUID()
+                    copy.x += Double(i % 8) * 256
+                    copy.y += Double(i / 8) * 256
+                    doc.insert(copy, parent: nil, pageIndex: 0)
+                }
+            }
+            let index = SceneIndex(doc, page: 0)
+            let paths = PreviewPaths()
+            func frame(_ i: Int) -> PreviewFrame {
+                let scale = (scene == .mosaic ? 5.9 : 0.99) * (1 + CGFloat(i % 10) * 0.002)
+                return PreviewFrame(document: doc, page: 0, index: index, paths: paths, hidden: nil,
+                    background: .white, origin: CGPoint(x: -CGFloat(i % 8) / scale, y: 0),
+                    pixelsPerPoint: scale, viewport: rect.size)
+            }
+            measure("\(scene) Quartz") { i in
+                let f = frame(i)
+                ctx.setFillColor(RGBA.white.cgColor)
+                ctx.fill(rect)
+                ctx.saveGState()
+                ctx.translateBy(x: CGFloat(i % 8), y: rect.height)
+                ctx.scaleBy(x: f.pixelsPerPoint, y: -f.pixelsPerPoint)
+                var renderer = Renderer(document: doc, shadowScale: f.pixelsPerPoint)
+                renderer.cull = f.bounds
+                renderer.drawPage(0, in: ctx)
+                ctx.restoreGState()
+                ctx.flush()
+            }
+            func draw(_ i: Int) throws {
+                let command = try #require(preview.queue.makeCommandBuffer())
+                try #require(preview.encode(frame(i), into: target, command: command, settled: false))
+                command.commit()
+                command.waitUntilCompleted()
+                try #require(command.status == .completed)
+            }
+            preview.purge()
+            try measure("\(scene) cached navigation", draw)
+            try measure("\(scene) uncached tiles") { i in
+                preview.invalidate()
+                try draw(i)
+            }
+        }
+    }
+}

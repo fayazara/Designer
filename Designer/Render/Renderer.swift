@@ -21,6 +21,13 @@ struct Renderer {
     var hidden: Set<UUID> = []
     /// Page-space rect; nodes entirely outside are skipped.
     var cull: CGRect?
+    var index: SceneIndex?
+    var paths: PreviewPaths?
+
+    private func visible(_ ids: [UUID], parent: UUID?) -> [UUID] {
+        guard let cull, let index else { return ids }
+        return index.candidates(ids, parent: parent, in: cull)
+    }
 
     // Quartz shadows use base-space units. AppKit already applies the display's
     // backing scale, while bitmap exports use one base unit per output pixel.
@@ -39,7 +46,7 @@ struct Renderer {
     }
 
     func drawPage(_ pageIndex: Int, in ctx: CGContext) {
-        for id in doc.pages[pageIndex].rootIDs { draw(id, in: ctx) }
+        for id in visible(doc.pages[pageIndex].rootIDs, parent: nil) { draw(id, in: ctx) }
     }
 
     func drawNodes(_ ids: [UUID], in ctx: CGContext) {
@@ -75,13 +82,13 @@ struct Renderer {
         defer { if needsLayer { ctx.endTransparencyLayer() } }
 
         if n.kind == .group {
-            for c in n.childIDs { draw(c, in: ctx) }
+            for c in visible(n.childIDs, parent: n.id) { draw(c, in: ctx) }
             return
         }
 
         ctx.saveGState()
         ctx.concatenate(n.transform)
-        let path = ShapeGeometry.path(for: n)
+        let path = paths?.path(n) ?? ShapeGeometry.path(for: n)
         let local = n.localRect
 
         switch n.kind {
@@ -104,7 +111,7 @@ struct Renderer {
                 ctx.clip()
                 ctx.concatenate(n.transform.inverted())
             }
-            for c in n.childIDs { draw(c, in: ctx) }
+            for c in visible(n.childIDs, parent: n.id) { draw(c, in: ctx) }
             ctx.restoreGState()
             ctx.saveGState()
             ctx.concatenate(n.transform)
@@ -271,7 +278,6 @@ struct Renderer {
     }
 
     private func drawText(_ n: Node, in ctx: CGContext) {
-        let attr = TextLayout.attributed(n)
         let style = n.textStyle ?? TextStyle()
         let width = TextLayout.layoutWidth(n)
         if let s = n.shadows.first(where: { $0.isEnabled && !$0.isInner }) {
@@ -280,10 +286,11 @@ struct Renderer {
         withAppKitContext(ctx) {
             // NSString drawing compresses custom line heights with baseline offsets.
             if style.lineHeight > 0 {
-                TextLayout.LineLayout(attr, width: width).draw()
+                let layout = paths?.lineLayout(n) ?? TextLayout.LineLayout(TextLayout.attributed(n), width: width)
+                layout.draw()
                 return
             }
-            attr.draw(with: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude),
+            TextLayout.attributed(n).draw(with: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude),
                       options: [.usesLineFragmentOrigin, .usesFontLeading])
         }
     }

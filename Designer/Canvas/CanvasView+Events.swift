@@ -192,7 +192,7 @@ extension CanvasView {
     }
 
     func frameTitleHit(_ screen: CGPoint) -> UUID? {
-        for id in editor.currentPage.rootIDs.reversed() {
+        for id in editor.sceneIndex.frames.reversed() {
             guard let n = editor.document.nodes[id], n.kind == .frame, n.isVisible, !n.isLocked else { continue }
             if frameTitleRect(n).insetBy(dx: -2, dy: -2).contains(screen) { return id }
         }
@@ -360,7 +360,7 @@ extension CanvasView {
         let inc = d - st.applied
         guard inc != .zero else { return }
         let ids = st.ids
-        editor.updateInGesture { doc in
+        editor.updateInGesture(affecting: ids) { doc in
             for id in ids {
                 doc.translate(id, dx: inc.x, dy: inc.y)
                 doc.refreshAncestorGroups(of: id)
@@ -458,7 +458,7 @@ extension CanvasView {
         let nc = f.toPage(CGPoint(x: (l + r) / 2, y: (t + b) / 2))
 
         if let id = st.single, let orig = st.originals[id] {
-            editor.updateInGesture { doc in
+            editor.updateInGesture(affecting: [id]) { doc in
                 var n = orig
                 n.childIDs = doc.nodes[id]?.childIDs ?? orig.childIDs
                 n.parentID = doc.nodes[id]?.parentID
@@ -476,7 +476,7 @@ extension CanvasView {
             let old = CGRect(x: f.center.x - w0 / 2, y: f.center.y - h0 / 2, width: w0, height: h0)
             let new = CGRect(x: nc.x - nw / 2, y: nc.y - nh / 2, width: nw, height: nh)
             let ids = st.ids, originals = st.originals
-            editor.updateInGesture { doc in Editor.scale(ids, from: old, to: new, in: &doc, originals: originals) }
+            editor.updateInGesture(affecting: ids) { doc in Editor.scale(ids, from: old, to: new, in: &doc, originals: originals) }
         }
     }
 
@@ -504,7 +504,7 @@ extension CanvasView {
         }
         rotationLabel = "\(formatNumber(normalizeDegrees(st.base + delta), decimals: 1))°"
         let originals = st.originals, pivot = st.pivot, ids = st.ids
-        editor.updateInGesture { doc in
+        editor.updateInGesture(affecting: ids) { doc in
             var groups: [UUID] = []
             for (id, orig) in originals {
                 if orig.kind == .group { groups.append(id); continue }
@@ -544,7 +544,7 @@ extension CanvasView {
 
         if kind == .line || kind == .arrow {
             if shift { end = end.constrained45(from: start) }
-            editor.updateInGesture { doc in
+            editor.updateInGesture(affecting: [id]) { doc in
                 guard var n = doc.nodes[id] else { return }
                 let r = CGRect(from: start, to: end)
                 n.x = r.minX; n.y = r.minY; n.width = r.width; n.height = r.height
@@ -563,7 +563,7 @@ extension CanvasView {
         var rect = alt ? CGRect(x: start.x - abs(d.x), y: start.y - abs(d.y), width: abs(d.x) * 2, height: abs(d.y) * 2)
                        : CGRect(from: start, to: start + d)
         if editor.snapToPixels { rect = rect.integral }
-        editor.updateInGesture { doc in
+        editor.updateInGesture(affecting: [id]) { doc in
             guard var n = doc.nodes[id] else { return }
             n.x = rect.minX; n.y = rect.minY
             n.width = max(rect.width, kind == .text ? 8 : 0.01)
@@ -725,7 +725,7 @@ extension CanvasView {
         n.path = v
         Editor.normalizePath(&n)
         let id = st.nodeID
-        editor.updateInGesture { doc in
+        editor.updateInGesture(affecting: [id]) { doc in
             guard let current = doc.nodes[id] else { return }
             n.childIDs = current.childIDs
             n.parentID = current.parentID

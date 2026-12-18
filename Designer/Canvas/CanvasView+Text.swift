@@ -77,7 +77,7 @@ extension CanvasView {
     func textDidChange(_ notification: Notification) {
         guard let tv = textView, let id = textEditingID else { return }
         let text = tv.string
-        editor.updateInGesture { doc in
+        editor.updateInGesture(affecting: [id]) { doc in
             guard var n = doc.nodes[id] else { return }
             n.text = text
             TextLayout.fit(&n)

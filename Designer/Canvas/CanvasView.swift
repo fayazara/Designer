@@ -98,6 +98,7 @@ enum CanvasGesture {
 /// lives in the `Editor`; this view keeps only transient gesture state.
 final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     let editor: Editor
+    let surface = CanvasSurface()
 
     var gesture: CanvasGesture = .idle
     var spaceHeld = false
@@ -124,7 +125,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        layer?.drawsAsynchronously = true
+        surface.install(in: self)
         registerForDraggedTypes([.fileURL, .png, .tiff])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -135,6 +136,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     required init?(coder: NSCoder) { fatalError() }
 
     func attach() {
+        editor.onDamage = { [weak self] in self?.surface.invalidate($0) }
         editor.onInvalidate = { [weak self] in
             self?.needsDisplay = true
             self?.layoutTextEditor()
@@ -149,6 +151,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         editor.onToolChange = { [weak self] in self?.toolDidChange() }
     }
 
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { surface.display(self) }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -156,12 +166,15 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        needsDisplay = true
         editor.viewportSize = newSize
         editor.fitInitialCamera()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { surface.purge() }
+        needsDisplay = true
         window?.makeFirstResponder(self)
     }
 
@@ -184,7 +197,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     func screenPath(for n: Node) -> CGPath {
         var t = n.transform.concatenating(editor.camera.transform)
-        let base = n.kind == .group ? CGPath(rect: n.localRect, transform: nil) : ShapeGeometry.path(for: n)
+        let base = n.kind == .group ? CGPath(rect: n.localRect, transform: nil) : editor.previewPaths.path(n)
         return base.copy(using: &t) ?? base
     }
 
@@ -212,6 +225,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         cameraAnimation = (editor.camera, target, CACurrentMediaTime())
         if displayLink == nil {
             let link = displayLink(target: self, selector: #selector(stepAnimation(_:)))
+            let rate = Float(window?.screen?.maximumFramesPerSecond ?? 60)
+            if rate > 60 {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: rate, preferred: rate)
+            }
             link.add(to: .main, forMode: .common)
             displayLink = link
         }

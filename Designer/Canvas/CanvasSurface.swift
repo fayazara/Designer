@@ -1,0 +1,144 @@
+import AppKit
+import QuartzCore
+import Metal
+
+/// A transparent AppKit plane for handles, snap lines and other transient UI.
+/// It never receives mouse events. Inline text editors sit above it.
+final class CanvasOverlay: NSView {
+    weak var canvas: CanvasView?
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, let canvas else { return }
+        ctx.clear(dirtyRect)
+        if !canvas.surface.presenting { canvas.drawQuartz(dirtyRect, in: ctx) }
+        canvas.drawInteraction(in: ctx)
+    }
+}
+
+final class CanvasSurface {
+    private struct State: Equatable {
+        var camera: Camera
+        var size: CGSize
+        var backing: CGFloat
+        var background: RGBA
+        var hidden: UUID?
+        var page: UUID
+    }
+    private let metal = CAMetalLayer()
+    private var preview: MetalPreview?
+    private var last: State?
+    private var idle: Task<Void, Never>?
+    private var pressure: DispatchSourceMemoryPressure?
+    private var dirty = true
+    private var refine = false
+    private(set) var presenting = false
+    var statistics: MetalPreview.Stats? { preview?.stats }
+    private let overlay = CanvasOverlay()
+
+    func install(in canvas: CanvasView) {
+        overlay.canvas = canvas
+        overlay.frame = canvas.bounds
+        overlay.autoresizingMask = [.width, .height]
+        overlay.wantsLayer = true
+        canvas.addSubview(overlay)
+        guard ProcessInfo.processInfo.environment["DESIGNER_QUARTZ"] != "1",
+              let renderer = MetalPreview() else { return }
+        preview = renderer
+        metal.device = renderer.device
+        metal.pixelFormat = .bgra8Unorm
+        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metal.isOpaque = true
+        metal.presentsWithTransaction = true
+        metal.isHidden = true
+        canvas.layer?.insertSublayer(metal, at: 0)
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in self?.purge() }
+        source.resume()
+        pressure = source
+    }
+
+    func purge() {
+        idle?.cancel()
+        overlay.canvas?.editor.previewPaths.purge()
+        preview?.purge()
+        dirty = true
+    }
+
+    func invalidate(_ regions: [CGRect]?) {
+        guard regions?.isEmpty != true else { return }
+        preview?.invalidate(regions)
+        dirty = true
+        idle?.cancel()
+    }
+
+    private func frame(_ canvas: CanvasView, _ state: State) -> PreviewFrame {
+        let e = canvas.editor
+        return PreviewFrame(document: e.document, page: e.pageIndex, index: e.sceneIndex, paths: e.previewPaths,
+                            hidden: state.hidden, background: state.background, origin: state.camera.origin,
+                            pixelsPerPoint: state.camera.zoom * state.backing, viewport: state.size)
+    }
+
+    func display(_ canvas: CanvasView) {
+        overlay.needsDisplay = true
+        guard let preview, let window = canvas.window, !canvas.bounds.isEmpty else { return }
+        let backing = window.backingScaleFactor
+        let size = CGSize(width: ceil(canvas.bounds.width * backing), height: ceil(canvas.bounds.height * backing))
+        let bg = RGBA(nsColor: NSColor(cgColor: canvas.canvasBackground) ?? .white)
+        let state = State(camera: canvas.editor.camera, size: size, backing: backing, background: bg,
+                          hidden: canvas.textEditingID, page: canvas.editor.currentPageID)
+        guard dirty || refine || state != last else { return }
+        idle?.cancel()
+        let settle = refine || last == nil || last?.backing != backing || last?.page != state.page
+        refine = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        metal.frame = canvas.bounds
+        metal.contentsScale = backing
+        if metal.drawableSize != size { metal.drawableSize = size }
+        metal.isHidden = false
+        guard let drawable = metal.nextDrawable(), let command = preview.queue.makeCommandBuffer(),
+              preview.encode(frame(canvas, state), into: drawable.texture, command: command, settled: settle) else {
+            metal.isHidden = true
+            presenting = false
+            dirty = true
+            return
+        }
+        command.addCompletedHandler { [weak self] buffer in
+            guard buffer.status == .error else { return }
+            DispatchQueue.main.async {
+                self?.preview = nil
+                self?.metal.isHidden = true
+                self?.presenting = false
+                self?.overlay.needsDisplay = true
+            }
+        }
+        // Present in the same transaction as the overlay, without waiting for GPU completion.
+        command.commit()
+        command.waitUntilScheduled()
+        drawable.present()
+        presenting = true
+        dirty = false
+        last = state
+        idle = Task { [weak self, weak canvas] in
+            try? await Task.sleep(for: .milliseconds(110))
+            guard !Task.isCancelled, let self, let canvas, canvas.window != nil else { return }
+            if !preview.isAtScale(state.camera.zoom * backing) {
+                while !Task.isCancelled && !self.dirty && self.last == state &&
+                      preview.prepareResolution(self.frame(canvas, state)) {
+                    try? await Task.sleep(for: .milliseconds(2))
+                }
+                guard !Task.isCancelled, !self.dirty, self.last == state else { return }
+                self.refine = true
+                canvas.needsDisplay = true
+                return
+            }
+            while !Task.isCancelled && !self.dirty && self.last == state &&
+                  canvas.window?.occlusionState.contains(.visible) == true &&
+                  preview.prefetch(self.frame(canvas, state)) {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+}

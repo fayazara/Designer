@@ -14,19 +14,22 @@ extension CanvasView {
 
     var accent: CGColor { NSColor.controlAccentColor.usingColorSpace(.sRGB)?.cgColor ?? CGColor(srgbRed: 0.05, green: 0.6, blue: 1, alpha: 1) }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    func drawQuartz(_ dirtyRect: NSRect, in ctx: CGContext) {
         ctx.setFillColor(canvasBackground)
         ctx.fill(dirtyRect)
 
         ctx.saveGState()
         ctx.concatenate(editor.camera.transform)
         var renderer = Renderer(document: editor.document, shadowScale: zoom)
+        renderer.index = editor.sceneIndex
+        renderer.paths = editor.previewPaths
         renderer.cull = editor.visiblePageRect
         if let t = textEditingID { renderer.hidden = [t] }
         renderer.drawPage(editor.pageIndex, in: ctx)
         ctx.restoreGState()
+    }
 
+    func drawInteraction(in ctx: CGContext) {
         if editor.showPixelGrid && zoom >= 8 { drawPixelGrid(ctx) }
         drawOverlays(ctx)
     }
@@ -219,7 +222,7 @@ extension CanvasView {
 
     private func drawFrameTitles(_ ctx: CGContext) {
         let doc = editor.document
-        for id in editor.currentPage.rootIDs {
+        for id in editor.sceneIndex.frames {
             guard let n = doc.nodes[id], n.kind == .frame, n.isVisible else { continue }
             let rect = frameTitleRect(n)
             guard rect.intersects(bounds) else { continue }

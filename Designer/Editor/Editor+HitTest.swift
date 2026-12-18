@@ -9,11 +9,11 @@ extension Editor {
         case .rectangle, .image, .text, .frame, .group:
             return n.localRect.insetBy(dx: -tol, dy: -tol).contains(local)
         case .ellipse, .polygon, .star:
-            let path = ShapeGeometry.path(for: n)
+            let path = previewPaths.path(n)
             if path.contains(local) { return true }
             return path.copy(strokingWithWidth: tol * 2, lineCap: .round, lineJoin: .round, miterLimit: 10).contains(local)
         case .line, .arrow, .path:
-            let path = ShapeGeometry.path(for: n)
+            let path = previewPaths.path(n)
             let closed = n.path?.closed ?? false
             if closed && path.contains(local) { return true }
             if n.hasVisibleFill && path.contains(local) { return true }
@@ -25,17 +25,18 @@ extension Editor {
     /// The ancestor chain (root first) of the top-most node under the point.
     func hitChain(at p: CGPoint, tolerance: CGFloat) -> [UUID]? {
         let doc = document
-        func search(_ ids: [UUID]) -> [UUID]? {
-            for id in ids.reversed() {
+        let query = CGRect(origin: p, size: .zero).insetBy(dx: -tolerance, dy: -tolerance)
+        func search(_ ids: [UUID], parent: UUID? = nil) -> [UUID]? {
+            for id in sceneIndex.candidates(ids, parent: parent, in: query).reversed() {
                 guard let n = doc.nodes[id], n.isVisible, !n.isLocked else { continue }
                 switch n.kind {
                 case .group:
                     guard n.aabb.insetBy(dx: -tolerance, dy: -tolerance).contains(p) else { continue }
-                    if let chain = search(n.childIDs) { return [id] + chain }
+                    if let chain = search(n.childIDs, parent: id) { return [id] + chain }
                 case .frame:
                     let inside = nodeContains(n, p, tolerance: 0)
                     if n.clipsContent && !inside { continue }
-                    if let chain = search(n.childIDs) { return [id] + chain }
+                    if let chain = search(n.childIDs, parent: id) { return [id] + chain }
                     if inside { return [id] }
                 default:
                     if nodeContains(n, p, tolerance: tolerance) { return [id] }

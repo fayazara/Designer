@@ -131,6 +131,16 @@ final class Editor {
     @ObservationIgnored var viewportSize: CGSize = .zero
 
     // Canvas hooks.
+    @ObservationIgnored private var cachedIndex: SceneIndex?
+    @ObservationIgnored let previewPaths = PreviewPaths()
+    @ObservationIgnored var onDamage: (([CGRect]?) -> Void)?
+    var sceneIndex: SceneIndex {
+        if let cachedIndex { return cachedIndex }
+        let index = SceneIndex(document, page: pageIndex)
+        cachedIndex = index
+        return index
+    }
+
     @ObservationIgnored var onInvalidate: (() -> Void)?
     @ObservationIgnored var onAnimateCamera: ((Camera) -> Void)?
     @ObservationIgnored var onBeginTextEditing: ((UUID, Bool) -> Void)?
@@ -218,7 +228,24 @@ final class Editor {
 
     // MARK: Change tracking
 
-    func changed(structure: Bool) {
+    // Local edits report both footprints. Unknown edits, reordering and undo
+    // conservatively discard the index and all tiles.
+    private func footprints(_ ids: [UUID]?) -> [CGRect]? {
+        ids?.map { document.visualBounds($0) }
+    }
+
+    func changed(structure: Bool, affected: [UUID]? = nil, before: [CGRect]? = nil) {
+        if let affected, let before {
+            if let cachedIndex {
+                for id in affected {
+                    cachedIndex.update([id] + document.descendants(of: id), in: document)
+                }
+            }
+            onDamage?(before + affected.map { document.visualBounds($0) })
+        } else {
+            cachedIndex = nil
+            onDamage?(nil)
+        }
         contentVersion &+= 1
         if structure { structureVersion &+= 1 }
         invalidateCanvas()
@@ -258,7 +285,8 @@ final class Editor {
 
     /// Repeated edits with the same key within a second collapse into one undo step —
     /// used by colour wells, sliders and scrubbing.
-    func performCoalesced(key: String, name: String, structure: Bool = false, _ body: (inout DesignDocument) -> Void) {
+    func performCoalesced(key: String, name: String, structure: Bool = false, affecting ids: [UUID]? = nil, _ body: (inout DesignDocument) -> Void) {
+        let old = footprints(ids)
         let now = Date()
         if let c = coalesce, c.key == key, now.timeIntervalSince(c.time) < 1.0 {
             body(&document)
@@ -268,7 +296,7 @@ final class Editor {
             registerUndo(before, name: name)
         }
         coalesce = (key, now)
-        changed(structure: structure)
+        changed(structure: structure, affected: ids, before: old)
     }
 
     func beginGesture() {
@@ -279,16 +307,17 @@ final class Editor {
     var isInGesture: Bool { pendingSnapshot != nil }
 
     /// Mutates without registering undo; must be bracketed by begin/endGesture.
-    func updateInGesture(structure: Bool = false, _ body: (inout DesignDocument) -> Void) {
+    func updateInGesture(structure: Bool = false, affecting ids: [UUID]? = nil, _ body: (inout DesignDocument) -> Void) {
+        let old = footprints(ids)
         body(&document)
-        changed(structure: structure)
+        changed(structure: structure, affected: ids, before: old)
     }
 
     func endGesture(_ name: String, structure: Bool = true) {
         guard let snap = pendingSnapshot else { return }
         pendingSnapshot = nil
         registerUndo(snap, name: name)
-        changed(structure: structure)
+        changed(structure: structure, affected: [], before: [])
     }
 
     func cancelGesture() {

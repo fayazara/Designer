@@ -22,3 +22,23 @@ position to within one point. Shadow tests also inspect transparent pixels direc
 PNG is the reference for cross-format comparisons. A defect shared by all three
 renderers may pass. When adding a scene to `Tests/Scenes.swift`, include a specific
 geometry or pixel assertion for any behavior that needs an independent check.
+
+## Canvas preview
+
+On a Metal-capable Mac the suite also compares GPU output against the reference
+renderer across tile boundaries. It exercises the AppKit surface, incremental edits,
+selection changes, camera motion, cache eviction, spatial queries and cancellation.
+Set `DESIGNER_QUARTZ=1` when launching the app to compare the software fallback.
+The Preview signpost appears in Instruments under Points of Interest.
+
+Run the optional performance benchmark separately to avoid contention from WebKit.
+
+```sh
+DESIGNER_BENCHMARK=1 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test -c release --filter PreviewBenchmark
+```
+
+Each scene uses a 2048 × 1536 offscreen target, five warmup frames and 30 measured
+frames. The benchmark compares full Quartz redraws, small camera movements with
+cached tiles, and rebuilding every visible tile with reusable masks and paths.
+Metal timings include GPU completion. They exclude window presentation, interaction
+overlays and input handling, so they do not measure the display refresh rate.
