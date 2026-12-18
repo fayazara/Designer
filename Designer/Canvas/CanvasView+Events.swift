@@ -26,7 +26,7 @@ extension CanvasView {
         case .move:
             selectDown(event, screen: screen, page: page, flags: flags)
         case .pen:
-            penDown(page: page, screen: screen, clickCount: event.clickCount)
+            penDown(screen: screen, flags: flags, clickCount: event.clickCount)
         case .pencil:
             pencilPoints = [page]
             gesture = .pencil
@@ -46,7 +46,6 @@ extension CanvasView {
         let screen = screenPoint(event)
         let page = editor.camera.toPage(screen)
         let flags = event.modifierFlags
-        cursorPage = page
         autoscrollIfNeeded(event)
 
         switch gesture {
@@ -81,7 +80,7 @@ extension CanvasView {
         case let .pathBend(st):
             updateBend(st, page: page)
         case .penHandle:
-            penDrag(page: page, shift: flags.contains(.shift))
+            penDrag(page: page, flags: flags)
         }
     }
 
@@ -90,7 +89,7 @@ extension CanvasView {
         let page = pagePoint(event)
         switch gesture {
         case .panning:
-            updateCursor()
+            if editor.tool == .pen { trackPen(event) }
         case let .pointing(_, _, hit, wasSelected, shift, _):
             if let hit, wasSelected, !shift, editor.selection.count > 1 { editor.selection = [hit] }
         case let .translating(st):
@@ -113,13 +112,17 @@ extension CanvasView {
             editor.endGesture("Bend Path")
         case .penHandle:
             pen?.draggingHandle = false
+            penPointer = nil
+            if pen?.closed == true { commitPen() }
         case .idle:
             break
         }
         gesture = .idle
         guides = []
         needsDisplay = true
+        if editor.editingPathID != nil { updatePathHover(screen: screenPoint(event)) }
         updateHover(event)
+        updateCursor()
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -151,15 +154,18 @@ extension CanvasView {
 
     override func mouseMoved(with event: NSEvent) {
         lastMouseEvent = event
-        cursorPage = pagePoint(event)
-        if pen != nil { needsDisplay = true }
-        if editor.editingPathID != nil { updatePathHover(screen: screenPoint(event)) } else if pathHover != nil { pathHover = nil }
+        if editor.tool == .pen { trackPen(event) }
+        if editor.editingPathID != nil || pathHover != nil || pathControlHover != nil { updatePathHover(screen: screenPoint(event)) }
         updateHover(event)
         updateCursor()
     }
 
     override func mouseExited(with event: NSEvent) {
         editor.hoveredID = nil
+        penPointer = nil
+        pathHover = nil
+        pathControlHover = nil
+        needsDisplay = true
     }
 
     override func updateTrackingAreas() {
@@ -212,6 +218,7 @@ extension CanvasView {
             if pathEditMouseDown(n, event: event, screen: screen, page: page) { return }
             editor.editingPathID = nil
             pathHover = nil
+            pathControlHover = nil
         }
 
         if let line = singleLine, let v = line.path {
@@ -631,73 +638,6 @@ extension CanvasView {
         editor.endGesture("Draw")
     }
 
-    // MARK: Pen
-
-    /// Where the next pen point lands: with Shift held it snaps to 45° steps from the last
-    /// point. The hover preview and the click both use this, so what you see is what you get.
-    func penTarget(_ page: CGPoint, shift: Bool) -> CGPoint {
-        var p = page
-        if shift, let last = pen?.points.last { p = p.constrained45(from: last.p) }
-        if editor.snapToPixels { p = p.rounded }
-        return p
-    }
-
-    private func penDown(page: CGPoint, screen: CGPoint, clickCount: Int) {
-        let p = penTarget(page, shift: NSEvent.modifierFlags.contains(.shift))
-        if var pen {
-            if let first = pen.points.first, pen.points.count > 2, editor.camera.toScreen(first.p).distance(to: screen) < 8 {
-                pen.closed = true
-                self.pen = pen
-                commitPen()
-                return
-            }
-            if clickCount == 2 { commitPen(); return }
-            pen.points.append(PathPoint(p))
-            pen.draggingHandle = true
-            self.pen = pen
-        } else {
-            pen = PenState(points: [PathPoint(p)], draggingHandle: true, parent: editor.frame(at: p))
-            editor.selection = []
-        }
-        gesture = .penHandle
-        needsDisplay = true
-    }
-
-    private func penDrag(page: CGPoint, shift: Bool) {
-        guard var pen, var last = pen.points.last else { return }
-        var p = page
-        if shift { p = p.constrained45(from: last.p) }
-        if p.distance(to: last.p) * zoom < 2 { return }
-        last.outC = p
-        last.inC = last.p * 2 - p
-        pen.points[pen.points.count - 1] = last
-        self.pen = pen
-        needsDisplay = true
-    }
-
-    func commitPen() {
-        guard let state = pen else { return }
-        pen = nil
-        needsDisplay = true
-        guard state.points.count >= 2 else { return }
-        var points = state.points
-        if !state.closed, var last = points.last {
-            // The trailing handle of an open path is meaningless.
-            last.outC = nil
-            points[points.count - 1] = last
-        }
-        var n = editor.makeNode(.path, rect: .zero)
-        n.path = VectorPath(points: points, closed: state.closed)
-        n.strokes = [Stroke(color: .black, width: 1, align: .center)]
-        n.x = 0; n.y = 0; n.width = 0; n.height = 0
-        Editor.normalizePath(&n)
-        editor.beginGesture()
-        editor.insertInGesture(n, parent: state.parent)
-        editor.selection = [n.id]
-        editor.endGesture("Add Path")
-        editor.tool = .move
-    }
-
     // MARK: Path editing
 
     private func updatePathPoint(_ st: CanvasGesture.PathDragState, page: CGPoint, shift: Bool, alt: Bool) {
@@ -754,12 +694,14 @@ extension CanvasView {
             // Classic mouse wheel: line deltas.
             editor.panBy(CGPoint(x: event.scrollingDeltaX * 16, y: event.scrollingDeltaY * 16))
         }
+        if editor.tool == .pen { trackPen(event); updateCursor() }
         if let e = lastMouseEvent, case .translating = gesture { mouseDragged(with: e) }
     }
 
     override func magnify(with event: NSEvent) {
         stopCameraAnimation()
         editor.zoomBy(1 + event.magnification, around: screenPoint(event))
+        if editor.tool == .pen { trackPen(event); updateCursor() }
     }
 
     override func smartMagnify(with event: NSEvent) {
@@ -790,7 +732,7 @@ extension CanvasView {
         case .text:
             NSCursor.iBeam.set()
         case .pen:
-            Cursors.pen.set()
+            (penDestination?.closes == true ? Cursors.penClose : Cursors.pen).set()
         default:
             NSCursor.crosshair.set()
         }
@@ -804,7 +746,7 @@ extension CanvasView {
         let code = event.keyCode
 
         if code == 49 {  // space
-            if !event.isARepeat { spaceHeld = true; updateCursor() }
+            if !event.isARepeat { spaceHeld = true; needsDisplay = true; updateCursor() }
             return
         }
 
@@ -812,9 +754,7 @@ extension CanvasView {
             switch code {
             case 36, 76, 53: commitPen(); return
             case 51, 117:
-                pen?.points.removeLast()
-                if pen?.points.isEmpty == true { pen = nil }
-                needsDisplay = true
+                removePenPoint()
                 return
             default: break
             }
@@ -911,6 +851,7 @@ extension CanvasView {
     override func keyUp(with event: NSEvent) {
         if event.keyCode == 49 {
             spaceHeld = false
+            needsDisplay = true
             if case .panning = gesture { gesture = .idle }
             updateCursor()
             return
@@ -920,7 +861,7 @@ extension CanvasView {
 
     override func flagsChanged(with event: NSEvent) {
         super.flagsChanged(with: event)
-        if pen != nil { needsDisplay = true }   // Shift toggles the pen preview's angle snap.
+        if editor.tool == .pen { penFlags = event.modifierFlags; needsDisplay = true; updateCursor() }
         if editor.editingPathID != nil { needsDisplay = true; updateCursor() }   // ⌘ turns Move into Bend.
         if let e = lastMouseEvent, NSEvent.pressedMouseButtons & 1 == 1 {
             // Re-run the drag with the new modifiers (shift-constrain, alt-from-centre…).
@@ -1084,9 +1025,4 @@ enum Cursors {
         return cursor
     }
 
-    static let pen: NSCursor = {
-        let image = NSImage(icon: "pencil.tip", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 15, weight: .medium)) ?? NSImage()
-        return NSCursor(image: image, hotSpot: NSPoint(x: image.size.width / 2, y: image.size.height - 1))
-    }()
 }

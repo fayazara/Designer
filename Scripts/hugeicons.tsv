@@ -85,3 +85,6 @@ point.topleft.down.to.point.bottomright.curvepath	bend-tool
 scissors	scissor
 xmark	cancel-01
 pencil.tip.crop.circle.badge.plus	pen-tool-add
+
+# Pen drawing
+square.on.circle	vector-square

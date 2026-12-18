@@ -123,6 +123,9 @@ final class Editor {
             invalidateCanvas()
         }
     }
+    enum PenAction { case undo, finish, close }
+    var penPointCount = 0
+    @ObservationIgnored var onPenAction: ((PenAction) -> Void)?
     var selectedPathPoint: Int?
     /// The active tool of the vector edit bar.
     var pathEditTool: PathEditTool = .move { didSet { invalidateCanvas() } }

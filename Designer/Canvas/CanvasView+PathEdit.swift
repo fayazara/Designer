@@ -1,5 +1,10 @@
 import AppKit
 
+struct PathControl: Equatable {
+    let index: Int
+    let part: PathPart
+}
+
 /// The segment under the cursor while a vector is being edited.
 struct PathHover: Equatable {
     var a: Int
@@ -52,17 +57,21 @@ extension CanvasView {
         guard let v = n.path else { return nil }
         let t = n.transform
         func s(_ p: CGPoint) -> CGPoint { editor.camera.toScreen(p.applying(t)) }
+        var best: (Int, PathPart, CGFloat)?
+        func consider(_ i: Int, _ part: PathPart, _ p: CGPoint, radius: CGFloat) {
+            let distance = p.distance(to: screen)
+            if distance < radius, distance < (best?.2 ?? .infinity) { best = (i, part, distance) }
+        }
+        for (i, p) in v.points.enumerated() {
+            consider(i, .anchor, s(p.p), radius: 7)
+        }
         for i in pathHandleAnchors(v).sorted() {
             let p = v.points[i]
-            if let c = p.outC, s(c).distance(to: screen) < 6 { return (i, .outC) }
-            if let c = p.inC, s(c).distance(to: screen) < 6 { return (i, .inC) }
+            for (part, c) in [(PathPart.outC, p.outC), (.inC, p.inC)] {
+                if let c, s(c).distance(to: s(p.p)) > 3 { consider(i, part, s(c), radius: 6) }
+            }
         }
-        var best: (Int, CGFloat)?
-        for (i, p) in v.points.enumerated() {
-            let d = s(p.p).distance(to: screen)
-            if d < 7, d < (best?.1 ?? .infinity) { best = (i, d) }
-        }
-        return best.map { ($0.0, .anchor) }
+        return best.map { ($0.0, $0.1) }
     }
 
     /// The segment within a few screen pixels of `screen`, if any.
@@ -89,10 +98,16 @@ extension CanvasView {
     @discardableResult
     func updatePathHover(screen: CGPoint) -> Bool {
         var h: PathHover?
-        if case .idle = gesture, let n = editingPathNode, pathHandleHit(n, screen: screen) == nil {
-            h = pathSegmentHit(n, screen: screen)
+        var control: PathControl?
+        if case .idle = gesture, let n = editingPathNode {
+            if let (i, part) = pathHandleHit(n, screen: screen) {
+                control = PathControl(index: i, part: part)
+            } else {
+                h = pathSegmentHit(n, screen: screen)
+            }
         }
-        guard h != pathHover else { return false }
+        guard h != pathHover || control != pathControlHover else { return false }
+        pathControlHover = control
         pathHover = h
         needsDisplay = true
         return true
@@ -243,7 +258,7 @@ extension CanvasView {
         if pathHandleHit(n, screen: screen) != nil { return tool == .cut ? Cursors.scissors : .arrow }
         guard pathHover != nil || pathSegmentHit(n, screen: screen) != nil else { return .arrow }
         switch tool {
-        case .move: return Cursors.penAdd
+        case .move: return Cursors.pen
         case .bend: return Cursors.bend
         case .cut: return Cursors.scissors
         }
@@ -271,9 +286,7 @@ extension CanvasView {
             ctx.strokePath()
             switch effectivePathTool() {
             case .move:
-                // Figma's "add point here" dot at the segment's midpoint.
-                let m = editor.camera.toScreen(h.mid)
-                drawPathAnchor(m, ctx, radius: h.nearMid ? 4 : 3, filled: false, ghost: !h.nearMid)
+                drawAnchor(editor.camera.toScreen(h.point), in: ctx, highlighted: h.nearMid, radius: 3.2)
             case .cut:
                 let p = editor.camera.toScreen(h.point)
                 let r: CGFloat = 4
@@ -287,31 +300,25 @@ extension CanvasView {
             }
         }
 
-        // Handles of the selected anchor and its neighbours.
+        let focused: PathControl?
+        switch gesture {
+        case .pathPoint(let drag): focused = PathControl(index: drag.index, part: drag.part)
+        case .idle: focused = pathControlHover
+        default: focused = nil
+        }
         for i in pathHandleAnchors(v).sorted() {
             let pt = v.points[i]
-            for c in [pt.inC, pt.outC].compactMap({ $0 }) where c.distance(to: pt.p) > 0.001 {
-                ctx.move(to: s(pt.p)); ctx.addLine(to: s(c))
-                ctx.setStrokeColor(accent.copy(alpha: 0.7) ?? accent)
-                ctx.setLineWidth(1)
-                ctx.strokePath()
-                drawPathAnchor(s(c), ctx, radius: 2.75, filled: false)
+            for (part, c) in [(PathPart.inC, pt.inC), (.outC, pt.outC)] {
+                if let c {
+                    drawTangent(from: s(pt.p), to: s(c),
+                                active: focused == PathControl(index: i, part: part), in: ctx)
+                }
             }
         }
-
-        // Anchors: hollow circles, the selected one filled.
         for (i, pt) in v.points.enumerated() {
-            drawPathAnchor(s(pt.p), ctx, radius: 3.75, filled: editor.selectedPathPoint == i)
+            drawAnchor(s(pt.p), in: ctx, active: editor.selectedPathPoint == i,
+                       highlighted: focused == PathControl(index: i, part: .anchor))
         }
-    }
-
-    private func drawPathAnchor(_ p: CGPoint, _ ctx: CGContext, radius: CGFloat, filled: Bool, ghost: Bool = false) {
-        let r = CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)
-        ctx.setFillColor(filled ? accent : NSColor.white.cgColor)
-        ctx.fillEllipse(in: r)
-        ctx.setStrokeColor(ghost ? (accent.copy(alpha: 0.55) ?? accent) : accent)
-        ctx.setLineWidth(1.25)
-        ctx.strokeEllipse(in: r)
     }
 }
 
@@ -339,8 +346,6 @@ extension Cursors {
         return NSCursor(image: image, hotSpot: hotSpot(size))
     }
 
-    /// Pen with a plus: clicking adds a point on the segment.
-    static let penAdd: NSCursor = iconCursor("pencil.tip.crop.circle.badge.plus") { s in NSPoint(x: 3, y: s.height - 3) }
     static let bend: NSCursor = iconCursor("point.topleft.down.to.point.bottomright.curvepath") { s in NSPoint(x: s.width / 2, y: s.height / 2) }
     static let scissors: NSCursor = iconCursor("scissors") { s in NSPoint(x: s.width / 2, y: s.height / 2) }
 }

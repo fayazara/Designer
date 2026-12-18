@@ -90,5 +90,6 @@ enum Hugeicons {
         "scissors": "huge.scissor",
         "xmark": "huge.cancel-01",
         "pencil.tip.crop.circle.badge.plus": "huge.pen-tool-add",
+        "square.on.circle": "huge.vector-square",
     ]
 }

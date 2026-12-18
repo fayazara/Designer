@@ -34,6 +34,7 @@ struct PenState {
     var points: [PathPoint] = []
     var closed = false
     var draggingHandle = false
+    var originalIncoming: CGPoint?
     var parent: UUID?
 }
 
@@ -114,12 +115,19 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     var gesture: CanvasGesture = .idle
     var spaceHeld = false
-    var pen: PenState?
+    var pen: PenState? {
+        didSet {
+            let count = pen?.points.count ?? 0
+            if editor.penPointCount != count { editor.penPointCount = count }
+        }
+    }
     var guides: [SnapGuide] = []
     var marqueeRect: CGRect?
     var pencilPoints: [CGPoint] = []
-    var cursorPage: CGPoint?
+    var penPointer: CGPoint?
+    var penFlags: NSEvent.ModifierFlags = []
     var pathHover: PathHover?
+    var pathControlHover: PathControl?
     var rotationLabel: String?
     var lastMouseEvent: NSEvent?
 
@@ -161,6 +169,18 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             guard let self, self.textView == nil else { return }
             self.window?.makeFirstResponder(self)
         }
+        editor.onPenAction = { [weak self] action in
+            guard let self, self.editor.tool == .pen else { return }
+            switch action {
+            case .undo: self.removePenPoint()
+            case .finish: self.commitPen()
+            case .close:
+                guard let count = self.pen?.points.count, count >= 3 else { return }
+                self.pen?.closed = true
+                self.commitPen()
+            }
+            self.window?.makeFirstResponder(self)
+        }
         editor.onToolChange = { [weak self] in self?.toolDidChange() }
     }
 
@@ -197,6 +217,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     func toolDidChange() {
+        penPointer = nil
         if editor.tool != .pen, pen != nil { commitPen() }
         updateCursor()
         needsDisplay = true

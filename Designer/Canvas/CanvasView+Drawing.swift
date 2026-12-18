@@ -113,7 +113,7 @@ extension CanvasView {
             }
         }
 
-        if pen != nil { drawPen(ctx) }
+        if editor.tool == .pen { drawPen(ctx) }
 
         if case .pencil = gesture, pencilPoints.count > 1 {
             ctx.setStrokeColor(NSColor.labelColor.cgColor)
@@ -232,46 +232,6 @@ extension CanvasView {
             para.lineBreakMode = .byTruncatingTail
             let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: color, .paragraphStyle: para]
             (n.name as NSString).draw(with: CGRect(x: rect.minX, y: rect.minY, width: max(rect.width, 20), height: 14), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
-        }
-    }
-
-    // MARK: Paths
-
-    private func drawPen(_ ctx: CGContext) {
-        guard let pen, !pen.points.isEmpty else { return }
-        let v = VectorPath(points: pen.points, closed: pen.closed)
-        var t = editor.camera.transform
-        if let path = ShapeGeometry.vector(v).copy(using: &t) {
-            ctx.addPath(path)
-            ctx.setStrokeColor(accent)
-            ctx.setLineWidth(1.5)
-            ctx.strokePath()
-        }
-        // Rubber band to the cursor.
-        if !pen.draggingHandle, let cursor = cursorPage, let last = pen.points.last {
-            let a = editor.camera.toScreen(last.p)
-            let b = editor.camera.toScreen(penTarget(cursor, shift: NSEvent.modifierFlags.contains(.shift)))
-            ctx.move(to: a)
-            if let c = last.outC { ctx.addQuadCurve(to: b, control: editor.camera.toScreen(c)) } else { ctx.addLine(to: b) }
-            ctx.setStrokeColor(accent.copy(alpha: 0.6) ?? accent)
-            ctx.setLineWidth(1)
-            ctx.strokePath()
-        }
-        for (i, pt) in pen.points.enumerated() {
-            let a = editor.camera.toScreen(pt.p)
-            for c in [pt.inC, pt.outC].compactMap({ $0 }) where i == pen.points.count - 1 {
-                let sc = editor.camera.toScreen(c)
-                ctx.setStrokeColor(accent); ctx.setLineWidth(1)
-                ctx.move(to: a); ctx.addLine(to: sc); ctx.strokePath()
-                drawRoundHandle(sc, ctx, radius: 3)
-            }
-            let hoverClose = i == 0 && pen.points.count > 2 && (cursorPage.map { editor.camera.toScreen($0).distance(to: a) < 8 } ?? false)
-            let r = CGRect(x: a.x - 3.5, y: a.y - 3.5, width: 7, height: 7)
-            ctx.setFillColor(hoverClose || i == pen.points.count - 1 ? accent : .white)
-            ctx.fill(r)
-            ctx.setStrokeColor(accent)
-            ctx.setLineWidth(1.25)
-            ctx.stroke(r)
         }
     }
 }

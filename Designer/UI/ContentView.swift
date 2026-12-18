@@ -68,11 +68,15 @@ private struct CanvasArea: View {
                 if editor.editingPathID != nil {
                     PathEditBar(editor: editor)
                         .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                } else if editor.tool == .pen && editor.penPointCount > 0 {
+                    PenActions(editor: editor)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
                 }
                 ToolDock(editor: editor)
             }
             .padding(.bottom, 18)
             .animation(.snappy(duration: 0.24), value: editor.editingPathID != nil)
+            .animation(.snappy(duration: 0.2), value: min(3, editor.penPointCount))
         }
     }
 }
@@ -240,7 +244,34 @@ private struct ToolDock: View {
 
 // MARK: - Vector edit bar
 
-/// Shown above the dock while a vector is being edited: Move / Bend / Cut, and Done.
+private struct PenActions: View {
+    let editor: Editor
+    @Namespace private var namespace
+
+    var body: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 2) {
+                button(.undo, "arrow.counterclockwise", "Remove Last Point (Delete)")
+                if editor.penPointCount >= 3 {
+                    button(.close, "square.on.circle", "Close Path")
+                }
+                if editor.penPointCount >= 2 {
+                    button(.finish, "checkmark", "Finish Open Path (Return)")
+                }
+            }
+            .padding(5)
+            .glassEffect(.regular, in: .capsule)
+        }
+    }
+
+    private func button(_ action: Editor.PenAction, _ symbol: String, _ help: String) -> some View {
+        DockButton(symbol: symbol, isSelected: false, help: help, namespace: namespace) {
+            editor.onPenAction?(action)
+        }
+        .accessibilityLabel(help)
+    }
+}
+
 private struct PathEditBar: View {
     @Bindable var editor: Editor
     @Namespace private var selectionNS
