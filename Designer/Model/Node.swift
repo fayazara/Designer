@@ -450,6 +450,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var layoutSizing: LayoutSizing?
     /// Figma-style layout grids of a frame (editor overlay only). Optional so older documents decode.
     var layoutGrids: [LayoutGrid]?
+    /// How this node follows its parent frame when the frame is resized; nil is Left / Top.
+    var constraints: NodeConstraints?
 
     init(kind: NodeKind, name: String, rect: CGRect) {
         self.kind = kind

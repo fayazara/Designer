@@ -68,7 +68,8 @@ extension CanvasView {
         case let .marquee(start, base, context):
             updateMarquee(start: start, current: page, base: base, context: context)
         case let .resizing(st):
-            updateResize(st, page: page, shift: flags.contains(.shift), alt: flags.contains(.option), noSnap: flags.contains(.control))
+            updateResize(st, page: page, shift: flags.contains(.shift), alt: flags.contains(.option), noSnap: flags.contains(.control),
+                         constraints: !flags.contains(.command))
         case let .rotating(st):
             updateRotate(st, page: page, shift: flags.contains(.shift))
         case var .creating(st):
@@ -454,7 +455,7 @@ extension CanvasView {
                                   snap: SnapEngine(editor: editor, excluding: Set(ids)), lockAspect: lock))
     }
 
-    private func updateResize(_ st: CanvasGesture.ResizeState, page: CGPoint, shift: Bool, alt: Bool, noSnap: Bool) {
+    private func updateResize(_ st: CanvasGesture.ResizeState, page: CGPoint, shift: Bool, alt: Bool, noSnap: Bool, constraints: Bool = true) {
         let f = st.frame
         let w0 = max(f.size.width, 0.0001), h0 = max(f.size.height, 0.0001)
         guard case let .resize(hx, hy) = st.handle else { return }
@@ -518,6 +519,9 @@ extension CanvasView {
                     n.setCenter(nc)
                 }
                 doc.nodes[id] = n
+                if n.kind == .frame {
+                    ConstraintEngine.reflow(frame: id, from: orig, in: &doc, originals: st.originals, apply: constraints)
+                }
                 doc.refreshAncestorGroups(of: id)
             }
         } else {

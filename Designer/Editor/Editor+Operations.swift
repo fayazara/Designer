@@ -94,7 +94,9 @@ extension Editor {
         }
     }
 
-    func setSize(width: Double?, height: Double?) {
+    /// Sets the size of the selection. `applyConstraints: false` resizes a frame without moving
+    /// or resizing its children (⌘ while dragging a handle).
+    func setSize(width: Double?, height: Double?, applyConstraints: Bool = true) {
         if selection.count == 1, let n = selectedNodes.first, n.kind != .group {
             var w = max(width ?? n.width, 0.01), h = max(height ?? n.height, 0.01)
             if n.lockAspect || n.kind == .image && n.lockAspect {
@@ -103,8 +105,10 @@ extension Editor {
             let id = n.id
             performCoalesced(key: "size", name: "Resize", structure: false, affecting: [id]) { doc in
                 guard var m = doc.nodes[id] else { return }
+                let before = m
                 Editor.resize(&m, width: w, height: h, anchorTopLeft: true)
                 doc.nodes[id] = m
+                if applyConstraints, m.kind == .frame { ConstraintEngine.reflow(frame: id, from: before, in: &doc) }
                 doc.refreshAncestorGroups(of: id)
             }
         } else if let box = selectionBounds {

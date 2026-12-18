@@ -431,8 +431,11 @@ enum AutoLayoutEngine {
         guard var r = doc.nodes[root] else { return }
         let w = plan.width[root] ?? r.width, h = plan.height[root] ?? r.height
         if abs(w - r.width) > epsilon || abs(h - r.height) > epsilon {
+            let old = r
             setSizeKeepingTopLeft(&r, width: w, height: h)
             doc.nodes[root] = r
+            // Absolute children follow their constraints when the layout grows or shrinks the frame.
+            ConstraintEngine.reflow(frame: root, from: old, in: &doc)
         }
         place(children: root, plan: plan, in: &doc)
     }
@@ -445,6 +448,7 @@ enum AutoLayoutEngine {
                   let x = plan.slotX[kid], let y = plan.slotY[kid], let sw = plan.slotW[kid], let sh = plan.slotH[kid] else { continue }
             let rotated = isRotated(n, in: f)
             let oldTL = CGPoint.zero.applying(n.transform)
+            let oldSize = CGSize(width: n.width, height: n.height)
             // Plain frames are the common case; computing their positions directly keeps them exact.
             let plain = f.rotation == 0 && !f.flipX && !f.flipY
             let target = plain ? CGPoint(x: f.x + x + sw / 2, y: f.y + y + sh / 2)
@@ -467,6 +471,12 @@ enum AutoLayoutEngine {
                 let d = CGPoint.zero.applying(n.transform) - oldTL
                 if abs(d.x) > epsilon || abs(d.y) > epsilon {
                     for c in n.childIDs { doc.translate(c, dx: d.x, dy: d.y) }
+                }
+                // Resized by the layout (Fill, Hug): children not placed by a layout follow their constraints.
+                if n.kind == .frame, abs(n.width - oldSize.width) > epsilon || abs(n.height - oldSize.height) > epsilon {
+                    var before = n
+                    setSizeKeepingTopLeft(&before, width: oldSize.width, height: oldSize.height)
+                    ConstraintEngine.reflow(frame: kid, from: before, in: &doc)
                 }
             }
             if n.isAutoLayoutFrame { place(children: kid, plan: plan, in: &doc) }
