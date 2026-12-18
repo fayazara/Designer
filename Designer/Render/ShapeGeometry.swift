@@ -153,9 +153,82 @@ nonisolated enum ShapeGeometry {
             let outer = loop(1, a0, a0 + 2 * .pi), inner = loop(ratio, a0 + 2 * .pi, a0)
             return vector(VectorPath(points: outer + inner, closed: true, contourStarts: [outer.count], closedContours: [true, true]))
         }
-        var pts = ring(1, from: a0, to: a0 + sweep)
-        if ratio > 0.0001 { pts += ring(ratio, from: a0 + sweep, to: a0) } else { pts.append(PathPoint(c)) }
-        return vector(VectorPath(points: pts, closed: true), cornerRadius: cornerRadius)
+        return filletedArc(in: rect, start: a0, sweep: sweep, ratio: ratio, radius: cornerRadius)
+    }
+
+    /// A pie or partial ring with exact circular fillets: each rounded corner is a true circle
+    /// tangent to both the straight cap and the curved side, so every end rounds evenly.
+    ///
+    /// Built in circle space (radius = the geometric mean of the ellipse radii) and then scaled
+    /// to the ellipse, so circles are exact and ellipses stay proportionate.
+    static func filletedArc(in rect: CGRect, start a0: CGFloat, sweep s: CGFloat, ratio: CGFloat, radius requested: CGFloat) -> CGPath {
+        let rx = rect.width / 2, ry = rect.height / 2
+        let R = max(sqrt(rx * ry), 0.0001)
+        let rho = ratio > 0.0001 ? ratio * R : 0
+        let a1 = a0 + s
+        func dir(_ t: CGFloat) -> CGPoint { CGPoint(x: cos(t), y: sin(t)) }
+
+        /// Whether fillets of radius `r` fit: caps, both curved sides and (for a pie) the centre.
+        func fits(_ r: CGFloat) -> Bool {
+            guard r < R - r else { return false }
+            let alphaOuter = asin(min(1, r / (R - r)))
+            if 2 * alphaOuter > s { return false }
+            let tOuter = sqrt(max((R - r) * (R - r) - r * r, 0))
+            if rho > 0 {
+                guard r <= (R - rho) / 2 else { return false }
+                return 2 * asin(min(1, r / (rho + r))) <= s
+            }
+            // The centre fillet's tangent length along each radius must not pass the outer one.
+            let half = tan(s / 2)
+            let d = abs(half) < 1e-6 ? .infinity : r / abs(half)
+            return d <= tOuter
+        }
+        var r = max(0, requested.isFinite ? requested : 0)
+        if r > 0, !fits(r) {
+            var lo: CGFloat = 0, hi = r
+            for _ in 0..<40 { let mid = (lo + hi) / 2; if fits(mid) { lo = mid } else { hi = mid } }
+            r = lo
+        }
+
+        let path = CGMutablePath()
+        /// Appends a circular arc around `center` from point `from` to point `to` (shorter way).
+        func fillet(_ center: CGPoint, _ from: CGPoint, _ to: CGPoint) {
+            let sa = atan2(from.y - center.y, from.x - center.x)
+            var delta = atan2(to.y - center.y, to.x - center.x) - sa
+            while delta > .pi { delta -= 2 * .pi }
+            while delta < -.pi { delta += 2 * .pi }
+            path.addRelativeArc(center: center, radius: r, startAngle: sa, delta: delta)
+        }
+        // Normals pointing into the shape from each cap line.
+        let n0 = CGPoint(x: -sin(a0), y: cos(a0)), n1 = CGPoint(x: sin(a1), y: -cos(a1))
+
+        // Outer corners.
+        let alphaOuter = r > 0 ? asin(min(1, r / (R - r))) : 0
+        let tOuter = r > 0 ? sqrt(max((R - r) * (R - r) - r * r, 0)) : R
+        let p0 = dir(a0) * tOuter
+        path.move(to: p0)
+        if r > 0 { fillet(dir(a0) * tOuter + n0 * r, p0, dir(a0 + alphaOuter) * R) }
+        path.addRelativeArc(center: .zero, radius: R, startAngle: a0 + alphaOuter, delta: s - 2 * alphaOuter)
+        if r > 0 { fillet(dir(a1) * tOuter + n1 * r, dir(a1 - alphaOuter) * R, dir(a1) * tOuter) }
+
+        if rho > 0 {
+            // Inner corners: fillets touch the inner circle from outside it.
+            let alphaInner = r > 0 ? asin(min(1, r / (rho + r))) : 0
+            let tInner = r > 0 ? sqrt(max((rho + r) * (rho + r) - r * r, 0)) : rho
+            path.addLine(to: dir(a1) * tInner)
+            if r > 0 { fillet(dir(a1) * tInner + n1 * r, dir(a1) * tInner, dir(a1 - alphaInner) * rho) }
+            path.addRelativeArc(center: .zero, radius: rho, startAngle: a1 - alphaInner, delta: -(s - 2 * alphaInner))
+            if r > 0 { fillet(dir(a0) * tInner + n0 * r, dir(a0 + alphaInner) * rho, dir(a0) * tInner) }
+        } else if r > 0 {
+            // Centre of a pie: convex or concave, a tangent arc handles both.
+            path.addArc(tangent1End: .zero, tangent2End: p0, radius: r)
+        } else {
+            path.addLine(to: .zero)
+        }
+        path.closeSubpath()
+
+        var t = CGAffineTransform(translationX: rect.midX, y: rect.midY).scaledBy(x: rx / R, y: ry / R)
+        return path.copy(using: &t) ?? path
     }
 
     /// Regular polygon corners; rounded with the same algorithm as vector paths.

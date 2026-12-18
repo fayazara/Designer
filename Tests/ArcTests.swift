@@ -59,3 +59,47 @@ struct ArcTests {
         #expect(round.boundingBoxOfPath.maxX <= 100.01 && round.boundingBoxOfPath.maxY <= 100.01)
     }
 }
+
+/// Rounded arc ends are true, symmetric fillets.
+struct ArcFilletTests {
+    /// Mirrors a point across the line through the centre at `angle`.
+    static func mirror(_ p: CGPoint, across angle: CGFloat) -> CGPoint {
+        let c = CGPoint(x: 50, y: 50), d = CGPoint(x: cos(angle), y: sin(angle))
+        let v = p - c
+        let along = v.x * d.x + v.y * d.y
+        return CGPoint(x: c.x + 2 * along * d.x - v.x, y: c.y + 2 * along * d.y - v.y)
+    }
+
+    @Test(arguments: [(0.75, 0.5, 12.0), (0.6, 0.0, 10.0), (0.3, 0.7, 6.0), (0.9, 0.2, 40.0)])
+    func bothEndsRoundTheSame(sweep: Double, ratio: Double, radius: Double) {
+        let start = 30.0
+        let n = ArcTests.ellipse(EllipseArc(start: start, sweep: sweep, ratio: ratio), radius: radius)
+        let path = ShapeGeometry.path(for: n)
+        // The shape is symmetric about its middle angle, so its two ends must match.
+        let mid = radians(start) + CGFloat(sweep) * .pi
+        var mismatches = 0
+        for x in stride(from: 0.5, to: 100, by: 1.5) {
+            for y in stride(from: 0.5, to: 100, by: 1.5) {
+                let p = CGPoint(x: x, y: y)
+                if path.contains(p) != path.contains(Self.mirror(p, across: mid)) { mismatches += 1 }
+            }
+        }
+        #expect(mismatches <= 6)
+    }
+
+    @Test func ringEndIsAHalfCircleAtHalfTheBand() {
+        // Band from radius 30 to 50; a radius of 10 (half the band) makes each end a half circle
+        // centred on the band's middle line (radius 40), set back by asin(10 / 40) from the cap.
+        let n = ArcTests.ellipse(EllipseArc(start: 0, sweep: 0.5, ratio: 0.6), radius: 10)
+        let path = ShapeGeometry.path(for: n)
+        let back = asin(10.0 / 40.0)
+        let centre = CGPoint(x: 50 + 40 * cos(back), y: 50 + 40 * sin(back))
+        for k in 0..<12 {
+            let a = CGFloat(k) / 12 * 2 * .pi
+            let ray = CGPoint(x: cos(a), y: sin(a))
+            // Just inside the cap circle is filled; just outside it, on the open side, is not.
+            #expect(path.contains(centre + ray * 9.5))
+            if ray.y < -0.3 { #expect(!path.contains(centre + ray * 10.5)) }
+        }
+    }
+}
