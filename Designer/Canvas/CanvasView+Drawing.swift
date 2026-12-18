@@ -28,6 +28,7 @@ extension CanvasView {
         renderer.index = editor.sceneIndex
         renderer.paths = editor.previewPaths
         renderer.cull = editor.visiblePageRect
+        renderer.blur.base = RGBA(nsColor: NSColor(cgColor: canvasBackground) ?? .white)
         if let t = textEditingID { renderer.hidden = [t] }
         renderer.drawPage(editor.pageIndex, in: ctx)
         ctx.restoreGState()

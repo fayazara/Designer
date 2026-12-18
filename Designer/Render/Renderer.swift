@@ -23,15 +23,17 @@ struct Renderer {
     var cull: CGRect?
     var index: SceneIndex?
     var paths: PreviewPaths?
+    /// What blurs need to find the pixels beneath a layer; see `BlurOptions`.
+    var blur = BlurOptions()
 
-    private func visible(_ ids: [UUID], parent: UUID?) -> [UUID] {
+    func visible(_ ids: [UUID], parent: UUID?) -> [UUID] {
         guard let cull, let index else { return ids }
         return index.candidates(ids, parent: parent, in: cull)
     }
 
     // Quartz shadows use base-space units. AppKit already applies the display's
     // backing scale, while bitmap exports use one base unit per output pixel.
-    private let shadowScale: CGFloat
+    var shadowScale: CGFloat
 
     init(document: DesignDocument, shadowScale: CGFloat) {
         doc = document
@@ -46,16 +48,30 @@ struct Renderer {
     }
 
     func drawPage(_ pageIndex: Int, in ctx: CGContext) {
-        for id in visible(doc.pages[pageIndex].rootIDs, parent: nil) { draw(id, in: ctx) }
+        let roots = doc.pages[pageIndex].rootIDs
+        var renderer = self
+        if renderer.blur.roots == nil { renderer.blur.roots = roots }
+        for id in visible(roots, parent: nil) { renderer.draw(id, in: ctx) }
     }
 
     func drawNodes(_ ids: [UUID], in ctx: CGContext) {
-        for id in ids { draw(id, in: ctx) }
+        var renderer = self
+        if renderer.blur.roots == nil { renderer.blur.roots = ids }
+        for id in ids { renderer.draw(id, in: ctx) }
     }
 
     func draw(_ id: UUID, in ctx: CGContext) {
         guard let n = doc.nodes[id], n.isVisible, !hidden.contains(id) else { return }
+        // A backdrop render paints everything beneath one layer, then stops at it.
+        if let stop = blur.stop {
+            if stop.reached { return }
+            if stop.id == id { stop.reached = true; return }
+        }
+        draw(n, in: ctx)
+    }
 
+    func draw(_ n: Node, in ctx: CGContext) {
+        let id = n.id
         if let cull {
             let isOpenContainer = n.kind == .group || (n.kind == .frame && !n.clipsContent)
             if !isOpenContainer {
@@ -63,6 +79,9 @@ struct Renderer {
                 if !n.aabb.insetBy(dx: -o, dy: -o).intersects(cull) { return }
             }
         }
+
+        if let b = n.activeBackgroundBlur { drawBackdropBlur(n, b, in: ctx) }
+        if let b = n.activeLayerBlur { drawLayerBlurred(n, b, in: ctx); return }
 
         ctx.saveGState()
         defer { ctx.restoreGState() }
@@ -115,8 +134,11 @@ struct Renderer {
             ctx.restoreGState()
             ctx.saveGState()
             ctx.concatenate(n.transform)
-            drawShadows(n, path: path, inner: true, in: ctx)
-            for s in n.strokes where s.isEnabled { stroke(s, path: path, open: false, in: ctx) }
+            // A backdrop render ends inside the children: what paints over them is above the layer.
+            if blur.stop?.reached != true {
+                drawShadows(n, path: path, inner: true, in: ctx)
+                for s in n.strokes where s.isEnabled { stroke(s, path: path, open: false, in: ctx) }
+            }
         default:
             let open = n.isPathBased && !(n.path?.closed ?? false)
             let silhouette = open && hasShadow ? strokeOutline(n, path) : path

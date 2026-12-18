@@ -241,6 +241,8 @@ extension Editor {
                 n.shadows[i].y *= k
                 n.shadows[i].blur *= k
             }
+            n.layerBlur?.radius *= k
+            n.backgroundBlur?.radius *= k
             if n.kind == .text, var style = n.textStyle {
                 style.fontSize *= k
                 style.letterSpacing *= k

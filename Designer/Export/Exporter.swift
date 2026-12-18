@@ -27,7 +27,8 @@ enum Exporter {
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: scale, y: -scale)
         ctx.translateBy(x: -b.minX, y: -b.minY)
-        let renderer = Renderer(document: doc, shadowScale: scale)
+        var renderer = Renderer(document: doc, shadowScale: scale)
+        renderer.blur.base = background
         renderer.drawNodes(doc.sortedByZ(ids), in: ctx)
         return ctx.makeImage()
     }
@@ -64,7 +65,10 @@ enum Exporter {
         ctx.translateBy(x: 0, y: b.height)
         ctx.scaleBy(x: 1, y: -1)
         ctx.translateBy(x: -b.minX, y: -b.minY)
-        let renderer = Renderer(document: doc, shadowScale: 1)
+        var renderer = Renderer(document: doc, shadowScale: 1)
+        // A PDF page cannot erase what is under a frosted layer, so its backdrop is opaque white.
+        // Blurred layers become bitmaps; 3 pixels per point keeps sharp content inside them crisp.
+        renderer.blur = BlurOptions(base: .white, resolution: 3, vector: true)
         renderer.drawNodes(doc.sortedByZ(ids), in: ctx)
         ctx.endPDFPage()
         ctx.closePDF()

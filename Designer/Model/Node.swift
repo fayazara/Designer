@@ -375,6 +375,9 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var fills: [Paint] = []
     var strokes: [Stroke] = []
     var shadows: [Shadow] = []
+    /// Layer blur and background blur, at most one of each. Optional so older documents still decode.
+    var layerBlur: Blur?
+    var backgroundBlur: Blur?
     var cornerRadius: Double = 0
     var clipsContent = true
 
@@ -439,7 +442,7 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
         CGSize(width: shadow.x, height: shadow.y).applying(transform)
     }
 
-    /// How far strokes and drop shadows reach past the geometric bounds.
+    /// How far strokes, drop shadows and layer blur reach past the geometric bounds.
     var visualOutset: CGFloat {
         var outset: CGFloat = 0
         for s in strokes where s.isEnabled {
@@ -458,6 +461,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
             let delta = pageOffset(for: s)
             outset = max(outset, CGFloat(s.blur) * 1.5 + max(abs(delta.width), abs(delta.height)))
         }
+        // A layer blur smears everything painted so far outward.
+        if let blur = activeLayerBlur { outset += blur.reach }
         return outset
     }
 }

@@ -119,6 +119,8 @@ nonisolated struct DesignDocument: Codable, Sendable {
         var r = n.aabb.insetBy(dx: -n.visualOutset, dy: -n.visualOutset)
         if n.kind == .group || (n.kind == .frame && !n.clipsContent) {
             for c in n.childIDs where nodes[c]?.isVisible == true { r = r.union(visualBounds(c)) }
+            // Blurring the container smears its content past the content's own bounds.
+            if let blur = n.activeLayerBlur { r = r.insetBy(dx: -blur.reach, dy: -blur.reach) }
         }
         return r
     }

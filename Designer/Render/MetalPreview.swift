@@ -184,6 +184,7 @@ final class MetalPreview {
         renderer.index = frame.index
         renderer.paths = frame.paths
         renderer.cull = key.padded
+        renderer.blur = BlurOptions(base: frame.background, roots: frame.document.pages[frame.page].rootIDs)
         if let id = frame.hidden { renderer.hidden = [id] }
         renderer.drawNodes(ids, in: ctx)
         guard let data = ctx.data else { return false }

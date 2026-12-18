@@ -67,6 +67,11 @@ final class CanvasSurface {
 
     func invalidate(_ regions: [CGRect]?) {
         guard regions?.isEmpty != true else { return }
+        var regions = regions
+        // Blurs carry an edit's effect beyond its own bounds.
+        if let reach = overlay.canvas?.editor.document.blurReach, reach > 0 {
+            regions = regions?.map { $0.insetBy(dx: -reach, dy: -reach) }
+        }
         preview?.invalidate(regions)
         dirty = true
         idle?.cancel()

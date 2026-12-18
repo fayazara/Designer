@@ -1,4 +1,6 @@
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Writes nodes as standalone SVG. Geometry comes from the same `ShapeGeometry` the renderer
 /// uses, so exports match the canvas (including smooth corners, stars and Bézier paths).
@@ -6,7 +8,8 @@ enum SVGExporter {
     static func svg(ids: [UUID], document doc: DesignDocument) -> String {
         guard let b = Exporter.bounds(ids, in: doc) else { return "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" }
         var w = Writer(doc: doc)
-        for id in doc.sortedByZ(ids) { w.node(id, indent: 1) }
+        w.roots = doc.sortedByZ(ids)
+        for id in w.roots { w.node(id, indent: 1) }
         var out = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
         out += "width=\"\(f(b.width))\" height=\"\(f(b.height))\" viewBox=\"\(f(b.minX)) \(f(b.minY)) \(f(b.width)) \(f(b.height))\" fill=\"none\">\n"
         if !w.defs.isEmpty { out += "  <defs>\n" + w.defs + "  </defs>\n" }
@@ -45,6 +48,10 @@ enum SVGExporter {
         var body = ""
         var counter = 0
         var usedIDs: Set<String> = []
+        /// The export's top-level layers, which a frosted layer's backdrop is rendered from.
+        var roots: [UUID] = []
+        /// The next layer's blend mode was moved onto its blur wrapper.
+        var blendMovedOut = false
 
         mutating func uid(_ prefix: String) -> String {
             var candidate: String
@@ -71,7 +78,8 @@ enum SVGExporter {
             let id = !name.isEmpty && usedIDs.insert(name).inserted ? name : uid(name + "_")
             var s = " id=\"\(escape(id))\""
             if n.opacity < 1 { s += " opacity=\"\(f(n.opacity))\"" }
-            if n.blendMode != .normal { s += " style=\"mix-blend-mode:\(n.blendMode.css)\"" }
+            if n.blendMode != .normal && !blendMovedOut { s += " style=\"mix-blend-mode:\(n.blendMode.css)\"" }
+            blendMovedOut = false
             return s
         }
 
@@ -129,7 +137,56 @@ enum SVGExporter {
             return id
         }
 
+        /// A layer blur filters the layer's whole group, children included. A blend mode has to sit
+        /// outside the filter, which isolates what it wraps, so it moves to the wrapper.
         mutating func node(_ id: UUID, indent: Int) {
+            guard let n = doc.nodes[id], n.isVisible else { return }
+            backdrop(n, indent: indent)
+            guard let blur = n.activeLayerBlur else { content(id, indent: indent); return }
+            let filter = uid("lb")
+            let bounds = doc.visualBounds(id).insetBy(dx: -2, dy: -2)
+            defs += "    <filter id=\"\(filter)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\"><feGaussianBlur stdDeviation=\"\(f(blur.sigma))\"/></filter>\n"
+            let blend = n.blendMode != .normal ? " style=\"mix-blend-mode:\(n.blendMode.css)\"" : ""
+            body += "\(pad(indent))<g filter=\"url(#\(filter))\"\(blend)>\n"
+            blendMovedOut = n.blendMode != .normal
+            content(id, indent: indent + 1)
+            body += "\(pad(indent))</g>\n"
+        }
+
+        /// SVG has no backdrop filter outside CSS, which viewers ignore. A frosted layer instead
+        /// gets a bitmap of the blurred scene beneath it, clipped to its shape: the backdrop is
+        /// fixed at export time and painted on white, since nothing under it can be erased.
+        mutating func backdrop(_ n: Node, indent: Int) {
+            guard let b = n.activeBackgroundBlur else { return }
+            var renderer = Renderer(document: doc, shadowScale: 2)
+            renderer.blur = BlurOptions(base: .white, resolution: 2, vector: true, roots: roots)
+            let scale: CGFloat = 2
+            guard let bitmap = renderer.blurredBackdrop(of: n, b, visible: n.aabb, in: nil, scale: scale),
+                  let png = bitmap.ctx.makeImage().flatMap({ Self.png($0, cropping: n.aabb, in: bitmap) }) else { return }
+            let shape = d(ShapeGeometry.path(for: n))
+            let clip = uid("bc")
+            defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"\(transformAttr(n))/></clipPath>\n"
+            let r = png.rect
+            let opacity = n.opacity < 1 ? " opacity=\"\(f(n.opacity))\"" : ""
+            body += "\(pad(indent))<g clip-path=\"url(#\(clip))\"\(opacity)><image x=\"\(f(r.minX))\" y=\"\(f(r.minY))\" width=\"\(f(r.width))\" height=\"\(f(r.height))\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,\(png.data.base64EncodedString())\"/></g>\n"
+        }
+
+        /// The blurred backdrop trimmed to `area`, as PNG, with the page rect it covers.
+        static func png(_ image: CGImage, cropping area: CGRect, in bitmap: EffectBitmap) -> (data: Data, rect: CGRect)? {
+            let s = bitmap.scale
+            let x0 = max(0, Int(floor((area.minX - bitmap.rect.minX) * s))), y0 = max(0, Int(floor((area.minY - bitmap.rect.minY) * s)))
+            let x1 = min(image.width, Int(ceil((area.maxX - bitmap.rect.minX) * s))), y1 = min(image.height, Int(ceil((area.maxY - bitmap.rect.minY) * s)))
+            guard x1 > x0, y1 > y0, let cropped = image.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)) else { return nil }
+            let out = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(dest, cropped, nil)
+            guard CGImageDestinationFinalize(dest) else { return nil }
+            let rect = CGRect(x: bitmap.rect.minX + CGFloat(x0) / s, y: bitmap.rect.minY + CGFloat(y0) / s,
+                              width: CGFloat(x1 - x0) / s, height: CGFloat(y1 - y0) / s)
+            return (out as Data, rect)
+        }
+
+        mutating func content(_ id: UUID, indent: Int) {
             guard let n = doc.nodes[id], n.isVisible else { return }
             let p = pad(indent)
             switch n.kind {

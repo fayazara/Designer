@@ -2,7 +2,7 @@ import AppKit
 @testable import DesignerRendering
 
 enum Scene: String, CaseIterable {
-    case rosette, ribbons, clipping, compositing, image, typography, mosaic
+    case rosette, ribbons, clipping, compositing, image, typography, mosaic, glass
 
     func document() -> DesignDocument {
         var doc = DesignDocument()
@@ -100,6 +100,28 @@ enum Scene: String, CaseIterable {
             title.rotation = -9
             title.shadows = [Shadow(color: pink.withAlpha(0.5), x: 2, y: 4, blur: 4)]
             add(title)
+        case .glass:
+            doc.nodes[frame.id]?.fills = [Paint(navy)]
+            for i in 0..<16 {
+                add(shape(.rectangle, i * 16, 0, 8, 256, i.isMultiple(of: 2) ? teal : pink))
+            }
+            add(shape(.ellipse, 150, 150, 80, 80, .white))
+            var card = shape(.rectangle, 40, 50, 150, 120, .white)
+            card.fills = [Paint(RGBA(1, 1, 1, 0.18))]
+            card.cornerRadius = 24
+            card.rotation = 8
+            card.backgroundBlur = Blur(radius: 14)
+            card.strokes = [Stroke(color: RGBA(1, 1, 1, 0.5), width: 2, align: .inside)]
+            add(card)
+            var halo = shape(.ellipse, 170, 20, 60, 60, pink)
+            halo.layerBlur = Blur(radius: 10)
+            halo.opacity = 0.8
+            add(halo)
+            var group = shape(.group, 20, 190, 100, 50, navy)
+            group.layerBlur = Blur(radius: 5)
+            add(group)
+            add(shape(.rectangle, 20, 190, 100, 20, .white), to: group)
+            add(shape(.ellipse, 60, 205, 60, 35, teal), to: group)
         case .mosaic:
             for i in 0..<1024 {
                 var tile = shape(i.isMultiple(of: 2) ? .polygon : .star, i % 32 * 8, i / 32 * 8, 8, 8, [teal, pink, navy][i % 3])

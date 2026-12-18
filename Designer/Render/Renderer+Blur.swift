@@ -1,0 +1,228 @@
+import Accelerate
+import CoreGraphics
+import Foundation
+
+/// Where a backdrop render stops. Painting everything beneath a layer means painting the
+/// scene in order until the layer comes up; the flag is shared by every copy of the renderer.
+final class BackdropStop {
+    let id: UUID
+    var reached = false
+    init(_ id: UUID) { self.id = id }
+}
+
+/// What blur effects need from the surrounding render.
+struct BlurOptions {
+    /// What lies under the page: the canvas colour on screen, the chosen background of a JPEG
+    /// export, white in a PDF or SVG. Nil is transparent, as in a PNG without a background.
+    /// A frosted layer's backdrop is built on it, so the layer replaces what it covers instead
+    /// of leaving sharp edges showing through a half-transparent backdrop.
+    var base: RGBA?
+    /// A fixed resolution, in pixels per page unit, for the bitmaps behind blurs. Vector
+    /// output sets it since its context has no pixel density of its own.
+    var resolution: CGFloat?
+    /// The context is a vector page that cannot copy or erase, only paint over.
+    var vector = false
+    /// The scene's top-level layers in paint order: where a backdrop render starts. Tile and
+    /// export renders draw only part of the scene, so the caller names the whole list.
+    var roots: [UUID]?
+    var stop: BackdropStop?
+}
+
+/// A bitmap that covers a page rect at a known density, with the page → pixel transform set.
+struct EffectBitmap {
+    let ctx: CGContext
+    let rect: CGRect
+    let scale: CGFloat
+    /// Pixels line up with the destination's, so drawing it back needs no resampling.
+    let aligned: Bool
+}
+
+extension Renderer {
+    /// Bitmaps beyond this many pixels are rendered at a lower density. The blurs they carry
+    /// are too soft to show the difference.
+    private static let maxEffectPixels: CGFloat = 24_000_000
+
+    // MARK: Layer blur
+
+    /// Renders the layer on its own, blurs it, then composites it with the layer's opacity and
+    /// blend mode. Blur comes first, as in Figma, so a blurred layer fades and blends as a whole.
+    func drawLayerBlurred(_ n: Node, _ b: Blur, in ctx: CGContext) {
+        var region = doc.visualBounds(n.id)
+        // A tile needs only the layer's reach beyond itself, not the whole of a huge frame.
+        if let cull { region = region.intersection(cull.insetBy(dx: -b.reach, dy: -b.reach)) }
+        guard !region.isNull, region.width > 0, region.height > 0,
+              let bitmap = effectBitmap(covering: region, in: ctx) else { return }
+
+        var plain = n
+        plain.layerBlur = nil
+        plain.backgroundBlur = nil
+        plain.opacity = 1
+        plain.blendMode = .normal
+        var layer = self
+        layer.shadowScale = bitmap.scale
+        layer.cull = bitmap.rect
+        layer.draw(plain, in: bitmap.ctx)
+        Self.gaussianBlur(bitmap.ctx, sigma: b.sigma * bitmap.scale)
+
+        guard let image = bitmap.ctx.makeImage() else { return }
+        ctx.saveGState()
+        ctx.setAlpha(CGFloat(n.opacity))
+        if n.blendMode != .normal { ctx.setBlendMode(n.blendMode.cgBlendMode) }
+        Self.draw(image, in: bitmap, to: ctx)
+        ctx.restoreGState()
+    }
+
+    // MARK: Background blur
+
+    /// Replaces what lies behind the layer, inside its shape, with a blurred copy of it.
+    func drawBackdropBlur(_ n: Node, _ b: Blur, in ctx: CGContext) {
+        var visible = n.aabb
+        if let cull { visible = visible.intersection(cull) }
+        guard blur.roots != nil, !visible.isNull, visible.width > 0, visible.height > 0,
+              let bitmap = blurredBackdrop(of: n, b, visible: visible, in: ctx),
+              let image = bitmap.ctx.makeImage() else { return }
+
+        ctx.saveGState()
+        var t = n.transform
+        if let shape = ShapeGeometry.path(for: n).copy(using: &t) {
+            ctx.addPath(shape)
+            ctx.clip()
+        }
+        let opacity = CGFloat(n.opacity)
+        if blur.vector || (blur.base?.a ?? 0) >= 1 {
+            // The backdrop is opaque, so painting it over the page replaces what is there.
+            ctx.setAlpha(opacity)
+        } else if opacity >= 0.999 {
+            ctx.setBlendMode(.copy)
+        } else {
+            // Keep (1 - opacity) of what is there, then add opacity × the backdrop.
+            ctx.setBlendMode(.destinationOut)
+            ctx.setFillColor(CGColor(gray: 0, alpha: opacity))
+            ctx.fill(bitmap.rect)
+            ctx.setBlendMode(.normal)
+            ctx.setAlpha(opacity)
+        }
+        Self.draw(image, in: bitmap, to: ctx)
+        ctx.restoreGState()
+    }
+
+    /// The scene beneath `n` over the blur's reach, blurred. Render it in `ctx`'s pixel grid, or
+    /// pass `scale` for a fixed density when there is no destination context.
+    func blurredBackdrop(of n: Node, _ b: Blur, visible: CGRect, in ctx: CGContext?, scale: CGFloat? = nil) -> EffectBitmap? {
+        guard let roots = blur.roots else { return nil }
+        let region = visible.insetBy(dx: -b.reach, dy: -b.reach)
+        guard let bitmap = effectBitmap(covering: region, in: ctx, scale: scale) else { return nil }
+        if let base = blur.base {
+            bitmap.ctx.setFillColor(base.cgColor)
+            bitmap.ctx.fill(bitmap.rect)
+        }
+        var below = self
+        below.shadowScale = bitmap.scale
+        below.cull = bitmap.rect
+        below.blur.stop = BackdropStop(n.id)
+        for id in below.visible(roots, parent: nil) { below.draw(id, in: bitmap.ctx) }
+        Self.gaussianBlur(bitmap.ctx, sigma: b.sigma * bitmap.scale)
+        return bitmap
+    }
+
+    // MARK: Bitmaps
+
+    /// A transparent bitmap covering `region`, grown outward to whole pixels. It matches the
+    /// destination's pixel grid when it can, so a blurred layer lands on the pixels it would
+    /// have drawn on and the canvas agrees with an export at the same scale.
+    func effectBitmap(covering region: CGRect, in ctx: CGContext?, scale fixed: CGFloat? = nil) -> EffectBitmap? {
+        guard region.width.isFinite, region.height.isFinite, region.width > 0, region.height > 0 else { return nil }
+        var scale = fixed ?? 1
+        var device: CGAffineTransform?
+        if fixed == nil, let ctx {
+            let m = ctx.userSpaceToDeviceSpaceTransform
+            let density = sqrt(abs(m.a * m.d - m.b * m.c))
+            scale = max(density, blur.resolution ?? 0)
+            if scale == density, m.b == 0, m.c == 0, density > 0 { device = m }
+        }
+        guard scale > 0 else { return nil }
+        var rect = region
+        var width = 0, height = 0
+        func fit() -> Bool {
+            if let m = device {
+                // Snap in device space, where pixel edges are whole numbers.
+                let d = region.applying(m)
+                let snapped = CGRect(x: floor(d.minX), y: floor(d.minY),
+                                     width: ceil(d.maxX) - floor(d.minX), height: ceil(d.maxY) - floor(d.minY))
+                rect = snapped.applying(m.inverted())
+                width = Int(snapped.width.rounded())
+                height = Int(snapped.height.rounded())
+            } else {
+                let x0 = floor(region.minX * scale) / scale, y0 = floor(region.minY * scale) / scale
+                let x1 = ceil(region.maxX * scale) / scale, y1 = ceil(region.maxY * scale) / scale
+                rect = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+                width = Int(((x1 - x0) * scale).rounded())
+                height = Int(((y1 - y0) * scale).rounded())
+            }
+            return width > 0 && height > 0
+        }
+        guard fit() else { return nil }
+        var aligned = device != nil
+        let pixels = CGFloat(width) * CGFloat(height)
+        if pixels > Self.maxEffectPixels {
+            scale *= sqrt(Self.maxEffectPixels / pixels)
+            device = nil
+            aligned = false
+            guard fit() else { return nil }
+        }
+        guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        bitmap.translateBy(x: 0, y: CGFloat(height))
+        bitmap.scaleBy(x: CGFloat(width) / rect.width, y: -CGFloat(height) / rect.height)
+        bitmap.translateBy(x: -rect.minX, y: -rect.minY)
+        bitmap.interpolationQuality = .high
+        return EffectBitmap(ctx: bitmap, rect: rect, scale: CGFloat(width) / rect.width, aligned: aligned)
+    }
+
+    /// Draws a bitmap made by `effectBitmap` into page space. The page's y axis points down,
+    /// so the image is flipped to stand upright.
+    static func draw(_ image: CGImage, in bitmap: EffectBitmap, to ctx: CGContext) {
+        ctx.saveGState()
+        ctx.interpolationQuality = bitmap.aligned ? .none : .high
+        ctx.translateBy(x: bitmap.rect.minX, y: bitmap.rect.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(image, in: CGRect(origin: .zero, size: bitmap.rect.size))
+        ctx.restoreGState()
+    }
+
+    // MARK: Gaussian blur
+
+    /// Box widths whose repeated passes approximate a Gaussian of the given deviation, in pixels
+    /// (three boxes land within about 3% of the true curve). Every width is odd.
+    static func boxWidths(sigma: CGFloat, passes: Int = 3) -> [Int] {
+        let n = CGFloat(passes)
+        let ideal = sqrt(12 * sigma * sigma / n + 1)
+        var lower = Int(floor(ideal))
+        if lower % 2 == 0 { lower -= 1 }
+        lower = max(lower, 1)
+        let l = CGFloat(lower)
+        let wide = Int(((12 * sigma * sigma - n * l * l - 4 * n * l - 3 * n) / (-4 * l - 4)).rounded())
+        return (0..<passes).map { $0 < wide ? lower : lower + 2 }
+    }
+
+    /// Blurs a bitmap in place. Premultiplied channels blur independently, so alpha spreads
+    /// without darkening the colour at the edges.
+    static func gaussianBlur(_ ctx: CGContext, sigma: CGFloat) {
+        guard sigma >= 0.3, let data = ctx.data else { return }
+        let width = ctx.width, height = ctx.height, rowBytes = ctx.bytesPerRow
+        guard let scratch = malloc(height * rowBytes) else { return }
+        defer { free(scratch) }
+        var a = vImage_Buffer(data: data, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: rowBytes)
+        var b = vImage_Buffer(data: scratch, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: rowBytes)
+        let clear: [UInt8] = [0, 0, 0, 0]
+        let flags = vImage_Flags(kvImageBackgroundColorFill)
+        for w in boxWidths(sigma: sigma) where w > 1 {
+            // A box wider than the bitmap sees only empty edges beyond it.
+            let size = UInt32(w)
+            vImageBoxConvolve_ARGB8888(&a, &b, nil, 0, 0, 1, size, clear, flags)
+            vImageBoxConvolve_ARGB8888(&b, &a, nil, 0, 0, size, 1, clear, flags)
+        }
+    }
+}

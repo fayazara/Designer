@@ -932,10 +932,17 @@ private struct EffectsSection: View {
 
     var body: some View {
         let shadows = nodes.first?.shadows ?? []
-        InspectorSection("Effects", isEmpty: shadows.isEmpty) {
+        let layerBlur = nodes.first?.layerBlur, backgroundBlur = nodes.first?.backgroundBlur
+        InspectorSection("Effects", isEmpty: shadows.isEmpty && layerBlur == nil && backgroundBlur == nil) {
             Menu {
                 Button("Drop Shadow") { editor.updateSelection(key: "", name: "Add Shadow") { $0.shadows.append(Shadow()) } }
                 Button("Inner Shadow") { editor.updateSelection(key: "", name: "Add Shadow") { $0.shadows.append(Shadow(x: 0, y: 2, blur: 4, isInner: true)) } }
+                Divider()
+                // A layer carries one of each blur, so a kind that is already there is unavailable.
+                Button("Layer Blur") { editor.updateSelection(key: "", name: "Add Layer Blur") { $0.layerBlur = Blur() } }
+                    .disabled(layerBlur != nil)
+                Button("Background Blur") { editor.updateSelection(key: "", name: "Add Background Blur") { $0.backgroundBlur = Blur() } }
+                    .disabled(backgroundBlur != nil || nodes.first?.supportsBackgroundBlur == false)
             } label: {
                 CircleIcon()
             }
@@ -944,10 +951,17 @@ private struct EffectsSection: View {
             .menuIndicator(.hidden)
             .help("Add Effect")
         } content: {
-            if !shadows.isEmpty {
+            if !shadows.isEmpty || layerBlur != nil || backgroundBlur != nil {
                 VStack(spacing: DS.lg) {
                     ForEach(Array(shadows.enumerated()), id: \.element.id) { i, shadow in
                         ShadowRow(editor: editor, index: i, shadow: shadow)
+                    }
+                    if let layerBlur {
+                        BlurRow(editor: editor, background: false, blur: layerBlur, other: backgroundBlur != nil,
+                                canSwitch: nodes.first?.supportsBackgroundBlur ?? false)
+                    }
+                    if let backgroundBlur {
+                        BlurRow(editor: editor, background: true, blur: backgroundBlur, other: layerBlur != nil, canSwitch: true)
                     }
                 }
             }
@@ -995,6 +1009,59 @@ private struct ShadowRow: View {
                 }
             }
             .opacity(shadow.isEnabled ? 1 : 0.5)
+        }
+    }
+}
+
+/// A layer blur or background blur. The type menu switches a blur to the other kind when the
+/// layer doesn't already have one.
+private struct BlurRow: View {
+    @Bindable var editor: Editor
+    let background: Bool
+    let blur: Blur
+    /// The layer already has the other kind of blur.
+    let other: Bool
+    let canSwitch: Bool
+
+    private var title: String { background ? "Background Blur" : "Layer Blur" }
+
+    private func update(_ name: String, key: String = "", _ body: @escaping (inout Blur) -> Void) {
+        let background = background
+        editor.updateSelection(key: key.isEmpty ? "" : "blur\(background)\(key)", name: name) { n in
+            if background { if n.backgroundBlur != nil { body(&n.backgroundBlur!) } }
+            else if n.layerBlur != nil { body(&n.layerBlur!) }
+        }
+    }
+
+    private func switchType(to background: Bool) {
+        editor.updateSelection(key: "", name: "Blur Type") { n in
+            if background { guard n.backgroundBlur == nil, let b = n.layerBlur else { return }; n.backgroundBlur = b; n.layerBlur = nil }
+            else { guard n.layerBlur == nil, let b = n.backgroundBlur else { return }; n.layerBlur = b; n.backgroundBlur = nil }
+        }
+    }
+
+    var body: some View {
+        let options = other || !canSwitch
+            ? [(background, title)]
+            : [(false, "Layer Blur"), (true, "Background Blur")]
+        VStack(spacing: DS.rowGap) {
+            Columns {
+                FieldMenu(title: title, icon: "drop", options: options, selection: background) { switchType(to: $0) }
+                    .span(2)
+                rowActions(isEnabled: blur.isEnabled, kind: "Blur",
+                           toggle: { update("Toggle Blur") { $0.isEnabled.toggle() } },
+                           remove: {
+                               let background = background
+                               editor.updateSelection(key: "", name: "Remove Blur") { n in
+                                   if background { n.backgroundBlur = nil } else { n.layerBlur = nil }
+                               }
+                           })
+            }
+            Columns {
+                NumberField(label: "B", value: blur.radius, range: 0...500) { v in update("Blur", key: "r") { $0.radius = v } }
+                    .help("Blur")
+                    .opacity(blur.isEnabled ? 1 : 0.5)
+            }
         }
     }
 }
