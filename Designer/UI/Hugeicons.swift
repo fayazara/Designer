@@ -9,7 +9,7 @@
 
 enum Hugeicons {
     static let symbols: [String: String] = [
-        "cursorarrow": "huge.cursor-01",
+        "cursorarrow": "huge.cursor-02",
         "hand.raised": "huge.hand",
         "number": "huge.frame",
         "rectangle": "huge.square",

@@ -240,17 +240,16 @@ private struct DockButton: View {
             Image(icon: symbol)
                 .font(.system(size: 14.5, weight: .medium))
                 .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(hovering ? 1 : 0.82))
+                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(hovering ? 1 : 0.82))
                 .frame(width: 34, height: 34)
                 .background {
-                    if isSelected {
-                        Circle().fill(Color.accentColor.gradient)
-                            .shadow(color: Color.accentColor.opacity(0.35), radius: 4, y: 1)
-                            .matchedGeometryEffect(id: "selection", in: namespace)
-                    } else if hovering {
-                        Circle().fill(Color.primary.opacity(0.07))
+                    if !isSelected && hovering {
+                        Circle().fill(Color.primary.opacity(0.06))
                     }
                 }
+                // The active tool sits in a clear, lightly tinted glass bead — no solid fill, no shadow.
+                .glassEffect(isSelected ? .clear.tint(Color.accentColor.opacity(0.14)).interactive() : .identity, in: .circle)
+                .glassEffectID(isSelected ? "selection" : symbol, in: namespace)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
