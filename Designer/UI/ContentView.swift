@@ -3,7 +3,13 @@ import SwiftUI
 struct ContentView: View {
     let editor: Editor
     @Environment(\.undoManager) private var undoManager
-    @State private var columnVisibility = NavigationSplitViewVisibility.all
+    @State private var columnVisibility: NavigationSplitViewVisibility = {
+        #if DEBUG
+        // DESIGNER_SIDEBAR=0 starts with the layers sidebar collapsed (for screenshots).
+        if ProcessInfo.processInfo.environment["DESIGNER_SIDEBAR"] == "0" { return .detailOnly }
+        #endif
+        return .all
+    }()
 
     var body: some View {
         @Bindable var editor = editor
@@ -13,17 +19,15 @@ struct ContentView: View {
                 .toolbar {
                     // Our own toggle (the system one is removed) so it draws a Hugeicon; it sits
                     // where the system one did. Width must be set after these, or it's lost.
+                    // The spacer pushes it to the sidebar's trailing edge, like Apple's own apps.
+                    ToolbarSpacer(.flexible)
                     ToolbarItem(placement: .automatic) { sidebarToggle }
                 }
                 .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 380)
         } detail: {
+            // No second toggle here: macOS keeps the sidebar's toolbar items in the titlebar
+            // when the sidebar collapses, so one toggle serves both states.
             CanvasArea(editor: editor)
-                .toolbar {
-                    // With the sidebar collapsed, the toggle moves to the canvas toolbar.
-                    if columnVisibility == .detailOnly {
-                        ToolbarItem(placement: .navigation) { sidebarToggle }
-                    }
-                }
                 .inspector(isPresented: $editor.isInspectorPresented) {
                     InspectorPanel(editor: editor)
                         .inspectorColumnWidth(min: 256, ideal: 272, max: 340)
