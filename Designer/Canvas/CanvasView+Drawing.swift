@@ -3,13 +3,17 @@ import AppKit
 extension CanvasView {
     static let defaultPageBackground = RGBA(hex: "F5F5F5")!
 
+    /// The default page colour follows the appearance; this is what it looks like in dark mode.
+    static let darkDefaultPageBackground = RGBA(0.118, 0.118, 0.125)
+
+    /// The colour a page background is actually drawn with.
+    static func displayedPageBackground(_ bg: RGBA, dark: Bool) -> RGBA {
+        bg == defaultPageBackground && dark ? darkDefaultPageBackground : bg
+    }
+
     var canvasBackground: CGColor {
-        let bg = editor.currentPage.background
-        if bg == Self.defaultPageBackground {
-            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return dark ? CGColor(srgbRed: 0.118, green: 0.118, blue: 0.125, alpha: 1) : bg.cgColor
-        }
-        return bg.cgColor
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return Self.displayedPageBackground(editor.currentPage.background, dark: dark).cgColor
     }
 
     var accent: CGColor { NSColor.controlAccentColor.usingColorSpace(.sRGB)?.cgColor ?? CGColor(srgbRed: 0.05, green: 0.6, blue: 1, alpha: 1) }

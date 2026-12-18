@@ -56,15 +56,24 @@ struct InspectorPanel: View {
 
 private struct PageSection: View {
     @Bindable var editor: Editor
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let _ = editor.contentVersion
+        let stored = editor.currentPage.background
+        // Show the colour the canvas is drawn with: the default follows light/dark mode.
+        let shown = CanvasView.displayedPageBackground(stored, dark: colorScheme == .dark)
+        let isDefault = stored == CanvasView.defaultPageBackground
         InspectorSection("Page") {
             Columns {
-                ColorField(color: editor.currentPage.background) { editor.setPageBackground($0) }.span(2)
-                CellButton(symbol: "arrow.counterclockwise", help: "Reset to default") {
+                ColorField(color: shown) { c in
+                    if c != shown { editor.setPageBackground(c) }
+                }.span(2)
+                CellButton(symbol: "arrow.counterclockwise", help: "Reset to default (follows light and dark mode)") {
                     editor.setPageBackground(CanvasView.defaultPageBackground)
                 }
+                .disabled(isDefault)
+                .opacity(isDefault ? 0.45 : 1)
             }
         }
     }

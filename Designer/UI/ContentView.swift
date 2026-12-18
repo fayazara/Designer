@@ -310,6 +310,12 @@ private struct EditBarButton: View {
     let namespace: Namespace.ID
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    // Accent-on-faint-tint reads well on light glass but disappears on dark glass, so dark
+    // mode uses a stronger accent bead with a white glyph.
+    private var selectedForeground: Color { colorScheme == .dark ? .white : .accentColor }
+    private var selectedTint: Double { colorScheme == .dark ? 0.62 : 0.14 }
 
     var body: some View {
         Button(action: action) {
@@ -320,7 +326,7 @@ private struct EditBarButton: View {
                     Text(title).font(.system(size: 13, weight: .medium))
                 }
             }
-            .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(hovering ? 1 : 0.82))
+            .foregroundStyle(isSelected ? selectedForeground : Color.primary.opacity(hovering ? 1 : 0.82))
             .padding(.horizontal, title == nil ? 0 : 12)
             .frame(width: title == nil ? 32 : nil, height: 32)
             .background {
@@ -329,7 +335,7 @@ private struct EditBarButton: View {
                 }
             }
             // Same clear, lightly tinted glass bead as the dock's active tool.
-            .glassEffect(isSelected ? .clear.tint(Color.accentColor.opacity(0.14)).interactive() : .identity, in: .capsule)
+            .glassEffect(isSelected ? .clear.tint(Color.accentColor.opacity(selectedTint)).interactive() : .identity, in: .capsule)
             .glassEffectID(isSelected ? "selection" : symbol, in: namespace)
             .contentShape(Capsule())
         }
@@ -346,13 +352,19 @@ private struct DockButton: View {
     let namespace: Namespace.ID
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    // Accent-on-faint-tint reads well on light glass but disappears on dark glass, so dark
+    // mode uses a stronger accent bead with a white glyph.
+    private var selectedForeground: Color { colorScheme == .dark ? .white : .accentColor }
+    private var selectedTint: Double { colorScheme == .dark ? 0.62 : 0.14 }
 
     var body: some View {
         Button(action: action) {
             Image(icon: symbol)
                 .font(.system(size: 14.5, weight: .medium))
                 .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(hovering ? 1 : 0.82))
+                .foregroundStyle(isSelected ? selectedForeground : Color.primary.opacity(hovering ? 1 : 0.82))
                 .frame(width: 34, height: 34)
                 .background {
                     if !isSelected && hovering {
@@ -360,7 +372,7 @@ private struct DockButton: View {
                     }
                 }
                 // The active tool sits in a clear, lightly tinted glass bead — no solid fill, no shadow.
-                .glassEffect(isSelected ? .clear.tint(Color.accentColor.opacity(0.14)).interactive() : .identity, in: .circle)
+                .glassEffect(isSelected ? .clear.tint(Color.accentColor.opacity(selectedTint)).interactive() : .identity, in: .circle)
                 .glassEffectID(isSelected ? "selection" : symbol, in: namespace)
                 .contentShape(Circle())
         }
