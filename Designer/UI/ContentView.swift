@@ -55,7 +55,7 @@ private struct EmptyCanvasHint: View {
         let _ = editor.structureVersion
         if editor.currentPage.rootIDs.isEmpty && editor.tool == .move {
             VStack(spacing: DS.md) {
-                Image(systemName: "square.dashed")
+                Image(icon: "square.dashed")
                     .font(.system(size: 34, weight: .ultraLight))
                     .foregroundStyle(DS.tertiary)
                 Text("Start designing")
@@ -118,13 +118,13 @@ private struct WindowToolbar: ToolbarContent {
             Button {
                 editor.isExportSheetPresented = true
             } label: {
-                Label("Export", systemImage: "square.and.arrow.up")
+                Label("Export", icon: "square.and.arrow.up")
             }
             .help("Export (⇧⌘E)")
             Button {
                 withAnimation(.snappy) { editor.isInspectorPresented.toggle() }
             } label: {
-                Label("Inspector", systemImage: "sidebar.trailing")
+                Label("Inspector", icon: "sidebar.trailing")
             }
             .help("Toggle Inspector")
         }
@@ -185,11 +185,11 @@ private struct ToolDock: View {
                         editor.tool = t
                         editor.onFocusCanvas?()
                     } label: {
-                        Label(t.title + (t.shortcut.map { "  \($0)" } ?? ""), systemImage: t.symbol)
+                        Label(t.title + (t.shortcut.map { "  \($0)" } ?? ""), icon: t.symbol)
                     }
                 }
             } label: {
-                Image(systemName: "chevron.down")
+                Image(icon: "chevron.down")
                     .font(.system(size: 7.5, weight: .heavy))
                     .foregroundStyle(DS.secondary)
                     .frame(width: 12, height: 34)
@@ -213,7 +213,7 @@ private struct DockButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            Image(icon: symbol)
                 .font(.system(size: 14.5, weight: .medium))
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(hovering ? 1 : 0.82))

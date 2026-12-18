@@ -1100,7 +1100,7 @@ enum Cursors {
     }
 
     static let pen: NSCursor = {
-        let image = NSImage(systemSymbolName: "pencil.tip", accessibilityDescription: nil)?
+        let image = NSImage(icon: "pencil.tip", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 15, weight: .medium)) ?? NSImage()
         return NSCursor(image: image, hotSpot: NSPoint(x: image.size.width / 2, y: image.size.height - 1))
     }()

@@ -23,6 +23,10 @@ final class DesignFile: ReferenceFileDocument {
                 try? Exporter.data(ids: ids, document: doc, format: .svg, scale: 1)?.write(to: URL(fileURLWithPath: out + ".svg"))
                 try? Exporter.data(ids: ids, document: doc, format: .pdf, scale: 1)?.write(to: URL(fileURLWithPath: out + ".pdf"))
             }
+            if let name = ProcessInfo.processInfo.environment["DESIGNER_SELECT"],
+               let node = doc.nodes.values.first(where: { $0.name == name }) {
+                editor.selection = [node.id]
+            }
             return
         }
         #endif

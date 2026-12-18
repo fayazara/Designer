@@ -74,7 +74,7 @@ private struct PagesSection: View {
                 } label: {
                     HStack(spacing: 5) {
                         Text("Pages").font(DS.sectionFont).foregroundStyle(DS.secondary)
-                        Image(systemName: "chevron.right")
+                        Image(icon: "chevron.right")
                             .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(DS.tertiary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
@@ -104,7 +104,7 @@ private struct PagesSection: View {
     private func pageRow(_ page: Page) -> some View {
         let isCurrent = page.id == editor.currentPageID
         HStack(spacing: DS.md) {
-            Image(systemName: "doc")
+            Image(icon: "doc")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(isCurrent ? Color.primary : DS.secondary)
                 .frame(width: 16)
@@ -119,7 +119,7 @@ private struct PagesSection: View {
             }
             Spacer()
             if isCurrent {
-                Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold)).foregroundStyle(DS.tertiary)
+                Image(icon: "checkmark").font(.system(size: 9.5, weight: .bold)).foregroundStyle(DS.tertiary)
             }
         }
         .padding(.horizontal, DS.md)
@@ -165,7 +165,7 @@ private struct LayerList: View {
             .overlay {
                 if rows.isEmpty {
                     VStack(spacing: DS.sm) {
-                        Image(systemName: "square.stack.3d.up").font(.system(size: 22, weight: .light)).foregroundStyle(DS.tertiary)
+                        Image(icon: "square.stack.3d.up").font(.system(size: 22, weight: .light)).foregroundStyle(DS.tertiary)
                         Text("No layers yet").font(DS.bodyFont).foregroundStyle(DS.secondary)
                     }
                 }
@@ -226,7 +226,7 @@ private struct LayerRow: View {
                             if editor.expandedLayers.contains(row.id) { editor.expandedLayers.remove(row.id) } else { editor.expandedLayers.insert(row.id) }
                         }
                     } label: {
-                        Image(systemName: "chevron.right")
+                        Image(icon: "chevron.right")
                             .font(.system(size: 8.5, weight: .bold))
                             .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
                             .frame(width: 12, height: 20)
@@ -238,7 +238,7 @@ private struct LayerRow: View {
                     Spacer().frame(width: 12)
                 }
             }
-            Image(systemName: row.kind.symbol)
+            Image(icon: row.kind.symbol)
                 .font(.system(size: 11, weight: row.kind == .frame ? .semibold : .medium))
                 .foregroundStyle(selected ? Color.white.opacity(0.9) : row.isVisible ? DS.secondary : DS.tertiary)
                 .frame(width: 16)
@@ -298,7 +298,7 @@ private struct LayerRow: View {
 
     private func rowToggle(_ symbol: String, selected: Bool, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            Image(icon: symbol)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(selected ? Color.white.opacity(0.85) : DS.secondary)
                 .frame(width: 20, height: 20)

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="3300" height="2200">
+ <!--glyph: "", point size: 100.0, template writer version: "101". Icon from Hugeicons (MIT), https://hugeicons.com -->
+ <g id="Notes">
+  <rect height="2200" id="artboard" style="fill:white;opacity:1" width="3300" x="0" y="0"/>
+ </g>
+ <g id="Guides">
+  <g id="H-reference" style="fill:#27AAE1;stroke:none;" transform="matrix(1 0 0 1 339 696)"></g>
+  <line id="Baseline-S" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="696" y2="696"/>
+  <line id="Capline-S" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="625.541" y2="625.541"/>
+  <g id="H-reference" style="fill:#27AAE1;stroke:none;" transform="matrix(1 0 0 1 339 1126)"></g>
+  <line id="Baseline-M" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="1126" y2="1126"/>
+  <line id="Capline-M" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="1055.54" y2="1055.54"/>
+  <g id="H-reference" style="fill:#27AAE1;stroke:none;" transform="matrix(1 0 0 1 339 1556)"></g>
+  <line id="Baseline-L" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="1556" y2="1556"/>
+  <line id="Capline-L" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="1485.54" y2="1485.54"/>
+  <line id="left-margin-Regular-S" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1401.84" x2="1401.84" y1="600.79" y2="720.12"/>
+  <line id="right-margin-Regular-S" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1488.283" x2="1488.283" y1="600.79" y2="720.12"/>
+  <line id="left-margin-Regular-M" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1401.84" x2="1401.84" y1="1030.79" y2="1150.12"/>
+  <line id="right-margin-Regular-M" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1512.24" x2="1512.24" y1="1030.79" y2="1150.12"/>
+  <line id="left-margin-Regular-L" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1401.84" x2="1401.84" y1="1460.79" y2="1580.12"/>
+  <line id="right-margin-Regular-L" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1544.256" x2="1544.256" y1="1460.79" y2="1580.12"/>
+ </g>
+ <g id="Symbols">
+  <g id="Regular-S" transform="matrix(1 0 0 1 1401.84 696)">
+   <path d="M66.8 -66.245C68.015 -64.999 67.991 -63.004 66.745 -61.788L33.028 -28.881C38.356 -24.487 41.875 -17.448 42.61 -9.567L75.638 -9.567C77.378 -9.567 78.789 -8.156 78.789 -6.415C78.789 -4.675 77.378 -3.264 75.638 -3.264L39.62 -3.264C39.62 -3.264 39.62 -3.264 39.62 -3.264C39.62 -3.264 39.62 -3.264 39.62 -3.264L23.304 -3.264C11.698 -3.264 9.711 -3.539 8.086 -7.412C6.418 -11.327 7.701 -12.993 15.88 -20.953L62.343 -66.299C62.966 -66.907 63.776 -67.205 64.583 -67.195C65.389 -67.185 66.192 -66.868 66.8 -66.245ZM28.477 -24.44L20.279 -16.439C15.172 -11.468 13.909 -9.828 13.892 -9.867C13.898 -9.853 15.964 -9.567 23.304 -9.567L36.282 -9.567C35.547 -15.859 32.633 -21.31 28.477 -24.44Z"/>
+  </g>
+  <g id="Regular-M" transform="matrix(1 0 0 1 1401.84 1126)">
+   <path d="M85.313 -74.841C86.865 -73.25 86.834 -70.702 85.243 -69.149L42.181 -27.122C48.986 -21.51 53.48 -12.519 54.419 -2.455L96.6 -2.455C98.823 -2.454 100.625 -0.652 100.625 1.571C100.625 3.793 98.823 5.596 96.6 5.595L50.6 5.595C50.6 5.595 50.6 5.596 50.6 5.596C50.6 5.596 50.6 5.595 50.6 5.595L29.762 5.595C14.94 5.596 12.402 5.244 10.327 0.297C8.197 -4.702 9.835 -6.831 20.281 -16.996L79.621 -74.91C80.416 -75.686 81.451 -76.067 82.481 -76.054C83.511 -76.042 84.536 -75.636 85.313 -74.841ZM36.369 -21.449L25.899 -11.231C19.376 -4.883 17.763 -2.788 17.742 -2.838C17.75 -2.82 20.388 -2.454 29.762 -2.455L46.337 -2.455C45.398 -10.491 41.677 -17.452 36.369 -21.449Z"/>
+  </g>
+  <g id="Regular-L" transform="matrix(1 0 0 1 1401.84 1556)">
+   <path d="M110.053 -86.328C112.056 -84.276 112.016 -80.989 109.964 -78.986L54.414 -24.771C63.192 -17.531 68.989 -5.934 70.2 7.05L124.614 7.05C127.482 7.05 129.806 9.375 129.806 12.242C129.806 15.11 127.482 17.435 124.614 17.435L65.274 17.435C65.274 17.435 65.274 17.435 65.274 17.435C65.274 17.435 65.274 17.435 65.274 17.435L38.393 17.435C19.273 17.435 15.999 16.982 13.322 10.599C10.574 4.15 12.687 1.405 26.162 -11.708L102.711 -86.417C103.737 -87.419 105.072 -87.91 106.4 -87.893C107.729 -87.877 109.052 -87.354 110.053 -86.328ZM46.916 -17.453L33.41 -4.271C24.995 3.917 22.915 6.62 22.887 6.555C22.897 6.579 26.3 7.05 38.393 7.05L59.775 7.05C58.564 -3.316 53.763 -12.297 46.916 -17.453Z"/>
+  </g>
+ </g>
+</svg>
