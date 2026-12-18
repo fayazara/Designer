@@ -17,6 +17,7 @@ struct LayerRowModel: Identifiable, Equatable {
     /// A mask layer, and a layer that a mask below it clips.
     var isMask = false
     var isMasked = false
+    var layoutDirection: LayoutDirection?
 }
 
 extension Editor {
@@ -36,7 +37,8 @@ extension Editor {
                 rows.append(LayerRowModel(id: id, depth: depth, name: n.name, kind: n.kind, symbol: n.booleanOp?.symbol ?? n.kind.symbol, hasChildren: !n.childIDs.isEmpty,
                                           isExpanded: open, isVisible: n.isVisible && !parentHidden, isLocked: n.isLocked,
                                           isSelected: isSel, inSelectedParent: parentSelected,
-                                          isMask: n.isMask == true, isMasked: masked.contains(id)))
+                                          isMask: n.isMask == true, isMasked: masked.contains(id),
+                                          layoutDirection: n.autoLayout?.direction))
                 if open { walk(n.childIDs, depth: depth + 1, parentSelected: parentSelected || isSel, parentHidden: parentHidden || !n.isVisible) }
             }
         }
@@ -245,7 +247,9 @@ private struct LayerRow: View {
                     Spacer().frame(width: 12)
                 }
             }
-            Image(icon: row.isMask ? "square.on.circle" : row.symbol)
+            // Auto-layout frames show their stacking direction instead of the plain frame icon.
+            Image(icon: row.isMask ? "square.on.circle" : row.layoutDirection == nil ? row.symbol : "rectangle.split.3x1")
+                .rotationEffect(.degrees(row.layoutDirection == .vertical && !row.isMask ? 90 : 0))
                 .font(.system(size: 11, weight: row.kind == .frame ? .semibold : .medium))
                 .foregroundStyle(selected ? Color.white.opacity(0.9) : row.isVisible ? DS.secondary : DS.tertiary)
                 .frame(width: 16)

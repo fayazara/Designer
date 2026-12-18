@@ -28,6 +28,7 @@ struct InspectorPanel: View {
                     }
                     AlignSection(editor: editor, count: nodes.count)
                     LayoutSection(editor: editor, nodes: nodes)
+                    if nodes.allSatisfy({ $0.kind == .frame }) { AutoLayoutSection(editor: editor, nodes: nodes) }
                     if editor.isScalePanelOpen { ScaleSection(editor: editor, nodes: nodes) }
                     BooleanSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }
@@ -254,6 +255,7 @@ private struct LayoutSection: View {
                         editor.updateSelection(key: "", name: "Constrain Proportions") { $0.lockAspect.toggle() }
                     }
                 }
+                LayoutSizingRow(editor: editor, nodes: nodes)
                 Columns {
                     if nodes.allSatisfy({ $0.kind.supportsCornerRadius }) {
                         NumberField(icon: "square.dashed", value: common(nodes) { $0.cornerRadius }, range: 0...10_000) { r in
@@ -377,7 +379,7 @@ private struct CloseButton: View {
 }
 
 /// A small borderless icon button for a section header.
-private struct HeaderIconButton: View {
+struct HeaderIconButton: View {
     let symbol: String
     let help: String
     var isOn = false
@@ -594,6 +596,8 @@ private struct TypographySection: View {
             var s = n.textStyle ?? TextStyle()
             body(&s)
             n.textStyle = s
+            // Choosing Auto Width ends Fill width in an auto-layout parent.
+            if s.sizing == .autoWidth, n.layoutSizing?.horizontal == .fill { n.layoutSizing?.horizontal = .hug }
         }
     }
 

@@ -444,6 +444,11 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
 
     var exports: [ExportSetting] = []
 
+    /// Auto layout of a frame's children; nil for a plain frame. Optional so older documents decode.
+    var autoLayout: AutoLayout?
+    /// How this node sizes inside an auto-layout parent (and, for an auto-layout frame, whether it hugs).
+    var layoutSizing: LayoutSizing?
+
     init(kind: NodeKind, name: String, rect: CGRect) {
         self.kind = kind
         self.name = name

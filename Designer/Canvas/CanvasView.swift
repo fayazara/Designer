@@ -142,6 +142,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
     }
     var guides: [SnapGuide] = []
+    /// Insertion line while dragging layers over an auto-layout frame.
+    var layoutDrop: AutoLayoutDrop?
     var marqueeRect: CGRect?
     var pencilPoints: [CGPoint] = []
     var penPointer: CGPoint?

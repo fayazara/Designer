@@ -129,6 +129,8 @@ extension Editor {
         let oldCenter = n.center
         n.width = w
         n.height = h
+        // Resizing by hand takes over from Hug and Fill on the axes that changed.
+        n.pinSize(horizontal: abs(w - oldW) > 1e-6, vertical: abs(h - oldH) > 1e-6)
         if anchorTopLeft && n.rotation != 0 {
             // Keep the rotated top-left corner in place.
             let cornerOld = (topLeft - oldCenter).rotated(by: radians(n.rotation)) + oldCenter
@@ -169,6 +171,7 @@ extension Editor {
                 }
                 n.width = max(w, 0.01)
                 n.height = max(h, 0.01)
+                n.pinSize(horizontal: abs(sx - 1) > 1e-9, vertical: abs(sy - 1) > 1e-9)
                 n.setCenter(nc)
                 if n.kind == .text {
                     n.textStyle?.sizing = .fixedWidth
@@ -232,6 +235,7 @@ extension Editor {
                 n.path = path
             }
             n.cornerRadius *= k
+            n.autoLayout = n.autoLayout?.scaled(by: k)
             for i in n.strokes.indices {
                 n.strokes[i].width *= k
                 n.strokes[i].dash *= k

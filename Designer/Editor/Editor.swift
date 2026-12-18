@@ -184,6 +184,8 @@ final class Editor {
     @ObservationIgnored private var pendingSnapshot: Snapshot?
     @ObservationIgnored private var coalesce: (key: String, time: Date)?
     @ObservationIgnored private var didInitialFit = false
+    /// Set while dragging layers so auto layout doesn't snap them back under the pointer.
+    @ObservationIgnored var suspendsAutoLayout = false
 
     struct Snapshot {
         var document: DesignDocument
@@ -314,15 +316,31 @@ final class Editor {
     func perform(_ name: String, structure: Bool = true, _ body: (inout DesignDocument) -> Void) {
         let before = snapshot()
         body(&document)
+        relayout(nil)
         coalesce = nil
         registerUndo(before, name: name)
         changed(structure: structure)
     }
 
+    /// Re-runs auto layout for what `ids` touched (nil: every auto-layout frame). Every edit
+    /// path funnels through here, so layout can't fall out of date. Returns the frames solved.
+    @discardableResult
+    private func relayout(_ ids: [UUID]?) -> [UUID] {
+        guard !suspendsAutoLayout else { return [] }
+        return AutoLayoutEngine.solve(&document, ids: ids)
+    }
+
+    /// `ids` plus the auto-layout frames that reflow around them, for damage tracking.
+    private func layoutScope(_ ids: [UUID]?) -> [UUID]? {
+        guard let ids else { return nil }
+        let frames = AutoLayoutEngine.affectedFrames(for: ids, in: document)
+        return frames.isEmpty ? ids : ids + frames.filter { !ids.contains($0) }
+    }
+
     /// Repeated edits with the same key within a second collapse into one undo step —
     /// used by colour wells, sliders and scrubbing.
     func performCoalesced(key: String, name: String, structure: Bool = false, affecting ids: [UUID]? = nil, _ body: (inout DesignDocument) -> Void) {
-        let old = footprints(ids)
+        let old = footprints(layoutScope(ids))
         let now = Date()
         if let c = coalesce, c.key == key, now.timeIntervalSince(c.time) < 1.0 {
             body(&document)
@@ -331,8 +349,9 @@ final class Editor {
             body(&document)
             registerUndo(before, name: name)
         }
+        relayout(ids)
         coalesce = (key, now)
-        changed(structure: structure, affected: ids, before: old)
+        changed(structure: structure, affected: layoutScope(ids), before: old)
     }
 
     func beginGesture() {
@@ -344,14 +363,16 @@ final class Editor {
 
     /// Mutates without registering undo; must be bracketed by begin/endGesture.
     func updateInGesture(structure: Bool = false, affecting ids: [UUID]? = nil, _ body: (inout DesignDocument) -> Void) {
-        let old = footprints(ids)
+        let old = footprints(layoutScope(ids))
         body(&document)
-        changed(structure: structure, affected: ids, before: old)
+        relayout(ids)
+        changed(structure: structure, affected: layoutScope(ids), before: old)
     }
 
     func endGesture(_ name: String, structure: Bool = true) {
         guard let snap = pendingSnapshot else { return }
         pendingSnapshot = nil
+        suspendsAutoLayout = false
         registerUndo(snap, name: name)
         changed(structure: structure, affected: [], before: [])
     }
@@ -359,6 +380,7 @@ final class Editor {
     func cancelGesture() {
         guard let snap = pendingSnapshot else { return }
         pendingSnapshot = nil
+        suspendsAutoLayout = false
         document = snap.document
         selection = snap.selection.filter { document.nodes[$0] != nil }
         changed(structure: true)

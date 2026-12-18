@@ -63,6 +63,10 @@ struct DesignerCommands: Commands {
             Button("Outline Stroke") { editor?.outlineStroke() }
                 .keyboardShortcut("o", modifiers: [.command, .option])
             Divider()
+            // ⇧A / ⌥⇧A are handled by the canvas: a plain-letter menu shortcut would swallow typing.
+            Button("Add Auto Layout") { editor?.addAutoLayout() }
+            Button("Remove Auto Layout") { editor?.removeAutoLayout() }
+            Divider()
             Button("Bring to Front") { editor?.arrange(.front) }
                 .keyboardShortcut("]", modifiers: [.command, .option])
             Button("Bring Forward") { editor?.arrange(.forward) }

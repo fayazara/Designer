@@ -106,6 +106,8 @@ extension CanvasView {
             ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
         }
 
+        drawLayoutDrop(ctx)
+
         // Snap guides
         if !guides.isEmpty {
             ctx.setStrokeColor(NSColor.systemPink.cgColor)

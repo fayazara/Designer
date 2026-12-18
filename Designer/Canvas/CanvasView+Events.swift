@@ -106,7 +106,8 @@ extension CanvasView {
         case let .pointing(_, _, hit, wasSelected, shift, _):
             if let hit, wasSelected, !shift, editor.selection.count > 1 { editor.selection = [hit] }
         case let .translating(st):
-            editor.reparentAfterMove(st.ids)
+            editor.finishTranslate(st.ids, drop: layoutDrop)
+            layoutDrop = nil
             editor.endGesture("Move")
         case .marquee:
             marqueeRect = nil
@@ -140,6 +141,7 @@ extension CanvasView {
         }
         gesture = .idle
         guides = []
+        layoutDrop = nil
         needsDisplay = true
         if editor.editingPathID != nil { updatePathHover(screen: screenPoint(event)) }
         updateHover(event)
@@ -377,6 +379,8 @@ extension CanvasView {
 
     private func beginTranslate(from start: CGPoint, alt: Bool) {
         editor.beginGesture()
+        // Dragged layers float free of auto layout until they're dropped.
+        editor.suspendsAutoLayout = true
         var ids = editor.topLevelSelection.filter { !editor.document.isEffectivelyLocked($0) }
         if alt {
             ids = editor.duplicateInGesture(ids)
@@ -387,6 +391,7 @@ extension CanvasView {
     }
 
     private func updateTranslate(_ st: inout CanvasGesture.TranslateState, page: CGPoint, shift: Bool, noSnap: Bool) {
+        updateLayoutDrop(page: page, ids: st.ids)
         var d = page - st.start
         if shift { if abs(d.x) > abs(d.y) { d.y = 0 } else { d.x = 0 } }
         guides = []
@@ -811,6 +816,7 @@ extension CanvasView {
         }
 
         if flags.contains(.option) {
+            if flags.contains(.shift), chars == "a" { editor.removeAutoLayout(); return }
             switch chars {
             case "a": editor.align(.left); return
             case "d": editor.align(.right); return
@@ -834,7 +840,7 @@ extension CanvasView {
             case "v": editor.flip(.vertical); return
             case "l": editor.tool = .arrow; return
             case "p": editor.tool = .pencil; return
-            case "a": editor.frameSelection(); return
+            case "a": editor.addAutoLayout(); return
             case "r": editor.showRulers.toggle(); return
             default: break
             }
@@ -949,6 +955,10 @@ extension CanvasView {
         menu.addItem(.separator())
         add("Group Selection", "g") { [weak self] in self?.editor.groupSelection() }
         add("Frame Selection", "g", [.command, .option]) { [weak self] in self?.editor.frameSelection() }
+        add("Add Auto Layout", "a", .shift) { [weak self] in self?.editor.addAutoLayout() }
+        if editor.selectedNodes.contains(where: { $0.isAutoLayoutFrame }) {
+            add("Remove Auto Layout", "a", [.shift, .option]) { [weak self] in self?.editor.removeAutoLayout() }
+        }
         if editor.selectedNodes.contains(where: { $0.kind.isContainer }) {
             add("Ungroup", "g", [.command, .shift]) { [weak self] in self?.editor.ungroupSelection() }
         }
