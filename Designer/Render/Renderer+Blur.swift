@@ -84,7 +84,8 @@ extension Renderer {
 
         ctx.saveGState()
         var t = n.transform
-        if let shape = ShapeGeometry.path(for: n).copy(using: &t) {
+        let local = n.isBoolean ? BooleanGeometry.localPath(for: n, in: doc) : ShapeGeometry.path(for: n)
+        if let shape = local.copy(using: &t) {
             ctx.addPath(shape)
             ctx.clip()
         }
