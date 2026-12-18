@@ -182,18 +182,24 @@ nonisolated struct PathPoint: Codable, Equatable, Sendable {
 ///
 /// Most paths have a single contour, and `closed` says whether it loops. Cutting an open
 /// path in vector edit mode splits it into several open contours that stay in one layer;
-/// `contourStarts` lists where the second and later contours begin. A path with more than
-/// one contour is always open (`closed == false`).
+/// `contourStarts` lists where the second and later contours begin. Imported SVGs can hold
+/// several closed contours (a ring, a glyph with holes); `closedContours` then says which
+/// contours loop, and `closed` is true only when all of them do.
 nonisolated struct VectorPath: Codable, Equatable, Sendable {
     var points: [PathPoint]
     var closed: Bool = false
     /// Indices into `points` where contours after the first begin; nil for a single contour.
     var contourStarts: [Int]? = nil
+    /// Per-contour closed flags, only for multi-contour paths.
+    var closedContours: [Bool]? = nil
 
-    init(points: [PathPoint], closed: Bool = false, contourStarts: [Int]? = nil) {
+    init(points: [PathPoint], closed: Bool = false, contourStarts: [Int]? = nil, closedContours: [Bool]? = nil) {
         self.points = points
         self.closed = closed
         self.contourStarts = contourStarts?.isEmpty == true ? nil : contourStarts
+        self.closedContours = closedContours
+        if self.contourStarts == nil { self.closedContours = nil }
+        if let flags = self.closedContours { self.closed = !flags.isEmpty && flags.allSatisfy { $0 } }
     }
 }
 

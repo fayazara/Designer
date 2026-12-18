@@ -28,8 +28,8 @@ nonisolated enum ShapeGeometry {
     /// Round the rendered outline only. The original anchors and controls remain editable.
     static func vector(_ v: VectorPath, cornerRadius: CGFloat = 0) -> CGPath {
         let path = CGMutablePath()
-        let closed = v.isClosedContour
-        for range in v.contours {
+        for (k, range) in v.contours.enumerated() {
+            let closed = v.isClosed(contour: k)
             let points = Array(v.points[range])
             guard let first = points.first else { continue }
             if cornerRadius > 0.01, cornerRadius.isFinite, points.count > 2 {

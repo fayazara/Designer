@@ -464,6 +464,11 @@ extension Editor {
     // MARK: Images
 
     func insertImage(data: Data, at point: CGPoint? = nil, name: String = "Image") {
+        // SVG files come in as editable vectors, not as a flat picture.
+        if let head = String(data: data.prefix(4096), encoding: .utf8), SVGImporter.looksLikeSVG(head),
+           let markup = String(data: data, encoding: .utf8), insertSVG(markup, at: point, name: name) {
+            return
+        }
         guard let image = NSImage(data: data) else { return }
         var size = image.size
         // Retina screenshots report point sizes; cap huge images to a sensible on-canvas size.
@@ -488,6 +493,45 @@ extension Editor {
         }
         selection = [n.id]
         tool = .move
+    }
+
+    /// Imports SVG markup as layers (vectors, shapes, groups) centred on `point` or the
+    /// viewport. Several top-level layers arrive in one group. Returns false if nothing in
+    /// the markup could be imported.
+    @discardableResult
+    func insertSVG(_ markup: String, at point: CGPoint? = nil, name: String? = nil) -> Bool {
+        guard let result = SVGImporter.parse(markup) else { return false }
+        var nodes = result.nodes
+        var roots = result.roots
+        if roots.count > 1 {
+            let title = name ?? result.name?.replacingOccurrences(of: "_", with: " ") ?? "SVG"
+            let group = Node(kind: .group, name: title, rect: .zero)
+            for i in nodes.indices where nodes[i].parentID == nil { nodes[i].parentID = group.id }
+            nodes.insert(group, at: 0)
+            roots = [group.id]
+        } else if let name, let i = nodes.firstIndex(where: { $0.id == roots[0] }),
+                  ["Vector", "Group", "Rectangle", "Ellipse", "Line", "Polygon"].contains(nodes[i].name) {
+            nodes[i].name = name
+        }
+        // Centre the SVG's viewport on the target point.
+        let c = point ?? camera.toPage(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))
+        let dx = (c.x - result.size.width / 2).rounded(), dy = (c.y - result.size.height / 2).rounded()
+        for i in nodes.indices { nodes[i].x += dx; nodes[i].y += dy }
+        let parent = frame(at: c)
+        let pi = pageIndex
+        let groups = nodes.filter { $0.kind == .group }.map(\.id)
+        perform("Paste SVG") { doc in
+            for var n in nodes {
+                let target = n.parentID ?? parent
+                n.childIDs = []
+                doc.insert(n, parent: target, pageIndex: pi)
+            }
+            for g in groups.reversed() { doc.fitGroup(g) }
+            if let root = roots.first { doc.refreshAncestorGroups(of: root) }
+        }
+        selection = Set(roots)
+        tool = .move
+        return true
     }
 
     func placeImageFromPanel() {

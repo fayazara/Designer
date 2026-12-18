@@ -103,27 +103,51 @@ nonisolated extension VectorPath {
         return out
     }
 
-    /// Whether a contour loops back to its start. Only a single-contour path can be closed.
-    var isClosedContour: Bool { closed && contourStarts == nil && points.count > 2 }
+    /// Whether a single-contour path loops (two anchors suffice when a segment curves).
+    var isClosedContour: Bool { contourStarts == nil && closed && points.count > 1 }
+
+    /// Whether contour `k` (an index into `contours`) loops back to its start.
+    func isClosed(contour k: Int) -> Bool {
+        let all = contours
+        guard all.indices.contains(k), all[k].count > 1 else { return false }
+        if all.count == 1 { return closed }
+        return closedContours?[safe: k] ?? false
+    }
+
+    /// The closed flag of every contour, in order.
+    var contourClosedFlags: [Bool] { contours.indices.map { isClosed(contour: $0) } }
+
+    /// Stores per-contour closed flags in canonical form.
+    mutating func setContourClosedFlags(_ flags: [Bool]) {
+        if contours.count <= 1 {
+            closedContours = nil
+            closed = (flags.first ?? false) && points.count > 1
+        } else {
+            closedContours = flags
+            closed = flags.allSatisfy { $0 }
+        }
+    }
 
     func contour(containing i: Int) -> Range<Int>? { contours.first { $0.contains(i) } }
+    private func contourIndex(containing i: Int) -> Int? { contours.firstIndex { $0.contains(i) } }
 
-    /// Every segment as (from, to) indices, including the closing segment of a closed path.
+    /// Every segment as (from, to) indices, including each closed contour's closing segment.
     var segments: [(Int, Int)] {
         var out: [(Int, Int)] = []
-        for r in contours {
+        for (k, r) in contours.enumerated() {
             for i in r.dropLast() { out.append((i, i + 1)) }
+            if isClosed(contour: k) { out.append((r.upperBound - 1, r.lowerBound)) }
         }
-        if isClosedContour { out.append((points.count - 1, 0)) }
         return out
     }
 
     func cubic(_ a: Int, _ b: Int) -> Cubic { Cubic(from: points[a], to: points[b]) }
 
-    /// The anchors before and after `i` along its contour (wrapping on a closed path).
+    /// The anchors before and after `i` along its contour (wrapping on a closed contour).
     func neighbours(of i: Int) -> (prev: Int?, next: Int?) {
-        guard let r = contour(containing: i) else { return (nil, nil) }
-        let wrap = isClosedContour
+        guard let k = contourIndex(containing: i) else { return (nil, nil) }
+        let r = contours[k]
+        let wrap = isClosed(contour: k)
         let prev = i > r.lowerBound ? i - 1 : (wrap ? r.upperBound - 1 : nil)
         let next = i < r.upperBound - 1 ? i + 1 : (wrap ? r.lowerBound : nil)
         return (prev, next)
@@ -151,8 +175,8 @@ nonisolated extension VectorPath {
             mid.inC = left.c2
             mid.outC = right.c1
         }
-        // On the closing segment (last → first) the new anchor goes at the end of the array.
-        let index = b == a + 1 ? b : points.count
+        // On a closing segment (last → first) the new anchor goes at the end of its contour.
+        let index = b == a + 1 ? b : (contour(containing: a)?.upperBound ?? points.count)
         points.insert(mid, at: index)
         if var starts = contourStarts {
             for k in starts.indices where starts[k] >= index { starts[k] += 1 }
@@ -162,20 +186,27 @@ nonisolated extension VectorPath {
     }
 
     /// Breaks the outline at anchor `i`, which becomes two coincident endpoints.
-    /// A closed path opens up there; an open contour splits in two. Returns the index of the
-    /// endpoint that starts the outline after the cut, or nil when `i` is already an endpoint.
+    /// A closed contour opens up there; an open contour splits in two. Returns the index of
+    /// the endpoint that starts the outline after the cut, or nil when `i` is already an endpoint.
     @discardableResult
     mutating func cut(at i: Int) -> Int? {
-        guard points.indices.contains(i) else { return nil }
+        guard points.indices.contains(i), let k = contourIndex(containing: i) else { return nil }
+        var flags = contourClosedFlags
+        let r = contours[k]
         var head = points[i], tail = points[i]
         head.inC = nil      // starts a run: nothing comes in
         tail.outC = nil     // ends a run: nothing goes out
-        if isClosedContour {
-            // Rotate so the loop starts and ends at the cut.
-            points = [head] + Array(points[(i + 1)...]) + Array(points[..<i]) + [tail]
-            closed = false
-            contourStarts = nil
-            return 0
+        if flags[k] {
+            // Rotate the contour so it starts and ends at the cut; it gains one anchor.
+            let loop = [head] + Array(points[(i + 1)..<r.upperBound]) + Array(points[r.lowerBound..<i]) + [tail]
+            points.replaceSubrange(r, with: loop)
+            if var starts = contourStarts {
+                for s in starts.indices where starts[s] >= r.upperBound { starts[s] += 1 }
+                contourStarts = starts
+            }
+            flags[k] = false
+            setContourClosedFlags(flags)
+            return r.lowerBound
         }
         guard !isEndpoint(i) else { return nil }
         points[i] = tail
@@ -184,16 +215,19 @@ nonisolated extension VectorPath {
         starts.append(i + 1)
         starts.sort()
         contourStarts = starts
-        closed = false
+        flags.insert(false, at: k + 1)
+        setContourClosedFlags(flags)
         return i + 1
     }
 
     /// Removes anchor `i`. A contour left with a single anchor is removed with it.
     /// Returns false when the path would be left with fewer than two anchors.
     mutating func removePoint(_ i: Int) -> Bool {
-        guard let r = contour(containing: i) else { return false }
+        guard let k = contourIndex(containing: i) else { return false }
+        let r = contours[k]
+        var flags = contourClosedFlags
         var drop = [i]
-        if r.count <= 2 { drop = Array(r) }
+        if r.count <= 2 { drop = Array(r); flags.remove(at: k) }
         guard points.count - drop.count >= 2 else { return false }
         let lo = drop.min()!, removed = drop.count
         points.removeSubrange(lo..<(lo + removed))
@@ -205,7 +239,10 @@ nonisolated extension VectorPath {
             starts = starts.filter { $0 > 0 && $0 < points.count }
             contourStarts = starts.isEmpty ? nil : Array(Set(starts)).sorted()
         }
-        if contourStarts == nil && points.count < 3 { closed = false }
+        // A contour left with two anchors can no longer enclose anything.
+        let remaining = contours
+        for (j, c) in remaining.enumerated() where j < flags.count && c.count < 2 { flags[j] = false }
+        setContourClosedFlags(flags)
         return true
     }
 
@@ -216,4 +253,8 @@ nonisolated extension VectorPath {
         points[a].outC = c.c1
         points[b].inC = c.c2
     }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }

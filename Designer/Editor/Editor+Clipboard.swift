@@ -65,10 +65,13 @@ extension Editor {
             }
             return
         }
-        if let svg = board.string(forType: .svg) ?? board.string(forType: .string).flatMap({ $0.contains("<svg") ? $0 : nil }),
-           let data = svg.data(using: .utf8), NSImage(data: data) != nil {
-            insertImage(data: data, name: "SVG")
-            return
+        // SVG markup (from code, a browser, Figma's "Copy as SVG"…) becomes editable layers.
+        if let svg = board.string(forType: .svg) ?? board.string(forType: .string).flatMap({ SVGImporter.looksLikeSVG($0) ? $0 : nil }) {
+            if insertSVG(svg) { return }
+            if let data = svg.data(using: .utf8), NSImage(data: data) != nil {
+                insertImage(data: data, name: "SVG")
+                return
+            }
         }
         if let png = board.data(forType: .png) {
             insertImage(data: png)
