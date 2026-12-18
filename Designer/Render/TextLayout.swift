@@ -89,6 +89,32 @@ enum TextLayout {
         return NSAttributedString(string: n.text ?? "", attributes: attributes(style, color: textColor(n), scale: scale))
     }
 
+    static func layoutWidth(_ n: Node) -> CGFloat {
+        n.width + (n.textStyle?.sizing == .fixedWidth ? 0 : 2)
+    }
+
+    // Keep TextKit's storage, manager and container alive together.
+    final class LineLayout {
+        let storage: NSTextStorage
+        let manager = NSLayoutManager()
+        let container: NSTextContainer
+
+        init(_ text: NSAttributedString, width: CGFloat) {
+            storage = NSTextStorage(attributedString: text)
+            container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container)
+            storage.addLayoutManager(manager)
+            manager.ensureLayout(for: container)
+        }
+
+        var height: CGFloat { manager.usedRect(for: container).height }
+
+        func draw() {
+            manager.drawGlyphs(forGlyphRange: manager.glyphRange(for: container), at: .zero)
+        }
+    }
+
     /// Size of `text`; `width` constrains wrapping for fixed-width text.
     static func measure(_ text: String, style: TextStyle, width: CGFloat?) -> CGSize {
         let key = "\(text.hashValue)|\(text.count)|\(style.fontFamily)|\(style.fontSize)|\(style.weight)|\(style.italic)|\(style.lineHeight)|\(style.letterSpacing)|\(width ?? -1)"
@@ -100,7 +126,8 @@ enum TextLayout {
             with: CGSize(width: width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
-        let size = CGSize(width: width ?? ceil(r.width + 1), height: ceil(r.height))
+        let height = style.lineHeight > 0 ? LineLayout(attr, width: width ?? ceil(r.width + 3)).height : r.height
+        let size = CGSize(width: width ?? ceil(r.width + 1), height: ceil(height))
         if measureCache.count > 4096 { measureCache.removeAll() }
         measureCache[key] = size
         return size

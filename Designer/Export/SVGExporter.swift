@@ -44,8 +44,16 @@ enum SVGExporter {
         var defs = ""
         var body = ""
         var counter = 0
+        var usedIDs: Set<String> = []
 
-        mutating func uid(_ prefix: String) -> String { counter += 1; return "\(prefix)\(counter)" }
+        mutating func uid(_ prefix: String) -> String {
+            var candidate: String
+            repeat {
+                counter += 1
+                candidate = "\(prefix)\(counter)"
+            } while !usedIDs.insert(candidate).inserted
+            return candidate
+        }
 
         func pad(_ n: Int) -> String { String(repeating: "  ", count: n) }
 
@@ -57,8 +65,11 @@ enum SVGExporter {
             return " transform=\"matrix(\(f(t.a)) \(f(t.b)) \(f(t.c)) \(f(t.d)) \(f(t.tx)) \(f(t.ty)))\""
         }
 
-        func commonAttrs(_ n: Node) -> String {
-            var s = " id=\"\(escape(n.name.replacingOccurrences(of: " ", with: "_")))\""
+        mutating func commonAttrs(_ n: Node) -> String {
+            // Layer names can repeat or collide with a gradient, filter or clip ID.
+            let name = n.name.split(whereSeparator: { $0.isWhitespace }).joined(separator: "_")
+            let id = !name.isEmpty && usedIDs.insert(name).inserted ? name : uid(name + "_")
+            var s = " id=\"\(escape(id))\""
             if n.opacity < 1 { s += " opacity=\"\(f(n.opacity))\"" }
             if n.blendMode != .normal { s += " style=\"mix-blend-mode:\(n.blendMode.css)\"" }
             return s
@@ -89,26 +100,28 @@ enum SVGExporter {
             let shadows = n.shadows.filter(\.isEnabled)
             guard !shadows.isEmpty else { return nil }
             let id = uid("fx")
-            var s = "    <filter id=\"\(id)\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\" color-interpolation-filters=\"sRGB\">\n"
+            // Filters operate in node-local space. Percentage bounds clip large offsets
+            // on small shapes and collapse entirely on horizontal or vertical lines.
+            let reach = shadows.reduce(n.visualOutset) { current, shadow in
+                max(current, max(abs(shadow.x), abs(shadow.y)) + 1.5 * shadow.blur)
+            }
+            let bounds = n.localRect.insetBy(dx: -reach - 2, dy: -reach - 2)
+            var s = "    <filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\">\n"
             var drops: [String] = [], inners: [String] = []
             for (i, sh) in shadows.enumerated() {
                 let r = "s\(i)"
-                let blur = f(sh.blur / 2)
+                s += "      <feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"\(f(sh.blur / 2))\" result=\"\(r)a\"/>\n"
+                s += "      <feOffset in=\"\(r)a\" dx=\"\(f(sh.x))\" dy=\"\(f(sh.y))\" result=\"\(r)b\"/>\n"
                 if sh.isInner {
-                    s += "      <feComponentTransfer in=\"SourceAlpha\" result=\"\(r)a\"><feFuncA type=\"table\" tableValues=\"1 0\"/></feComponentTransfer>\n"
-                    s += "      <feOffset in=\"\(r)a\" dx=\"\(f(sh.x))\" dy=\"\(f(sh.y))\" result=\"\(r)b\"/>\n"
-                    s += "      <feGaussianBlur in=\"\(r)b\" stdDeviation=\"\(blur)\" result=\"\(r)c\"/>\n"
-                    s += "      <feFlood flood-color=\"\(sh.color.svgColor)\" flood-opacity=\"\(f(sh.color.a))\"/>\n"
-                    s += "      <feComposite operator=\"in\" in2=\"\(r)c\" result=\"\(r)d\"/>\n"
-                    s += "      <feComposite operator=\"in\" in=\"\(r)d\" in2=\"SourceAlpha\" result=\"\(r)\"/>\n"
+                    // Subtract after blurring so pixels outside the silhouette contribute.
+                    s += "      <feComposite in=\"SourceAlpha\" in2=\"\(r)b\" operator=\"out\" result=\"\(r)c\"/>\n"
                     inners.append(r)
                 } else {
-                    s += "      <feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"\(blur)\"/>\n"
-                    s += "      <feOffset dx=\"\(f(sh.x))\" dy=\"\(f(sh.y))\" result=\"\(r)b\"/>\n"
-                    s += "      <feFlood flood-color=\"\(sh.color.svgColor)\" flood-opacity=\"\(f(sh.color.a))\"/>\n"
-                    s += "      <feComposite operator=\"in\" in2=\"\(r)b\" result=\"\(r)\"/>\n"
                     drops.append(r)
                 }
+                let mask = sh.isInner ? "\(r)c" : "\(r)b"
+                s += "      <feFlood flood-color=\"\(sh.color.svgColor)\" flood-opacity=\"\(f(sh.color.a))\"/>\n"
+                s += "      <feComposite operator=\"in\" in2=\"\(mask)\" result=\"\(r)\"/>\n"
             }
             s += "      <feMerge>" + drops.map { "<feMergeNode in=\"\($0)\"/>" }.joined() + "<feMergeNode in=\"SourceGraphic\"/>" + inners.map { "<feMergeNode in=\"\($0)\"/>" }.joined() + "</feMerge>\n"
             s += "    </filter>\n"
@@ -147,10 +160,21 @@ enum SVGExporter {
             default:
                 let shape = d(ShapeGeometry.path(for: n))
                 let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
-                body += "\(p)<g\(commonAttrs(n))\(filter)>\n"
-                shapeElements(n, d: shape, indent: indent + 1, filter: "", strokes: true)
+                // Transform the filtered result once, including its shadow vector.
+                body += "\(p)<g\(commonAttrs(n))\(transformAttr(n))\(filter)>\n"
+                shapeElements(localNode(n), d: shape, indent: indent + 1, filter: "", strokes: true)
                 body += "\(p)</g>\n"
             }
+        }
+
+        func localNode(_ n: Node) -> Node {
+            var local = n
+            local.x = 0
+            local.y = 0
+            local.rotation = 0
+            local.flipX = false
+            local.flipY = false
+            return local
         }
 
         mutating func shapeElements(_ n: Node, d shape: String, indent: Int, filter: String, strokes: Bool) {
@@ -239,8 +263,9 @@ enum SVGExporter {
             let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
             body += "\(p)<g\(commonAttrs(n))\(transformAttr(n))\(filter)>"
             body += "<image width=\"\(f(n.width))\" height=\"\(f(n.height))\" preserveAspectRatio=\"xMidYMid slice\" clip-path=\"url(#\(clip))\" href=\"data:\(mime);base64,\(data.base64EncodedString())\"/>"
-            body += "</g>\n"
-            for s in n.strokes where s.isEnabled { _ = s; strokeElements(n, d: shape, indent: indent); break }
+            body += "\n"
+            shapeElements(localNode(n), d: shape, indent: indent + 1, filter: "", strokes: true)
+            body += "\(p)</g>\n"
         }
     }
 }
@@ -248,15 +273,14 @@ enum SVGExporter {
 extension TextLayout {
     /// Laid-out lines with baselines in node-local coordinates — used by SVG export.
     static func lines(_ n: Node) -> [(text: String, baseline: CGFloat)] {
-        let style = n.textStyle ?? TextStyle()
-        let storage = NSTextStorage(attributedString: attributed(n))
-        let layout = NSLayoutManager()
-        let width = style.sizing == .fixedWidth ? CGFloat(n.width) : CGFloat(n.width) + 2
-        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        layout.ensureLayout(for: container)
+        let lines = LineLayout(attributed(n), width: layoutWidth(n))
+        return lines.baselines()
+    }
+}
+
+extension TextLayout.LineLayout {
+    func baselines() -> [(text: String, baseline: CGFloat)] {
+        let layout = manager
         var result: [(String, CGFloat)] = []
         let string = storage.string as NSString
         var index = 0

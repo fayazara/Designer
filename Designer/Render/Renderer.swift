@@ -273,11 +273,16 @@ struct Renderer {
     private func drawText(_ n: Node, in ctx: CGContext) {
         let attr = TextLayout.attributed(n)
         let style = n.textStyle ?? TextStyle()
-        let width = style.sizing == .fixedWidth ? CGFloat(n.width) : CGFloat(n.width) + 2
+        let width = TextLayout.layoutWidth(n)
         if let s = n.shadows.first(where: { $0.isEnabled && !$0.isInner }) {
             applyShadow(s, of: n, in: ctx)
         }
         withAppKitContext(ctx) {
+            // NSString drawing compresses custom line heights with baseline offsets.
+            if style.lineHeight > 0 {
+                TextLayout.LineLayout(attr, width: width).draw()
+                return
+            }
             attr.draw(with: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude),
                       options: [.usesLineFragmentOrigin, .usesFontLeading])
         }
