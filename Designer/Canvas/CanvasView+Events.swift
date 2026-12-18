@@ -623,9 +623,17 @@ extension CanvasView {
 
     // MARK: Pen
 
-    private func penDown(page: CGPoint, screen: CGPoint, clickCount: Int) {
+    /// Where the next pen point lands: with Shift held it snaps to 45° steps from the last
+    /// point. The hover preview and the click both use this, so what you see is what you get.
+    func penTarget(_ page: CGPoint, shift: Bool) -> CGPoint {
         var p = page
+        if shift, let last = pen?.points.last { p = p.constrained45(from: last.p) }
         if editor.snapToPixels { p = p.rounded }
+        return p
+    }
+
+    private func penDown(page: CGPoint, screen: CGPoint, clickCount: Int) {
+        let p = penTarget(page, shift: NSEvent.modifierFlags.contains(.shift))
         if var pen {
             if let first = pen.points.first, pen.points.count > 2, editor.camera.toScreen(first.p).distance(to: screen) < 8 {
                 pen.closed = true
@@ -634,7 +642,6 @@ extension CanvasView {
                 return
             }
             if clickCount == 2 { commitPen(); return }
-            if let last = pen.points.last, NSEvent.modifierFlags.contains(.shift) { p = p.constrained45(from: last.p) }
             pen.points.append(PathPoint(p))
             pen.draggingHandle = true
             self.pen = pen
@@ -937,6 +944,7 @@ extension CanvasView {
 
     override func flagsChanged(with event: NSEvent) {
         super.flagsChanged(with: event)
+        if pen != nil { needsDisplay = true }   // Shift toggles the pen preview's angle snap.
         if let e = lastMouseEvent, NSEvent.pressedMouseButtons & 1 == 1 {
             // Re-run the drag with the new modifiers (shift-constrain, alt-from-centre…).
             if let synthetic = NSEvent.mouseEvent(with: .leftMouseDragged, location: e.locationInWindow, modifierFlags: event.modifierFlags,

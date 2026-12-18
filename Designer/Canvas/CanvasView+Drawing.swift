@@ -271,7 +271,8 @@ extension CanvasView {
         }
         // Rubber band to the cursor.
         if !pen.draggingHandle, let cursor = cursorPage, let last = pen.points.last {
-            let a = editor.camera.toScreen(last.p), b = editor.camera.toScreen(cursor)
+            let a = editor.camera.toScreen(last.p)
+            let b = editor.camera.toScreen(penTarget(cursor, shift: NSEvent.modifierFlags.contains(.shift)))
             ctx.move(to: a)
             if let c = last.outC { ctx.addQuadCurve(to: b, control: editor.camera.toScreen(c)) } else { ctx.addLine(to: b) }
             ctx.setStrokeColor(accent.copy(alpha: 0.6) ?? accent)

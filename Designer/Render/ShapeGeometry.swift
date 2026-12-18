@@ -18,9 +18,66 @@ nonisolated enum ShapeGeometry {
             return polygon(in: rect, sides: max(3, n.sides))
         case .star:
             return star(in: rect, points: max(3, n.sides), inner: n.innerRadius)
-        case .line, .arrow, .path:
+        case .line, .arrow:
             return vector(n.path ?? VectorPath(points: []))
+        case .path:
+            return vector(n.path ?? VectorPath(points: []), cornerRadius: CGFloat(n.cornerRadius))
         }
+    }
+
+    /// A vector outline with its sharp corners rounded, like Figma's vector corner radius.
+    /// Only corners where both neighbouring segments are straight are rounded; endpoints of
+    /// open paths and curve joints stay as drawn. Each corner's radius shrinks so its arc never
+    /// takes more than half of either neighbouring segment.
+    static func vector(_ v: VectorPath, cornerRadius: CGFloat) -> CGPath {
+        let pts = v.points, n = pts.count
+        let closed = v.closed && n > 2
+        guard cornerRadius > 0.01, n > 2 else { return vector(v) }
+
+        struct Corner { var entry: CGPoint; var radius: CGFloat }
+        func corner(_ i: Int) -> Corner? {
+            guard closed || (i > 0 && i < n - 1) else { return nil }
+            let a = pts[(i - 1 + n) % n], b = pts[i], c = pts[(i + 1) % n]
+            guard !b.isSmooth, a.outC == nil, c.inC == nil else { return nil }
+            let u = a.p - b.p, w = c.p - b.p
+            let lu = u.length, lw = w.length
+            guard lu > 0.001, lw > 0.001 else { return nil }
+            let cosTheta = max(-1, min(1, (u.x * w.x + u.y * w.y) / (lu * lw)))
+            let half = acos(cosTheta) / 2
+            let t = tan(half)
+            guard half > 0.001, t.isFinite, t < 1e4 else { return nil }   // folded back or collinear
+            let d = min(cornerRadius / t, min(lu, lw) / 2)
+            guard d > 0.001 else { return nil }
+            return Corner(entry: b.p + u * (d / lu), radius: d * t)
+        }
+        let corners = (0..<n).map(corner)
+
+        let path = CGMutablePath()
+        func segment(to i: Int) {
+            let a = pts[(i - 1 + n) % n], b = pts[i]
+            if let k = corners[i] {
+                path.addLine(to: k.entry)
+                path.addArc(tangent1End: b.p, tangent2End: pts[(i + 1) % n].p, radius: k.radius)
+            } else if a.outC != nil || b.inC != nil {
+                path.addCurve(to: b.p, control1: a.outC ?? a.p, control2: b.inC ?? b.p)
+            } else {
+                path.addLine(to: b.p)
+            }
+        }
+        if closed, let k = corners[0] {
+            // Start on the far side of the first corner's arc, so the arc closes the loop.
+            let b = pts[0].p, w = pts[1].p - b
+            let d = (k.entry - b).length
+            path.move(to: b + w * (d / w.length))
+        } else {
+            path.move(to: pts[0].p)
+        }
+        for i in 1..<n { segment(to: i) }
+        if closed {
+            segment(to: 0)
+            path.closeSubpath()
+        }
+        return path
     }
 
     static func vector(_ v: VectorPath) -> CGPath {
