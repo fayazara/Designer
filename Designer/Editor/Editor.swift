@@ -148,6 +148,8 @@ final class Editor {
     var scaleBase: CGRect?
     var snapToPixels = true
     var showPixelGrid = true
+    /// ⌃G: frames' layout grids are drawn and snapped to.
+    var showLayoutGrids = true { didSet { if oldValue != showLayoutGrids { invalidateCanvas() } } }
     /// Rulers along the canvas edges (⇧R). Remembered across launches.
     var showRulers = UserDefaults.standard.bool(forKey: "canvas.showRulers") {
         didSet {

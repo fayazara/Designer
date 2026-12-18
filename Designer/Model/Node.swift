@@ -448,6 +448,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var autoLayout: AutoLayout?
     /// How this node sizes inside an auto-layout parent (and, for an auto-layout frame, whether it hugs).
     var layoutSizing: LayoutSizing?
+    /// Figma-style layout grids of a frame (editor overlay only). Optional so older documents decode.
+    var layoutGrids: [LayoutGrid]?
 
     init(kind: NodeKind, name: String, rect: CGRect) {
         self.kind = kind

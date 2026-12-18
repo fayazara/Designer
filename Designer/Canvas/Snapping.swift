@@ -15,6 +15,21 @@ struct SnapEngine {
     /// Ruler guides: vertical ones snap x edges, horizontal ones snap y edges.
     private(set) var guideXs: [CGFloat] = []
     private(set) var guideYs: [CGFloat] = []
+    /// Column and row edges of frames with layout grids. Unlike ruler guides they only attract
+    /// layers that overlap their frame.
+    private(set) var gridTargets: [GridTarget] = []
+
+    struct GridTarget: Equatable {
+        var frame: CGRect
+        var xs: [CGFloat]
+        var ys: [CGFloat]
+
+        /// Whether a layer (or a point, for an empty box) is over the frame, give or take `slack`.
+        func attracts(_ box: CGRect, slack: CGFloat) -> Bool {
+            box.maxX >= frame.minX - slack && box.minX <= frame.maxX + slack
+                && box.maxY >= frame.minY - slack && box.minY <= frame.maxY + slack
+        }
+    }
 
     init(editor: Editor, excluding: Set<UUID>) {
         let doc = editor.document
@@ -30,8 +45,15 @@ struct SnapEngine {
             }
         }
         walk(editor.currentPage.rootIDs)
+        for f in editor.gridFrames() where !excluded.contains(f.id) {
+            let lines = f.layoutGridSnapLines
+            if !lines.xs.isEmpty || !lines.ys.isEmpty { gridTargets.append(GridTarget(frame: f.rect, xs: lines.xs, ys: lines.ys)) }
+        }
         for g in editor.snappableGuides { if g.vertical { guideXs.append(g.position) } else { guideYs.append(g.position) } }
     }
+
+    /// For tests: a frame's grid lines as snap targets.
+    mutating func addGridTarget(_ target: GridTarget) { gridTargets.append(target) }
 
     /// Adds single points (path anchors) as snap targets.
     mutating func addPoints(_ points: [CGPoint]) {
@@ -70,6 +92,20 @@ struct SnapEngine {
                 if abs(d) < threshold, bestY == nil || abs(d) < abs(bestY!) { bestY = d }
             }
         }
+        for t in gridTargets where t.attracts(box, slack: 0) {
+            for c in t.xs {
+                for i in xs {
+                    let d = c - bx[i]
+                    if abs(d) < threshold, bestX == nil || abs(d) < abs(bestX!) { bestX = d }
+                }
+            }
+            for c in t.ys {
+                for i in ys {
+                    let d = c - by[i]
+                    if abs(d) < threshold, bestY == nil || abs(d) < abs(bestY!) { bestY = d }
+                }
+            }
+        }
         let dx = bestX ?? 0, dy = bestY ?? 0
         let snapped = box.offsetBy(dx: dx, dy: dy)
         var guides: [SnapGuide] = []
@@ -97,6 +133,13 @@ struct SnapEngine {
                     matched = true
                     lo = min(lo, vertical ? b.minY : b.minX)
                     hi = max(hi, vertical ? b.maxY : b.maxX)
+                }
+            }
+            for t in gridTargets where t.attracts(box, slack: 0.5) {
+                if (vertical ? t.xs : t.ys).contains(where: { abs($0 - v) < 0.5 }) {
+                    matched = true
+                    lo = min(lo, vertical ? t.frame.minY : t.frame.minX)
+                    hi = max(hi, vertical ? t.frame.maxY : t.frame.maxX)
                 }
             }
             if matched { result.append(SnapGuide(vertical: vertical, position: v, start: lo, end: hi)) }

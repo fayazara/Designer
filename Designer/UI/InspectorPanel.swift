@@ -29,6 +29,7 @@ struct InspectorPanel: View {
                     AlignSection(editor: editor, count: nodes.count)
                     LayoutSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .frame }) { AutoLayoutSection(editor: editor, nodes: nodes) }
+                    if nodes.allSatisfy({ $0.kind == .frame }) { LayoutGridSection(editor: editor, nodes: nodes) }
                     if editor.isScalePanelOpen { ScaleSection(editor: editor, nodes: nodes) }
                     BooleanSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }

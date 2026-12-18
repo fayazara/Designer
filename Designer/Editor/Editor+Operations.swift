@@ -236,6 +236,7 @@ extension Editor {
             }
             n.cornerRadius *= k
             n.autoLayout = n.autoLayout?.scaled(by: k)
+            n.layoutGrids = n.layoutGrids?.map { $0.scaled(by: k) }
             for i in n.strokes.indices {
                 n.strokes[i].width *= k
                 n.strokes[i].dash *= k
