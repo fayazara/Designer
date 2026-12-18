@@ -13,7 +13,8 @@ nonisolated enum ShapeGeometry {
             }
             return CGPath(rect: rect, transform: nil)
         case .ellipse:
-            return CGPath(ellipseIn: rect, transform: nil)
+            guard let arc = n.arc, !arc.isFullEllipse else { return CGPath(ellipseIn: rect, transform: nil) }
+            return arcPath(in: rect, arc: arc, cornerRadius: CGFloat(n.cornerRadius))
         case .polygon:
             return polygon(in: rect, sides: max(3, n.sides), cornerRadius: CGFloat(n.cornerRadius))
         case .star:
@@ -117,6 +118,44 @@ nonisolated enum ShapeGeometry {
                 path.addCurve(to: right.p0, control1: left.p3 + u * handle, control2: right.p0 - v * handle)
             }
         }
+    }
+
+    /// An ellipse arc, pie or ring as a vector outline, so its corners round with the same
+    /// algorithm as vector paths. A full ring is two contours: the inner one runs backwards so
+    /// non-zero filling leaves a hole.
+    static func arcPath(in rect: CGRect, arc: EllipseArc, cornerRadius: CGFloat = 0) -> CGPath {
+        let c = CGPoint(x: rect.midX, y: rect.midY), rx = rect.width / 2, ry = rect.height / 2
+        let ratio = CGFloat(clamp(arc.ratio, 0, 0.999))
+        let sweep = CGFloat(clamp(arc.sweep, 0.0001, 1)) * 2 * .pi
+        let a0 = radians(arc.start)
+
+        /// Points along the ellipse scaled by `k` from angle `s` to `e`, with cubic handles.
+        func ring(_ k: CGFloat, from s: CGFloat, to e: CGFloat) -> [PathPoint] {
+            let n = max(1, Int(ceil(abs(e - s) / (.pi / 2) - 1e-9)))
+            let step = (e - s) / CGFloat(n)
+            let kappa = 4 / 3 * tan(step / 4)
+            return (0...n).map { j in
+                let t = s + CGFloat(j) * step
+                let p = CGPoint(x: c.x + k * rx * cos(t), y: c.y + k * ry * sin(t))
+                let d = CGPoint(x: -k * rx * sin(t), y: k * ry * cos(t)) * kappa
+                return PathPoint(p, inC: j > 0 ? p - d : nil, outC: j < n ? p + d : nil)
+            }
+        }
+
+        if sweep >= 2 * .pi - 1e-4 {
+            // Full ring: close each loop onto its first point.
+            func loop(_ k: CGFloat, _ s: CGFloat, _ e: CGFloat) -> [PathPoint] {
+                var pts = ring(k, from: s, to: e)
+                let last = pts.removeLast()
+                pts[0].inC = last.inC
+                return pts
+            }
+            let outer = loop(1, a0, a0 + 2 * .pi), inner = loop(ratio, a0 + 2 * .pi, a0)
+            return vector(VectorPath(points: outer + inner, closed: true, contourStarts: [outer.count], closedContours: [true, true]))
+        }
+        var pts = ring(1, from: a0, to: a0 + sweep)
+        if ratio > 0.0001 { pts += ring(ratio, from: a0 + sweep, to: a0) } else { pts.append(PathPoint(c)) }
+        return vector(VectorPath(points: pts, closed: true), cornerRadius: cornerRadius)
     }
 
     /// Regular polygon corners; rounded with the same algorithm as vector paths.

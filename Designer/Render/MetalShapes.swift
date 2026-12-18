@@ -20,7 +20,7 @@ final class MetalShapes {
         }
         func matches(_ n: Node) -> Bool {
             node.kind == n.kind && node.width == n.width && node.height == n.height &&
-            node.cornerRadius == n.cornerRadius && node.sides == n.sides && node.innerRadius == n.innerRadius &&
+            node.cornerRadius == n.cornerRadius && node.sides == n.sides && node.innerRadius == n.innerRadius && node.arc == n.arc &&
             node.text == n.text && node.textStyle == n.textStyle
         }
     }
@@ -161,7 +161,8 @@ final class MetalShapes {
                     guard stops.count <= 4, stops.allSatisfy({ $0.color.a == 1 }) else { return false }
                 }
                 let regular = (n.kind == .star || n.kind == .polygon) && (3...32).contains(n.sides)
-                let primitive = (regular || n.kind == .rectangle || n.kind == .frame || n.kind == .ellipse) &&
+                let plainEllipse = n.kind == .ellipse && n.arc?.isFullEllipse ?? true
+                let primitive = (regular || n.kind == .rectangle || n.kind == .frame || plainEllipse) &&
                     n.cornerRadius == 0 && effects.isEmpty
                 let overhang = n.kind == .text ? (n.textStyle?.fontSize ?? 16) * scale : 0
                 if !primitive && max(n.width, n.height) * scale < 64 && effects.isEmpty { return false }

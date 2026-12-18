@@ -83,6 +83,9 @@ extension CanvasView {
             updatePathMarquee(st, page: page, screen: screen)
         case .penHandle:
             penDrag(page: page, flags: flags)
+        case var .arc(st):
+            updateArcDrag(&st, page: page, shift: flags.contains(.shift))
+            gesture = .arc(st)
         }
     }
 
@@ -117,6 +120,9 @@ extension CanvasView {
             editor.endGesture("Bend Path")
         case let .pathMarquee(st):
             finishPathMarquee(st)
+        case .arc:
+            rotationLabel = nil
+            editor.endGesture("Edit Arc", structure: false)
         case .penHandle:
             pen?.draggingHandle = false
             penPointer = nil
@@ -246,6 +252,8 @@ extension CanvasView {
             needsDisplay = true
             return
         }
+
+        if let arcHandle = arcHandleHit(screen), beginArcDrag(arcHandle) { return }
 
         if let handle = handleHit(screen) {
             switch handle {
@@ -686,6 +694,7 @@ extension CanvasView {
             guard let e = lastMouseEvent ?? NSApp.currentEvent, window != nil else { NSCursor.arrow.set(); return }
             let screen = convert(e.locationInWindow, from: nil)
             if let cursor = pathEditCursor(screen: screen) { cursor.set(); return }
+            if arcHandleHit(screen) != nil { NSCursor.pointingHand.set(); return }
             if let handle = handleHit(screen), let frame = selectionFrame() {
                 switch handle {
                 case let .resize(x, y):

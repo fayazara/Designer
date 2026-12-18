@@ -158,6 +158,7 @@ extension CanvasView {
             // Only corners are drawn; edge handles stay live but invisible, like tldraw.
             let handles = corners
             for h in handles { drawSquareHandle(h, ctx, rotation: frame.rotation) }
+            drawArcHandles(ctx)
         }
 
         // Size label under the selection, Figma-style.

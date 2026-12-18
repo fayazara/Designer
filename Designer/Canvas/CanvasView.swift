@@ -53,6 +53,8 @@ enum CanvasGesture {
     /// Dragging a selection rectangle over a path's anchors in vector edit mode.
     case pathMarquee(PathMarqueeState)
     case penHandle
+    /// Dragging one of an ellipse's arc handles (start, sweep, ratio).
+    case arc(ArcDragState)
 
     struct TranslateState {
         var start: CGPoint

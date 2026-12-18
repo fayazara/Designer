@@ -30,6 +30,7 @@ struct InspectorPanel: View {
                     LayoutSection(editor: editor, nodes: nodes)
                     if editor.isScalePanelOpen { ScaleSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }
+                    if nodes.allSatisfy({ $0.kind == .ellipse }) { ArcSection(editor: editor, nodes: nodes) }
                     GroupDivider()
                     LayerSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .text }) { TypographySection(editor: editor, nodes: nodes) }
@@ -480,6 +481,39 @@ private struct ShapeSection: View {
                     }
                     .help("Inner radius")
                 }
+            }
+        }
+    }
+}
+
+/// Ellipse arc: start angle, sweep and inner ratio — the same values the canvas handles edit.
+private struct ArcSection: View {
+    @Bindable var editor: Editor
+    let nodes: [Node]
+
+    private func update(_ key: String, _ name: String, _ body: @escaping (inout EllipseArc) -> Void) {
+        editor.updateSelection(key: "arc" + key, name: name) { n in
+            var arc = n.arc ?? EllipseArc()
+            body(&arc)
+            n.arc = arc.isFullEllipse && arc.start == 0 ? nil : arc
+        }
+    }
+
+    var body: some View {
+        InspectorSection("Arc") {
+            Columns {
+                NumberField(icon: "angle", value: common(nodes) { $0.arc?.start ?? 0 }, decimals: 1, suffix: "°", range: -360...360) { v in
+                    update("start", "Arc Start") { $0.start = v }
+                }
+                .help("Start angle")
+                NumberField(icon: "circle.lefthalf.filled", value: common(nodes) { ($0.arc?.sweep ?? 1) * 100 }, decimals: 1, suffix: "%", range: 0.1...100) { v in
+                    update("sweep", "Arc Sweep") { $0.sweep = v / 100 }
+                }
+                .help("Sweep")
+                NumberField(icon: "circle.circle", value: common(nodes) { ($0.arc?.ratio ?? 0) * 100 }, decimals: 1, suffix: "%", range: 0...99.9) { v in
+                    update("ratio", "Arc Ratio") { $0.ratio = v / 100 }
+                }
+                .help("Inner radius ratio")
             }
         }
     }

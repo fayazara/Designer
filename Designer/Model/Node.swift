@@ -39,7 +39,7 @@ nonisolated enum NodeKind: String, Codable, CaseIterable, Sendable {
     /// Kinds whose geometry is a vector path stored in node-local coordinates.
     var isPathBased: Bool { self == .line || self == .arrow || self == .path }
     var isContainer: Bool { self == .frame || self == .group }
-    var supportsCornerRadius: Bool { self == .rectangle || self == .frame || self == .image || self == .path || self == .polygon || self == .star }
+    var supportsCornerRadius: Bool { self == .rectangle || self == .frame || self == .image || self == .path || self == .polygon || self == .star || self == .ellipse }
 }
 
 nonisolated enum PaintKind: String, Codable, CaseIterable, Sendable {
@@ -330,6 +330,18 @@ nonisolated enum ExportFormat: String, Codable, CaseIterable, Identifiable, Send
     var fileExtension: String { rawValue }
 }
 
+/// Turns an ellipse into an arc, pie or donut, Figma-style.
+nonisolated struct EllipseArc: Codable, Equatable, Sendable {
+    /// Where the arc begins, in degrees clockwise from 3 o'clock.
+    var start: Double = 0
+    /// How much of the full turn is drawn, 0…1.
+    var sweep: Double = 1
+    /// Inner radius as a fraction of the outer one, 0…1 (0 = pie, >0 = ring).
+    var ratio: Double = 0
+
+    var isFullEllipse: Bool { sweep >= 0.9999 && ratio <= 0.0001 }
+}
+
 nonisolated struct ExportSetting: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var scale: Double = 1
@@ -370,6 +382,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var sides: Int = 5
     /// Star inner radius ratio.
     var innerRadius: Double = 0.4
+    /// Ellipse arc / donut; nil is a plain ellipse. Optional so older documents still decode.
+    var arc: EllipseArc?
 
     var path: VectorPath?
     var startMarker: Marker = .none

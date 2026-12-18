@@ -96,7 +96,7 @@ final class PreviewPaths {
         func matches(_ n: Node) -> Bool {
             source.kind == n.kind && source.width == n.width && source.height == n.height &&
             source.cornerRadius == n.cornerRadius && source.sides == n.sides &&
-            source.innerRadius == n.innerRadius && source.path == n.path
+            source.innerRadius == n.innerRadius && source.arc == n.arc && source.path == n.path
         }
     }
     private var text: [UUID: (Node, TextLayout.LineLayout)] = [:]
