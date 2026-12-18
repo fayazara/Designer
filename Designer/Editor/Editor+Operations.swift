@@ -8,11 +8,18 @@ nonisolated enum DropPosition { case above, below, inside }
 extension Editor {
     // MARK: Factory
 
+    /// New frames match the app's appearance: white in light mode, a dark grey (a step above
+    /// the dark canvas so the frame stays visible) in dark mode. The colour is fixed once made.
+    static var defaultFrameFill: RGBA {
+        let dark = NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark ? RGBA(hex: "2C2C2E")! : .white
+    }
+
     func makeNode(_ kind: NodeKind, rect: CGRect) -> Node {
         var n = Node(kind: kind, name: nextName(for: kind), rect: rect)
         switch kind {
         case .frame:
-            n.fills = [Paint(.white)]
+            n.fills = [Paint(Self.defaultFrameFill)]
         case .rectangle, .ellipse, .polygon, .star:
             n.fills = [Paint(.shapeDefault)]
             if kind == .polygon { n.sides = 3 }
