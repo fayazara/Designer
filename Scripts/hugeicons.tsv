@@ -62,7 +62,7 @@ chevron.down	arrow-down-01
 chevron.right	arrow-right-01
 arrow.counterclockwise	undo
 square.and.arrow.up	share-03
-sidebar.trailing	sidebar-right
+sidebar.trailing	panel-right
 square.stack.3d.up	layers-01
 doc	file-01
 # Frame presets
@@ -75,3 +75,4 @@ desktopcomputer	computer
 tv	tv-01
 camera	camera-01
 text.bubble	bubble-chat
+sidebar.leading	panel-left

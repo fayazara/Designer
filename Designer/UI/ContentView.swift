@@ -9,9 +9,21 @@ struct ContentView: View {
         @Bindable var editor = editor
         NavigationSplitView(columnVisibility: $columnVisibility) {
             LayersPanel(editor: editor)
+                .toolbar(removing: .sidebarToggle)
+                .toolbar {
+                    // Our own toggle (the system one is removed) so it draws a Hugeicon; it sits
+                    // where the system one did. Width must be set after these, or it's lost.
+                    ToolbarItem(placement: .automatic) { sidebarToggle }
+                }
                 .navigationSplitViewColumnWidth(min: 220, ideal: 248, max: 380)
         } detail: {
             CanvasArea(editor: editor)
+                .toolbar {
+                    // With the sidebar collapsed, the toggle moves to the canvas toolbar.
+                    if columnVisibility == .detailOnly {
+                        ToolbarItem(placement: .navigation) { sidebarToggle }
+                    }
+                }
                 .inspector(isPresented: $editor.isInspectorPresented) {
                     InspectorPanel(editor: editor)
                         .inspectorColumnWidth(min: 256, ideal: 272, max: 340)
@@ -24,6 +36,18 @@ struct ContentView: View {
         }
         .onAppear { editor.undoManager = undoManager }
         .onChange(of: undoManager) { _, um in editor.undoManager = um }
+    }
+}
+
+extension ContentView {
+    fileprivate var sidebarToggle: some View {
+        Button {
+            withAnimation(.snappy) { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
+        } label: {
+            Label("Layers", icon: "sidebar.leading")
+        }
+        .help("Toggle Layers (⌃⌘S)")
+        .keyboardShortcut("s", modifiers: [.control, .command])
     }
 }
 

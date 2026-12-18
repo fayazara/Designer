@@ -69,7 +69,7 @@ enum Hugeicons {
         "chevron.right": "huge.arrow-right-01",
         "arrow.counterclockwise": "huge.undo",
         "square.and.arrow.up": "huge.share-03",
-        "sidebar.trailing": "huge.sidebar-right",
+        "sidebar.trailing": "huge.panel-right",
         "square.stack.3d.up": "huge.layers-01",
         "doc": "huge.file-01",
         "iphone": "huge.smartphone",
@@ -81,5 +81,6 @@ enum Hugeicons {
         "tv": "huge.tv-01",
         "camera": "huge.camera-01",
         "text.bubble": "huge.bubble-chat",
+        "sidebar.leading": "huge.panel-left",
     ]
 }
