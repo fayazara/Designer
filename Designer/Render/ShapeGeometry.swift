@@ -15,9 +15,9 @@ nonisolated enum ShapeGeometry {
         case .ellipse:
             return CGPath(ellipseIn: rect, transform: nil)
         case .polygon:
-            return polygon(in: rect, sides: max(3, n.sides))
+            return polygon(in: rect, sides: max(3, n.sides), cornerRadius: CGFloat(n.cornerRadius))
         case .star:
-            return star(in: rect, points: max(3, n.sides), inner: n.innerRadius)
+            return star(in: rect, points: max(3, n.sides), inner: n.innerRadius, cornerRadius: CGFloat(n.cornerRadius))
         case .line, .arrow:
             return vector(n.path ?? VectorPath(points: []))
         case .path:
@@ -119,28 +119,23 @@ nonisolated enum ShapeGeometry {
         }
     }
 
-    static func polygon(in rect: CGRect, sides: Int) -> CGPath {
-        let path = CGMutablePath()
-        for i in 0..<sides {
+    /// Regular polygon corners; rounded with the same algorithm as vector paths.
+    static func polygon(in rect: CGRect, sides: Int, cornerRadius: CGFloat = 0) -> CGPath {
+        let corners = (0..<sides).map { i -> CGPoint in
             let a = -CGFloat.pi / 2 + CGFloat(i) * 2 * .pi / CGFloat(sides)
-            let p = CGPoint(x: rect.midX + cos(a) * rect.width / 2, y: rect.midY + sin(a) * rect.height / 2)
-            i == 0 ? path.move(to: p) : path.addLine(to: p)
+            return CGPoint(x: rect.midX + cos(a) * rect.width / 2, y: rect.midY + sin(a) * rect.height / 2)
         }
-        path.closeSubpath()
-        return path
+        return vector(VectorPath(points: corners.map { PathPoint($0) }, closed: true), cornerRadius: cornerRadius)
     }
 
-    static func star(in rect: CGRect, points: Int, inner: Double) -> CGPath {
-        let path = CGMutablePath()
-        let count = points * 2
-        for i in 0..<count {
+    /// Star corners, alternating outer and inner; both kinds are rounded like vector corners.
+    static func star(in rect: CGRect, points: Int, inner: Double, cornerRadius: CGFloat = 0) -> CGPath {
+        let corners = (0..<points * 2).map { i -> CGPoint in
             let a = -CGFloat.pi / 2 + CGFloat(i) * .pi / CGFloat(points)
             let k: CGFloat = i % 2 == 0 ? 1 : CGFloat(clamp(inner, 0.05, 1))
-            let p = CGPoint(x: rect.midX + cos(a) * rect.width / 2 * k, y: rect.midY + sin(a) * rect.height / 2 * k)
-            i == 0 ? path.move(to: p) : path.addLine(to: p)
+            return CGPoint(x: rect.midX + cos(a) * rect.width / 2 * k, y: rect.midY + sin(a) * rect.height / 2 * k)
         }
-        path.closeSubpath()
-        return path
+        return vector(VectorPath(points: corners.map { PathPoint($0) }, closed: true), cornerRadius: cornerRadius)
     }
 
     /// Apple-style continuous ("smooth") corners — the squircle-like curve used by macOS icons

@@ -39,7 +39,7 @@ nonisolated enum NodeKind: String, Codable, CaseIterable, Sendable {
     /// Kinds whose geometry is a vector path stored in node-local coordinates.
     var isPathBased: Bool { self == .line || self == .arrow || self == .path }
     var isContainer: Bool { self == .frame || self == .group }
-    var supportsCornerRadius: Bool { self == .rectangle || self == .frame || self == .image || self == .path }
+    var supportsCornerRadius: Bool { self == .rectangle || self == .frame || self == .image || self == .path || self == .polygon || self == .star }
 }
 
 nonisolated enum PaintKind: String, Codable, CaseIterable, Sendable {

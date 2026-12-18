@@ -180,3 +180,34 @@ struct VectorCornerTests {
         }
     }
 }
+
+/// Polygons and stars round their corners with the vector corner algorithm.
+struct ShapeCornerTests {
+    static func node(_ kind: NodeKind, radius: Double) -> Node {
+        var n = Node(kind: kind, name: "", rect: CGRect(x: 0, y: 0, width: 100, height: 100))
+        n.sides = 5
+        n.cornerRadius = radius
+        return n
+    }
+
+    @Test(arguments: [NodeKind.polygon, .star])
+    func roundingPullsTheTipsInward(kind: NodeKind) {
+        let sharp = ShapeGeometry.path(for: Self.node(kind, radius: 0)).boundingBoxOfPath
+        let round = ShapeGeometry.path(for: Self.node(kind, radius: 12)).boundingBoxOfPath
+        // The top tip sits on the box edge when sharp, and below it when rounded.
+        #expect(abs(sharp.minY) < 1e-6)
+        #expect(round.minY > 1)
+        #expect(sharp.insetBy(dx: -1e-6, dy: -1e-6).contains(round))
+    }
+
+    @Test func zeroRadiusKeepsTheOriginalCorners() {
+        let path = ShapeGeometry.path(for: Self.node(.polygon, radius: 0))
+        var points: [CGPoint] = []
+        path.applyWithBlock { e in
+            if e.pointee.type == .moveToPoint || e.pointee.type == .addLineToPoint { points.append(e.pointee.points[0]) }
+            if e.pointee.type == .addCurveToPoint { points.append(e.pointee.points[2]) }
+        }
+        #expect(abs(points[0].x - 50) < 1e-6 && abs(points[0].y) < 1e-6)
+        #expect(points.count >= 5)
+    }
+}
