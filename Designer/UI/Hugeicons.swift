@@ -61,7 +61,7 @@ enum Hugeicons {
         "arrow.left.to.line": "huge.arrow-left-to-line",
         "arrow.right.to.line": "huge.arrow-right-to-line",
         "eye": "huge.view",
-        "eye.slash": "huge.view-off",
+        "eye.slash": "huge.view-off-slash",
         "plus": "huge.add-01",
         "minus": "huge.minus-sign",
         "checkmark": "huge.tick-02",
@@ -82,5 +82,7 @@ enum Hugeicons {
         "camera": "huge.camera-01",
         "text.bubble": "huge.bubble-chat",
         "sidebar.leading": "huge.panel-left",
+        "arrow.left.and.right.righttriangle.left.righttriangle.right": "huge.flip-horizontal",
+        "arrow.up.and.down.righttriangle.up.righttriangle.down": "huge.flip-vertical",
     ]
 }

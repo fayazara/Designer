@@ -94,6 +94,8 @@ extension View {
 
 // MARK: - Section
 
+/// A titled group. No dividers: rhythm comes from spacing alone, like Sketch. Empty sections
+/// collapse to a single dimmed header row so a list of them reads as a tidy menu of options.
 struct InspectorSection<Content: View, Accessory: View>: View {
     let title: String
     var isEmpty: Bool
@@ -108,37 +110,153 @@ struct InspectorSection<Content: View, Accessory: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.lg) {
+        VStack(alignment: .leading, spacing: DS.md + 2) {
             HStack(spacing: DS.xs) {
                 Text(title)
                     .font(DS.sectionFont)
                     .foregroundStyle(isEmpty ? DS.secondary : Color.primary)
                 Spacer(minLength: 0)
                 accessory()
-                    .padding(.trailing, -DS.xs)
             }
-            .frame(height: 22)
+            .frame(height: 24)
             if !isEmpty { content() }
         }
         .padding(.horizontal, DS.gutter)
-        .padding(.top, DS.xl)
-        .padding(.bottom, isEmpty ? DS.xl - 2 : DS.xxl)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(DS.hairline).frame(height: 0.5)
+        .padding(.top, isEmpty ? DS.sm : DS.lg + 2)
+        .padding(.bottom, isEmpty ? DS.sm : DS.md)
+    }
+}
+
+/// Thin rule between the big groups (geometry · appearance · output).
+struct GroupDivider: View {
+    var body: some View {
+        Rectangle().fill(DS.hairline).frame(height: 0.5).padding(.vertical, DS.sm)
+    }
+}
+
+// MARK: - Grid
+
+/// Every inspector row is three equal columns; a cell can span several with `.span(_:)`.
+/// One grid for every row is what keeps both edges and every column line straight.
+struct Columns: Layout {
+    var count = 3
+    var spacing: CGFloat = DS.column
+
+    private func unit(_ width: CGFloat) -> CGFloat { (width - spacing * CGFloat(count - 1)) / CGFloat(count) }
+    private func width(_ span: Int, unit: CGFloat) -> CGFloat { unit * CGFloat(span) + spacing * CGFloat(span - 1) }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = proposal.width ?? 240
+        let u = unit(w)
+        let h = subviews.map { $0.sizeThatFits(.init(width: width($0[SpanKey.self], unit: u), height: DS.fieldHeight)).height }.max() ?? 0
+        return CGSize(width: w, height: max(h, DS.fieldHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let u = unit(bounds.width)
+        var x = bounds.minX
+        for v in subviews {
+            let w = width(v[SpanKey.self], unit: u)
+            v.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: .init(width: w, height: bounds.height))
+            x += w + spacing
         }
     }
 }
 
-/// Equal-width columns for a field row, with an optional fixed trailing slot so rows line up.
-struct FieldRow<Content: View>: View {
-    var trailing: Bool = false
-    @ViewBuilder var content: () -> Content
+nonisolated private struct SpanKey: LayoutValueKey { static let defaultValue = 1 }
+
+extension View {
+    /// How many grid columns this cell covers in a `Columns` row.
+    func span(_ columns: Int) -> some View { layoutValue(key: SpanKey.self, value: columns) }
+}
+
+// MARK: - Cell buttons
+
+/// An icon button shaped exactly like a field, so it fills a grid cell (lock, flip, …).
+struct CellButton: View {
+    let symbol: String
+    var help: String = ""
+    var isOn = false
+    let action: () -> Void
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: DS.column) {
-            content()
-            if trailing { Color.clear.frame(width: DS.trailing, height: 1) }
+        Button(action: action) {
+            Image(icon: symbol)
+                .font(.system(size: 13))
+                .foregroundStyle(isOn ? Color.white : hovering ? Color.primary : DS.secondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: DS.fieldHeight)
+                .background(
+                    RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous)
+                        .fill(isOn ? Color.accentColor : hovering ? DS.fieldFillHover : DS.fieldFill)
+                )
+                .contentShape(Rectangle())
+                .animation(.easeOut(duration: 0.12), value: hovering)
+                .animation(.easeOut(duration: 0.15), value: isOn)
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
+/// Several icon actions sharing one field-shaped cell, e.g. show/hide + remove on a fill.
+struct CellButtonGroup: View {
+    var items: [(symbol: String, help: String, action: () -> Void)]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { i in
+                if i > 0 { Rectangle().fill(DS.hairline).frame(width: 0.5, height: 14) }
+                GroupItem(symbol: items[i].symbol, help: items[i].help, action: items[i].action)
+            }
+        }
+        .frame(height: DS.fieldHeight)
+        .background(RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous).fill(DS.fieldFill))
+    }
+
+    private struct GroupItem: View {
+        let symbol: String, help: String, action: () -> Void
+        @State private var hovering = false
+        var body: some View {
+            Button(action: action) {
+                Image(icon: symbol)
+                    .font(.system(size: 13))
+                    .foregroundStyle(hovering ? Color.primary : DS.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help(help)
+        }
+    }
+}
+
+/// The round "+" in a section header — a small outlined circle, like Sketch and Resurf.
+struct CircleIcon: View {
+    var symbol = "plus"
+    @State private var hovering = false
+    var body: some View {
+        Image(icon: symbol)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(hovering ? Color.primary : DS.secondary)
+            .frame(width: 22, height: 22)
+            .background(Circle().fill(hovering ? DS.fieldFillHover : .clear))
+            .overlay(Circle().strokeBorder(DS.fieldStroke, lineWidth: 1))
+            .contentShape(Circle())
+            .onHover { hovering = $0 }
+    }
+}
+
+struct SectionAddButton: View {
+    var help: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { CircleIcon() }
+            .buttonStyle(.plain)
+            .help(help)
     }
 }
 
@@ -151,15 +269,17 @@ struct IconButton: View {
     var size: CGFloat = DS.iconButton
     var weight: Font.Weight = .regular
     var tint: Color? = nil
+    var stretch = false
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             Image(icon: symbol)
-                .font(.system(size: 12.5, weight: weight))
+                .font(.system(size: 13, weight: weight))
                 .foregroundStyle(isOn ? Color.accentColor : hovering ? Color.primary : (tint ?? DS.secondary))
-                .frame(width: size, height: size)
+                .frame(width: stretch ? nil : size, height: size)
+                .frame(maxWidth: stretch ? .infinity : nil)
                 .background(
                     RoundedRectangle(cornerRadius: DS.radiusSM + 1, style: .continuous)
                         .fill(isOn ? Color.accentColor.opacity(0.14) : hovering ? DS.hoverFill : .clear)

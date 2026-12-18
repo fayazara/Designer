@@ -54,7 +54,7 @@ square.inset.filled	square-dashed
 arrow.left.to.line	arrow-left-to-line
 arrow.right.to.line	arrow-right-to-line
 eye	view
-eye.slash	view-off
+eye.slash	view-off-slash
 plus	add-01
 minus	minus-sign
 checkmark	tick-02
@@ -76,3 +76,5 @@ tv	tv-01
 camera	camera-01
 text.bubble	bubble-chat
 sidebar.leading	panel-left
+arrow.left.and.right.righttriangle.left.righttriangle.right	flip-horizontal
+arrow.up.and.down.righttriangle.up.righttriangle.down	flip-vertical
