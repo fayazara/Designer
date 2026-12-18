@@ -486,12 +486,51 @@ private struct FillSection: View {
                     }
                 }
             } else {
-                MixedRow(title: "Mixed fills") {
-                    let first = nodes.first?.fills ?? []
-                    editor.updateSelection(key: "", name: "Fill") { $0.fills = first }
+                let colors = SelectionColor.collect(nodes)
+                if colors.isEmpty {
+                    MixedRow(title: "Mixed fills") {
+                        let first = nodes.first?.fills ?? []
+                        editor.updateSelection(key: "", name: "Fill") { $0.fills = first }
+                    }
+                } else {
+                    // Fills differ: list each distinct solid colour instead of "Mixed". Rows are
+                    // identified by position so an open picker survives the colour changing.
+                    VStack(spacing: DS.rowGap) {
+                        ForEach(Array(colors.enumerated()), id: \.offset) { i, entry in
+                            ColorField(color: entry.color) { c in
+                                let uses = entry.uses
+                                editor.updateSelection(key: "selcolor\(i)", name: "Fill Color") { n in
+                                    for f in uses[n.id] ?? [] where f < n.fills.count { n.fills[f].color = c }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+/// One distinct solid fill colour in a mixed selection, and every fill that uses it.
+private struct SelectionColor {
+    var color: RGBA
+    /// Node id → indices of its fills with this colour.
+    var uses: [UUID: [Int]]
+
+    /// Distinct colours in order of first appearance, so rows keep their place while edited.
+    static func collect(_ nodes: [Node]) -> [SelectionColor] {
+        var out: [SelectionColor] = []
+        for n in nodes {
+            for (f, paint) in n.fills.enumerated() where paint.kind == .solid {
+                let key = paint.color.quantized
+                if let i = out.firstIndex(where: { $0.color.quantized == key }) {
+                    out[i].uses[n.id, default: []].append(f)
+                } else {
+                    out.append(SelectionColor(color: paint.color, uses: [n.id: [f]]))
+                }
+            }
+        }
+        return out
     }
 }
 
