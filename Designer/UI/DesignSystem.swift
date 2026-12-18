@@ -424,28 +424,6 @@ struct NumberField: View {
 
 // MARK: - Colour
 
-/// Routes NSColorPanel changes to whichever swatch opened it.
-final class ColorPanelBridge: NSObject {
-    static let shared = ColorPanelBridge()
-    private var handler: ((RGBA) -> Void)?
-
-    func open(_ color: RGBA, onChange: @escaping (RGBA) -> Void) {
-        let panel = NSColorPanel.shared
-        handler = nil
-        panel.showsAlpha = true
-        panel.isContinuous = true
-        panel.color = color.nsColor
-        handler = onChange
-        panel.setTarget(self)
-        panel.setAction(#selector(changed(_:)))
-        panel.orderFront(nil)
-    }
-
-    @objc private func changed(_ sender: NSColorPanel) {
-        handler?(RGBA(nsColor: sender.color))
-    }
-}
-
 struct Checkerboard: View {
     var body: some View {
         Canvas { ctx, size in
@@ -468,22 +446,35 @@ struct ColorSwatch: View {
     var color: RGBA?
     var size: CGFloat = DS.swatch
     var onChange: (RGBA) -> Void
+    @State private var presented = false
+    @State private var opening: RGBA?
 
     var body: some View {
         Button {
-            ColorPanelBridge.shared.open(color ?? .black, onChange: onChange)
+            opening = color
+            presented = true
         } label: {
+            // Checkerboard only when there is transparency to show: under an opaque colour its
+            // white squares bleed through the anti-aliased corners as a light halo.
             ZStack {
-                Checkerboard()
+                if (color?.a ?? 0) < 0.999 { Checkerboard() }
                 Rectangle().fill(Color(nsColor: (color ?? .clear).nsColor))
             }
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 1.5).padding(-2).opacity(presented ? 1 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("Choose colour")
+        .popover(isPresented: $presented, arrowEdge: .leading) {
+            ColorPickerView(color: color ?? .black, onChange: onChange)
+        }
+        .onChange(of: presented) { _, open in
+            // Remember the colour once the picker closes, if it actually changed.
+            if !open, let color, color.quantized != opening?.quantized { RecentColors.shared.add(color) }
+        }
     }
 }
 
@@ -491,7 +482,12 @@ struct HexField: View {
     var color: RGBA?
     var onChange: (RGBA) -> Void
     @State private var text = ""
+    /// The text last shown for `color`. If `text` still matches it, the user hasn't typed
+    /// anything, so focus changes must not write it back (it may be stale by then).
+    @State private var shown = ""
     @FocusState private var focused: Bool
+
+    private var display: String { color?.hex ?? "Mixed" }
 
     var body: some View {
         TextField("", text: $text)
@@ -500,17 +496,22 @@ struct HexField: View {
             .textCase(.uppercase)
             .focused($focused)
             .onSubmit(commit)
-            .onAppear { text = color?.hex ?? "Mixed" }
-            .onChange(of: color) { if !focused { text = color?.hex ?? "Mixed" } }
+            .onAppear(perform: sync)
+            .onChange(of: color) { if !focused || text == shown { sync() } }
             .onChange(of: focused) { _, f in if !f { commit() } }
     }
 
+    private func sync() {
+        text = display
+        shown = display
+    }
+
     private func commit() {
-        if var c = RGBA(hex: text) {
+        if text != shown, var c = RGBA(hex: text) {
             c.a = color?.a ?? 1
             if c != color { onChange(c) }
         }
-        text = color?.hex ?? "Mixed"
+        sync()
     }
 }
 
@@ -544,6 +545,8 @@ struct OpacityText: View {
     var value: Double?
     var onChange: (Double) -> Void
     @State private var text = ""
+    /// See `HexField.shown`: only text the user actually typed is committed.
+    @State private var shown = ""
     @FocusState private var focused: Bool
 
     private var display: String { value.map { "\(Int(($0 * 100).rounded()))%" } ?? "–" }
@@ -557,16 +560,22 @@ struct OpacityText: View {
             .frame(width: 36)
             .focused($focused)
             .onSubmit(commit)
-            .onAppear { text = display }
-            .onChange(of: value) { if !focused { text = display } }
+            .onAppear(perform: sync)
+            .onChange(of: value) { if !focused || text == shown { sync() } }
             .onChange(of: focused) { _, f in if !f { commit() } }
     }
 
-    private func commit() {
-        if let v = MathExpression.evaluate(text.replacingOccurrences(of: "%", with: "")) {
-            onChange(clamp(v / 100, 0, 1))
-        }
+    private func sync() {
         text = display
+        shown = display
+    }
+
+    private func commit() {
+        if text != shown, let v = MathExpression.evaluate(text.replacingOccurrences(of: "%", with: "")) {
+            let c = clamp(v / 100, 0, 1)
+            if c != value { onChange(c) }
+        }
+        sync()
     }
 }
 
