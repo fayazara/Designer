@@ -851,6 +851,7 @@ extension CanvasView {
             case "p": editor.tool = .pencil; return
             case "a": editor.addAutoLayout(); return
             case "r": editor.showRulers.toggle(); return
+            case "n": editor.stepFrame(forward: false); return
             default: break
             }
         }
@@ -866,6 +867,7 @@ extension CanvasView {
         case "p": editor.tool = .pen
         case "t": editor.tool = .text
         case "k": if !editor.selection.isEmpty { editor.isScalePanelOpen.toggle() }
+        case "n" where flags.isDisjoint(with: [.option, .control]): editor.stepFrame(forward: true)
         case "=", "+": editor.zoomIn()
         case "-": editor.zoomOut()
         default: super.keyDown(with: event)

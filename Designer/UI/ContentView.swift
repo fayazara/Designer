@@ -34,6 +34,13 @@ struct ContentView: View {
                 }
                 .toolbar { WindowToolbar(editor: editor) }
         }
+        .toolbar(editor.chrome.showsToolbar ? .automatic : .hidden, for: .windowToolbar)
+        .onAppear { editor.chrome.sidebarReported(columnVisibility != .detailOnly) }
+        .onChange(of: columnVisibility) { _, visibility in editor.chrome.sidebarReported(visibility != .detailOnly) }
+        .onChange(of: editor.chrome.showsLayers) { _, shown in
+            guard (columnVisibility != .detailOnly) != shown else { return }
+            withAnimation(.snappy) { columnVisibility = shown ? .all : .detailOnly }
+        }
         .focusedSceneValue(\.editor, editor)
         .batchRenameSheet(editor)
         .versionHistorySupport(editor)
@@ -66,6 +73,7 @@ private struct CanvasArea: View {
                 .ignoresSafeArea(edges: .bottom)
             EmptyCanvasHint(editor: editor)
                 .allowsHitTesting(false)
+                .opacity(editor.chrome.isUIHidden ? 0 : 1)
             VStack(spacing: 10) {
                 if editor.editingPathID != nil {
                     PathEditBar(editor: editor)
@@ -77,6 +85,9 @@ private struct CanvasArea: View {
                 ToolDock(editor: editor)
             }
             .padding(.bottom, 18)
+            .opacity(editor.chrome.isUIHidden ? 0 : 1)
+            .allowsHitTesting(!editor.chrome.isUIHidden)
+            .animation(.snappy(duration: 0.2), value: editor.chrome.isUIHidden)
             .animation(.snappy(duration: 0.24), value: editor.editingPathID != nil)
             .animation(.snappy(duration: 0.2), value: min(3, editor.penPointCount))
         }

@@ -148,7 +148,15 @@ final class Editor {
     /// Layer search, find & replace and batch rename state (Editor+Search.swift).
     @ObservationIgnored let search = SearchState()
     var isExportSheetPresented = false
-    var isInspectorPresented = true
+    /// Panel visibility and Hide UI; see ChromeState. The inspector binding reads through it.
+    var chrome = ChromeState()
+    var isInspectorPresented: Bool {
+        get { chrome.showsInspector }
+        set { chrome.setInspector(newValue) }
+    }
+    /// Outline mode and pixel preview (Editor+ViewModes). Per window session, not in the document.
+    var viewMode = ViewModeState() { didSet { if oldValue != viewMode { invalidateCanvas() } } }
+    @ObservationIgnored let pixelPreviewCache = PixelPreviewCache()
     /// The Scale panel (K): uniform scaling that also scales strokes, radii, effects and text.
     var isScalePanelOpen = false { didSet { if isScalePanelOpen != oldValue { scaleBase = selectionBounds } } }
     /// Where scaling pivots, as a unit point in the selection bounds (0,0 = top left).

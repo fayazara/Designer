@@ -21,6 +21,7 @@ extension CanvasView {
     func drawQuartz(_ dirtyRect: NSRect, in ctx: CGContext) {
         ctx.setFillColor(canvasBackground)
         ctx.fill(dirtyRect)
+        if drawViewMode(in: ctx) { return }
 
         ctx.saveGState()
         ctx.concatenate(editor.camera.transform)

@@ -95,6 +95,14 @@ final class CanvasSurface {
         overlay.needsDisplay = true
         guard let preview, let window = canvas.window, !canvas.bounds.isEmpty else { return }
         let backing = window.backingScaleFactor
+        // Outline mode and pixel preview are drawn by Quartz on the overlay; the tiles sit out.
+        if canvas.editor.viewMode.bypassesMetal(zoom: canvas.editor.camera.zoom, backing: backing) {
+            idle?.cancel()
+            metal.isHidden = true
+            presenting = false
+            dirty = true
+            return
+        }
         let size = CGSize(width: ceil(canvas.bounds.width * backing), height: ceil(canvas.bounds.height * backing))
         let bg = RGBA(nsColor: NSColor(cgColor: canvas.canvasBackground) ?? .white)
         let state = State(camera: canvas.editor.camera, size: size, backing: backing, background: bg,

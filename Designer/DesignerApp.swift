@@ -180,6 +180,22 @@ struct DesignerCommands: Commands {
             Toggle("Rulers", isOn: Binding(get: { editor?.showRulers ?? false }, set: { editor?.showRulers = $0 }))
             Toggle("Inspector", isOn: Binding(get: { editor?.isInspectorPresented ?? true }, set: { editor?.isInspectorPresented = $0 }))
                 .keyboardShortcut("i", modifiers: [.command, .option])
+            Toggle("Layers", isOn: Binding(get: { editor?.chrome.showsLayers ?? true }, set: { editor?.chrome.setLayers($0) }))
+                .keyboardShortcut("1", modifiers: .option)
+            Button(editor?.chrome.isUIHidden == true ? "Show UI" : "Hide UI") { editor?.toggleHideUI() }
+                .keyboardShortcut("\\", modifiers: .command)
+            Divider()
+            Toggle("Outlines", isOn: Binding(get: { editor?.viewMode.outline ?? false }, set: { editor?.viewMode.outline = $0 }))
+                .keyboardShortcut("y", modifiers: .command)
+            Picker("Pixel Preview", selection: Binding(get: { editor?.viewMode.pixelPreview ?? .none }, set: { editor?.setPixelPreview($0) })) {
+                ForEach(PixelPreview.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Divider()
+            Button("Next Frame") { editor?.stepFrame(forward: true) }
+                .disabled(editor?.frameStepOrder.isEmpty ?? true)
+            Button("Previous Frame") { editor?.stepFrame(forward: false) }
+                .disabled(editor?.frameStepOrder.isEmpty ?? true)
             Divider()
         }
     }
