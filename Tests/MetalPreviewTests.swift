@@ -162,3 +162,49 @@ extension MetalPreviewTests {
         #expect(preview.stats.rasterized == 1)
     }
 }
+
+extension MetalPreviewTests {
+    @Test func progressivePhotoLoading() async throws {
+        let ctx = try #require(CGContext(data: nil, width: 1600, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 400, width: 1600, height: 400))
+        let bitmap = NSBitmapImageRep(cgImage: try #require(ctx.makeImage()))
+        var doc = DesignDocument()
+        let ref = doc.addAsset(try #require(bitmap.representation(using: .png, properties: [:])))
+        var node = Node(kind: .image, name: "Picture", rect: CGRect(x: 0, y: 0, width: 800, height: 800))
+        node.imageRef = ref
+        doc.insert(node, parent: nil, pageIndex: 0)
+        let preview = try #require(MetalPreview())
+        var updates = 0
+        preview.onPhotoReady = { [weak preview] region in
+            #expect(region.contains(node.aabb))
+            preview?.invalidate([region])
+            updates += 1
+        }
+        func waitForUpdate(_ count: Int) async throws {
+            for _ in 0..<500 where updates < count { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(updates == count)
+        }
+        let first = try render(preview, doc, side: 800)
+        #expect(preview.photoUploads == 0)
+        #expect(first[0] == first[2])
+        try await waitForUpdate(1)
+        let small = try render(preview, doc, side: 800)
+        #expect(small[0] == 0 && small[2] == 255)
+        #expect(small[(600 * 800 + 80) * 4] == 255)
+        try await waitForUpdate(2)
+        let full = try render(preview, doc, side: 800)
+        let reference = try #require(Exporter.image(ids: [node.id], document: doc, scale: 1, background: .white))
+        try compare(full, reference)
+        #expect(preview.photoUploads == 2)
+        #expect(preview.stats.rasterized == 0)
+        preview.purge()
+        _ = try render(preview, doc, scale: 0.25, side: 200)
+        preview.purge()
+        _ = try render(preview, doc, scale: 0.25, side: 200)
+        try await waitForUpdate(3)
+        _ = try render(preview, doc, scale: 0.25, side: 200)
+        #expect(preview.photoUploads == 3)
+    }
+}

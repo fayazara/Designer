@@ -71,7 +71,10 @@ final class MetalPreview {
     private var background: RGBA?
     private var page: UUID?
     private var hidden: UUID?
-    var photoUploads: Int { shapes?.photoUploads ?? 0 }
+    var photoUploads: Int { shapes?.photos.uploads ?? 0 }
+    var onPhotoReady: ((CGRect) -> Void)? {
+        didSet { shapes?.photos.onReady = onPhotoReady }
+    }
     private(set) var stats = Stats()
     private(set) var byteCount = 0
     let budget: Int
@@ -88,7 +91,7 @@ final class MetalPreview {
             descriptor.fragmentFunction = library.makeFunction(name: "tileFragment")
             descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
             composite = try device.makeRenderPipelineState(descriptor: descriptor)
-            shapes = MetalShapes(device: device)
+            shapes = MetalShapes(queue: queue)
         } catch {
             NSLog("Metal preview unavailable: %@", error.localizedDescription)
             return nil
@@ -200,6 +203,7 @@ final class MetalPreview {
         os_signpost(.begin, log: Self.log, name: "Preview")
         defer { os_signpost(.end, log: Self.log, name: "Preview") }
         let pageID = frame.document.pages[frame.page].id
+        if page != pageID { shapes?.photos.purge() }
         if page != pageID || frame.background != background || frame.hidden != hidden {
             invalidate()
             page = pageID

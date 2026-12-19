@@ -62,11 +62,8 @@ extension Editor {
             return
         }
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            for url in urls {
-                if let data = try? Data(contentsOf: url), NSImage(data: data) != nil {
-                    insertImage(data: data, name: url.deletingPathExtension().lastPathComponent)
-                }
-            }
+            let center = camera.toPage(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))
+            placeImageFiles(urls, at: center, spacing: 0)
             return
         }
         // SVG markup (from code, a browser, Figma's "Copy as SVG"…) becomes editable layers.

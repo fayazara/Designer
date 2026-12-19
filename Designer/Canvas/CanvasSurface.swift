@@ -45,6 +45,10 @@ final class CanvasSurface {
         guard ProcessInfo.processInfo.environment["DESIGNER_QUARTZ"] != "1",
               let renderer = MetalPreview() else { return }
         preview = renderer
+        renderer.onPhotoReady = { [weak self, weak canvas] region in
+            self?.invalidate([region])
+            canvas?.needsDisplay = true
+        }
         metal.device = renderer.device
         metal.pixelFormat = .bgra8Unorm
         metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)

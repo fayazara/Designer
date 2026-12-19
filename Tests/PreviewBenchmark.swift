@@ -81,7 +81,7 @@ struct PreviewBenchmark {
 }
 
 extension PreviewBenchmark {
-    @Test func photoZoom() throws {
+    @Test func photoZoom() async throws {
         _ = NSApplication.shared
         let preview = try #require(MetalPreview())
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2048, height: 1536, mipmapped: false)
@@ -103,8 +103,7 @@ extension PreviewBenchmark {
             }
         }
         let index = SceneIndex(doc, page: 0), paths = PreviewPaths()
-        try measure("Photo zoom") { i in
-            let scale = CGFloat(0.4 * pow(2.0, Double(abs(i % 14 - 7)) / 3))
+        func draw(_ scale: CGFloat, using preview: MetalPreview) throws {
             let frame = PreviewFrame(document: doc, page: 0, index: index, paths: paths, hidden: nil,
                 background: .white, origin: CGPoint(x: 1800 - 1024 / scale, y: 400 - 768 / scale),
                 pixelsPerPoint: scale, viewport: CGSize(width: 2048, height: 1536))
@@ -114,6 +113,31 @@ extension PreviewBenchmark {
             command.waitUntilCompleted()
             try #require(command.status == .completed)
         }
-        print(preview.stats)
+        // At 0.8x each photo occupies 960 px and needs one upgrade after its preview.
+        preview.onPhotoReady = { [weak preview] region in preview?.invalidate([region]) }
+        let start = CACurrentMediaTime()
+        try draw(0.8, using: preview)
+        print(String(format: "Placeholder frame %.2f ms", (CACurrentMediaTime() - start) * 1000))
+        var shown = 0
+        while shown < 6 {
+            try await Task.sleep(for: .milliseconds(1))
+            try #require(CACurrentMediaTime() - start < 15)
+            guard preview.photoUploads > shown else { continue }
+            shown = preview.photoUploads
+            try draw(0.8, using: preview)
+            print(String(format: "Progressive upload %d shown at %.2f ms", shown, (CACurrentMediaTime() - start) * 1000))
+        }
+        #expect(preview.stats.rasterized == 0)
+
+        // Keep the original full-resolution navigation benchmark comparable.
+        let zoomPreview = try #require(MetalPreview())
+        let cold = CACurrentMediaTime()
+        try draw(0.8, using: zoomPreview)
+        print(String(format: "Synchronous full-resolution frame %.2f ms", (CACurrentMediaTime() - cold) * 1000))
+        zoomPreview.purge()
+        try measure("Photo zoom") { i in
+            try draw(CGFloat(0.4 * pow(2.0, Double(abs(i % 14 - 7)) / 3)), using: zoomPreview)
+        }
+        print(zoomPreview.stats)
     }
 }

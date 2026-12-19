@@ -324,13 +324,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let p = editor.camera.toPage(convert(sender.draggingLocation, from: nil))
         let board = sender.draggingPasteboard
-        var offset: CGFloat = 0
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            for url in urls {
-                guard let data = try? Data(contentsOf: url), NSImage(data: data) != nil else { continue }
-                editor.insertImage(data: data, at: CGPoint(x: p.x + offset, y: p.y + offset), name: url.deletingPathExtension().lastPathComponent)
-                offset += 24
-            }
+            editor.placeImageFiles(urls, at: p, spacing: 24)
             return true
         }
         if let image = NSImage(pasteboard: board), let data = image.pngData {

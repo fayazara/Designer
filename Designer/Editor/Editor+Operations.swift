@@ -646,12 +646,29 @@ extension Editor {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
-        var offset: CGFloat = 0
-        for url in panel.urls {
-            guard let data = try? Data(contentsOf: url) else { continue }
-            let c = camera.toPage(CGPoint(x: viewportSize.width / 2 + offset, y: viewportSize.height / 2 + offset))
-            insertImage(data: data, at: c, name: url.deletingPathExtension().lastPathComponent)
-            offset += 24
+        let center = camera.toPage(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))
+        placeImageFiles(panel.urls, at: center, spacing: 24 / camera.zoom)
+    }
+
+    /// Preserve the drop point and stacking order while reading one file at a time.
+    @discardableResult
+    func placeImageFiles(_ urls: [URL], at point: CGPoint, spacing: CGFloat) -> Task<Void, Never> {
+        let page = currentPageID
+        return Task { [weak self] in
+            var offset: CGFloat = 0
+            for url in urls {
+                guard !Task.isCancelled, self?.currentPageID == page else { return }
+                let data = await Task.detached(priority: .userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try? Data(contentsOf: url)
+                }.value
+                guard !Task.isCancelled, let self, self.currentPageID == page else { return }
+                guard let data else { continue }
+                self.insertImage(data: data, at: CGPoint(x: point.x + offset, y: point.y + offset),
+                                 name: url.deletingPathExtension().lastPathComponent)
+                offset += spacing
+            }
         }
     }
 }

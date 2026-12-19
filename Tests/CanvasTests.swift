@@ -74,3 +74,27 @@ struct CanvasTests {
         #expect(canvas.surface.presenting)
     }
 }
+
+extension CanvasTests {
+    @Test func imageFilePlacement() async throws {
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 80, pixelsHigh: 40,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 24))
+        let data = try #require(bitmap.representation(using: .png, properties: [:]))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let editor = Editor(document: DesignDocument())
+        let center = CGPoint(x: 100, y: 200)
+        let batch = editor.placeImageFiles([url, url], at: center, spacing: 24)
+        await batch.value
+        let nodes = editor.currentPage.rootIDs.compactMap { editor.document.nodes[$0] }
+        #expect(nodes.map(\.center) == [center, CGPoint(x: 124, y: 224)])
+        #expect(editor.document.assets.values.allSatisfy { $0 == data })
+        let pending = editor.placeImageFiles([url], at: center, spacing: 0)
+        editor.addPage()
+        await pending.value
+        #expect(editor.currentPage.rootIDs.isEmpty)
+        #expect(editor.document.nodes.count == 2)
+    }
+}

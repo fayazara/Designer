@@ -33,7 +33,9 @@ final class MetalShapes {
     private var bytes = 0
     private let capacity = 32 * 1024 * 1024
 
-    init?(device: MTLDevice) {
+    init?(queue: MTLCommandQueue) {
+        let device = queue.device
+        photos = MetalPhotos(queue: queue)
         guard MPSSupportsMTLDevice(device) else { return nil }
         self.device = device
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)
@@ -58,60 +60,10 @@ final class MetalShapes {
         }
     }
 
-    // Asset IDs are immutable. Keep the source independent of tile resolution so
-    // rebuilding a zoom level only samples existing mipmaps.
-    private struct Photo {
-        let texture: MTLTexture
-        let size: CGSize
-        var lastUse: Int
-    }
-    private var photos: [UUID: Photo] = [:]
-    private var photoBytes = 0
-    private let photoBudget = 512 * 1024 * 1024
-    private(set) var photoUploads = 0
-
-    private func photo(_ id: UUID, document: DesignDocument, generation: Int,
-                       command: MTLCommandBuffer) -> Photo? {
-        if photos[id] != nil {
-            photos[id]?.lastUse = generation
-            return photos[id]
-        }
-        guard let picture = ImageCache.picture(id, in: document) else { return nil }
-        let w = picture.image.width, h = picture.image.height
-        guard max(w, h) <= 16384, w * h * 4 <= photoBudget else { return nil }
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: true)
-        desc.usage = .shaderRead
-        let required = device.heapTextureSizeAndAlign(descriptor: desc).size
-        guard required <= photoBudget else { return nil }
-        // Never evict and re-upload the same photo across tiles in one frame.
-        while photoBytes + required > photoBudget {
-            guard let oldest = photos.min(by: { $0.value.lastUse < $1.value.lastUse }),
-                  oldest.value.lastUse < generation else { return nil }
-            photoBytes -= oldest.value.texture.allocatedSize
-            photos.removeValue(forKey: oldest.key)
-        }
-        guard let texture = device.makeTexture(descriptor: desc),
-              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-              let pixels = ctx.data else { return nil }
-        ctx.draw(picture.image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: ctx.bytesPerRow)
-        if texture.mipmapLevelCount > 1 {
-            guard let blit = command.makeBlitCommandEncoder() else { return nil }
-            blit.generateMipmaps(for: texture)
-            blit.endEncoding()
-        }
-        let result = Photo(texture: texture, size: picture.size, lastUse: generation)
-        photos[id] = result
-        photoBytes += texture.allocatedSize
-        photoUploads += 1
-        return result
-    }
+    let photos: MetalPhotos
 
     func purge() {
-        photos.removeAll()
-        photoBytes = 0
+        photos.purge()
         purgeMasks()
     }
 
@@ -186,7 +138,7 @@ final class MetalShapes {
         var padding: CGFloat
         var clip: CGRect
         var mask: Mask?
-        var photo: Photo?
+        var photo: MetalPhotos.Photo?
     }
 
     func encode(_ ids: [UUID], frame: PreviewFrame, tile: PreviewTile, target: MTLTexture, generation: Int,
@@ -261,10 +213,13 @@ final class MetalShapes {
             items[i].mask = result
         }
         for i in items.indices where items[i].fill?.kind == .image {
-            guard let ref = items[i].fill?.imageRef,
-                  let source = photo(ref, document: frame.document, generation: generation, command: command)
-            else { return false }
-            items[i].photo = source
+            guard let ref = items[i].fill?.imageRef else { return false }
+            switch photos.lookup(ref, document: frame.document, node: items[i].node, scale: scale,
+                                 generation: generation, command: command) {
+            case .ready(let source): items[i].photo = source
+            case .loading: items[i].fill = Paint(RGBA(0.85, 0.85, 0.85))
+            case .fallback: return false
+            }
         }
         let pass = MTLRenderPassDescriptor()
         let bg = frame.background

@@ -49,3 +49,10 @@ of the strip from 0.4 to about 2 pixels per point and back. The five warmup
 frames include the initial image uploads. Check the median and p95 alongside
 the tile counts. On the native Metal path the photo scene should report zero
 Quartz rasterizations.
+
+The photo benchmark also times first placement with JPEG bytes already in
+memory. It reports the initial placeholder frame, then the elapsed time to
+display previews and sharper versions at 0.8 pixels per point. Compare these
+with the synchronous full-resolution frame. The placeholder timing measures
+how soon the canvas can respond, independently of when the photos appear.
+The navigation numbers still use the original full-resolution path.
