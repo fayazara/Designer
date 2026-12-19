@@ -31,14 +31,15 @@ extension SVGExporter {
     }
 
     /// A pattern that paints an image fill in the node's local space.
-    static func imagePattern(id: String, image: String, size: CGSize, layout: ImageFillLayout, bounds: CGRect) -> String {
+    static func imagePattern(id: String, image: String, size: CGSize, layout: ImageFillLayout, bounds: CGRect, opacity: Double = 1) -> String {
+        let fade = opacity < 0.999 ? " opacity=\"\(f(opacity))\"" : ""
         switch layout {
         case .single(let r):
             let place = "translate(\(f(r.minX)) \(f(r.minY))) scale(\(f(r.width / max(size.width, 0.001))) \(f(r.height / max(size.height, 0.001))))"
-            return "    <pattern id=\"\(id)\" patternUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\"><use href=\"#\(image)\" transform=\"\(place)\"/></pattern>\n"
+            return "    <pattern id=\"\(id)\" patternUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\"><use href=\"#\(image)\" transform=\"\(place)\"\(fade)/></pattern>\n"
         case let .tiled(cell, origin):
             let place = "scale(\(f(cell.width / max(size.width, 0.001))) \(f(cell.height / max(size.height, 0.001))))"
-            return "    <pattern id=\"\(id)\" patternUnits=\"userSpaceOnUse\" x=\"\(f(origin.x))\" y=\"\(f(origin.y))\" width=\"\(f(cell.width))\" height=\"\(f(cell.height))\"><use href=\"#\(image)\" transform=\"\(place)\"/></pattern>\n"
+            return "    <pattern id=\"\(id)\" patternUnits=\"userSpaceOnUse\" x=\"\(f(origin.x))\" y=\"\(f(origin.y))\" width=\"\(f(cell.width))\" height=\"\(f(cell.height))\"><use href=\"#\(image)\" transform=\"\(place)\"\(fade)/></pattern>\n"
         }
     }
 

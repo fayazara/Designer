@@ -89,6 +89,9 @@ extension CanvasView {
         case var .arc(st):
             updateArcDrag(&st, page: page, shift: flags.contains(.shift))
             gesture = .arc(st)
+        case var .gradient(st):
+            updateGradientDrag(&st, page: page, shift: flags.contains(.shift))
+            gesture = .gradient(st)
         }
     }
 
@@ -133,6 +136,8 @@ extension CanvasView {
         case .arc:
             rotationLabel = nil
             editor.endGesture("Edit Arc", structure: false)
+        case .gradient:
+            editor.endGesture("Edit Gradient", structure: false)
         case .penHandle:
             pen?.draggingHandle = false
             penPointer = nil
@@ -247,6 +252,8 @@ extension CanvasView {
             pathHover = nil
             pathControlHover = nil
         }
+
+        if beginGradientDrag(screen) { return }
 
         if let line = singleLine, let v = line.path {
             for (i, p) in v.points.enumerated() where editor.camera.toScreen(p.p.applying(line.transform)).distance(to: screen) < 8 {
@@ -715,7 +722,7 @@ extension CanvasView {
             if let cursor = guideHoverCursor { cursor.set(); return }
             let screen = convert(e.locationInWindow, from: nil)
             if let cursor = pathEditCursor(screen: screen) { cursor.set(); return }
-            if arcHandleHit(screen) != nil { NSCursor.pointingHand.set(); return }
+            if arcHandleHit(screen) != nil || gradientHandleHover(screen) { NSCursor.pointingHand.set(); return }
             if let handle = handleHit(screen), let frame = selectionFrame() {
                 switch handle {
                 case let .resize(x, y):
@@ -760,6 +767,7 @@ extension CanvasView {
 
         switch code {
         case 53:  // escape
+            if case .idle = gesture, editor.gradientEdit != nil { editor.endGradientEdit(); needsDisplay = true; return }
             if rulers.drag != nil { rulers.drag = nil; needsDisplay = true; return }
             if case .idle = gesture {} else { editor.cancelGesture(); gesture = .idle; guides = []; marqueeRect = nil; needsDisplay = true; return }
             if editor.editingPathID != nil { editor.editingPathID = nil; return }
@@ -784,6 +792,7 @@ extension CanvasView {
             editor.selectChildren()
             return
         case 51, 117:  // delete
+            if editor.removeSelectedGradientStop() { needsDisplay = true; return }
             if editor.editingPathID != nil, editor.deleteSelectedPathPoints() { needsDisplay = true; return }
             editor.deleteSelection()
             return

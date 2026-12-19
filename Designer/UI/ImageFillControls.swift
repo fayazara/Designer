@@ -36,23 +36,58 @@ struct ImageFillField: View {
     }
 }
 
-/// The scale mode of an image fill, plus its scale for the modes that have one.
+/// How an image fill sits (scale mode and scale), how it is turned and faded, and a button to
+/// the picture's adjustments.
 struct ImageFillOptions: View {
+    @Bindable var editor: Editor
+    let index: Int
     let paint: Paint
-    var onMode: (ImageFillMode) -> Void
-    var onScale: (Double) -> Void
+    @State private var adjusting = false
+
+    private func update(_ name: String, key: String = "", _ body: @escaping (inout Paint) -> Void) {
+        let i = index
+        editor.updateSelection(key: key.isEmpty ? "" : "fill\(i)\(key)", name: name) { n in
+            guard i < n.fills.count else { return }
+            body(&n.fills[i])
+        }
+    }
 
     var body: some View {
-        Columns {
-            FieldMenu(title: paint.fillMode.title, icon: Self.icon(paint.fillMode),
-                      options: ImageFillMode.allCases.map { ($0, $0.title) }, selection: paint.fillMode, onSelect: onMode)
+        VStack(spacing: DS.rowGap) {
+            Columns {
+                FieldMenu(title: paint.fillMode.title, icon: Self.icon(paint.fillMode),
+                          options: ImageFillMode.allCases.map { ($0, $0.title) }, selection: paint.fillMode) { mode in
+                    update("Image Scale Mode") { $0.imageMode = mode }
+                }
                 .help("Scale mode")
                 .span(2)
-            if paint.fillMode.usesScale {
-                NumberField(icon: "arrow.up.left.and.arrow.down.right", value: (paint.tileScale * 100).rounded(), decimals: 0, suffix: "%", range: 1...1000) { v in
-                    onScale(v / 100)
+                if paint.fillMode.usesScale {
+                    NumberField(icon: "arrow.up.left.and.arrow.down.right", value: (paint.tileScale * 100).rounded(), decimals: 0, suffix: "%", range: 1...1000) { v in
+                        update("Image Scale", key: "s") { $0.imageScale = v / 100 }
+                    }
+                    .help("Image scale")
                 }
-                .help("Image scale")
+            }
+            Columns {
+                NumberField(icon: "circle.lefthalf.filled", value: (paint.imageAlpha * 100).rounded(), decimals: 0, suffix: "%", range: 0...100) { v in
+                    update("Image Opacity", key: "o") { $0.imageOpacity = v >= 100 ? nil : v / 100 }
+                }
+                .help("Image opacity")
+                CellButton(symbol: "rotate.right", help: paint.rotationDegrees == 0 ? "Rotate 90°" : "Rotate 90° (now \(paint.rotationDegrees)°)", isOn: paint.rotationDegrees != 0) {
+                    update("Rotate Image") { $0.imageRotation = (($0.rotationDegrees + 90) % 360) == 0 ? nil : ($0.rotationDegrees + 90) % 360 }
+                }
+                CellButton(symbol: "slider.horizontal.3", help: "Image adjustments", isOn: !paint.adjustments.isIdentity || adjusting) { adjusting = true }
+                    .popover(isPresented: $adjusting, arrowEdge: .leading) {
+                        ImageAdjustmentsEditor(adjustments: paint.adjustments) { channel, value in
+                            update("Image Adjustment", key: "adj\(channel.rawValue)") { p in
+                                var a = p.imageAdjust ?? .zero
+                                a[keyPath: channel.keyPath] = value
+                                p.imageAdjust = a.isIdentity ? nil : a
+                            }
+                        } onReset: {
+                            update("Reset Image Adjustments") { $0.imageAdjust = nil }
+                        }
+                    }
             }
         }
     }
@@ -64,5 +99,36 @@ struct ImageFillOptions: View {
         case .crop: "crop"
         case .tile: "square.grid.2x2"
         }
+    }
+}
+
+/// Exposure, Contrast, Saturation, Temperature, Tint, Highlights and Shadows, each −100…100.
+struct ImageAdjustmentsEditor: View {
+    let adjustments: ImageAdjustments
+    var onChange: (ImageAdjustments.Channel, Double) -> Void
+    var onReset: () -> Void
+
+    var body: some View {
+        VStack(spacing: DS.lg) {
+            ForEach(ImageAdjustments.Channel.allCases, id: \.self) { channel in
+                let value = adjustments[keyPath: channel.keyPath]
+                HStack(spacing: DS.md) {
+                    Text(channel.title).font(DS.bodyFont).foregroundStyle(DS.secondary).frame(width: 74, alignment: .leading)
+                    Slider(value: Binding(get: { value }, set: { onChange(channel, $0.rounded()) }), in: ImageAdjustments.range)
+                        .controlSize(.small)
+                    Text("\(Int(value))").font(DS.fieldFont).frame(width: 30, alignment: .trailing)
+                        .foregroundStyle(value == 0 ? DS.tertiary : Color.primary)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Reset", action: onReset)
+                    .font(DS.captionFont)
+                    .buttonStyle(.link)
+                    .disabled(adjustments.isIdentity)
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
     }
 }

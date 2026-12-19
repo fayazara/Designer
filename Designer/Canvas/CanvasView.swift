@@ -55,6 +55,8 @@ enum CanvasGesture {
     case penHandle
     /// Dragging one of an ellipse's arc handles (start, sweep, ratio).
     case arc(ArcDragState)
+    /// Dragging a handle or stop of the gradient being edited.
+    case gradient(GradientDragState)
 
     struct TranslateState {
         var start: CGPoint

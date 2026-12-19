@@ -99,6 +99,8 @@ extension CanvasView {
             }
         }
 
+        drawGradientEditor(ctx)
+
         // Marquee
         if let m = marqueeRect {
             let r = editor.camera.toScreen(m)

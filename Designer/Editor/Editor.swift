@@ -104,6 +104,8 @@ final class Editor {
 
     var currentPageID: UUID
     var selection: Set<UUID> = [] { didSet { if oldValue != selection { selectionChanged() } } }
+    /// The gradient fill whose handles are showing on the canvas (see Editor+Gradient).
+    var gradientEdit: GradientEditState?
     var tool: Tool = .move { didSet { if oldValue != tool { toolChanged(from: oldValue) } } }
     var lastShapeTool: Tool = .rectangle
     /// The last ⌘D, so the next one repeats the same offset (see Editor+SmartDuplicate).
@@ -325,6 +327,7 @@ final class Editor {
         }
         if let editing = editingPathID, !selection.contains(editing) { editingPathID = nil }
         selectedPathPoints = []
+        if gradientEdit.map({ selection != [$0.nodeID] }) == true { gradientEdit = nil }
         if selection.isEmpty { isScalePanelOpen = false }
         scaleBase = selectionBounds
         invalidateCanvas()

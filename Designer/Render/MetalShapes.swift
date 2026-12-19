@@ -175,8 +175,11 @@ final class MetalShapes {
                     else { return false }
                 }
                 if let paint = paints.first, paint.kind == .image {
-                    guard paint.fillMode == .fill, paint.imageRef != nil else { return false }
+                    // Adjusted, turned or faded pictures are drawn (and cached) by Quartz.
+                    guard paint.fillMode == .fill, paint.imageRef != nil, paint.isPlainImage else { return false }
                 } else if let paint = paints.first, paint.kind != .solid {
+                    // Angular and diamond gradients, and moved radial handles, are Quartz-only.
+                    guard paint.kind == .linear || (paint.kind == .radial && paint.handles == nil) else { return false }
                     let stops = paint.gradientStops
                     guard stops.count <= 4, stops.allSatisfy({ $0.color.a == 1 }) else { return false }
                 }
@@ -286,7 +289,7 @@ final class MetalShapes {
                     data[4+i] = color(stop.color)
                     data[8][i] = Float(stop.position)
                 }
-                let (a, b) = Renderer.gradientPoints(angle: paint.angle, rect: n.localRect)
+                let (a, b) = Renderer.linearPoints(paint, rect: n.localRect)
                 data[9] = V(Float(a.x*scale), Float(a.y*scale), Float((b.x-a.x)*scale), Float((b.y-a.y)*scale))
             }
             emit(alpha)

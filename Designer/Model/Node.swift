@@ -66,12 +66,14 @@ nonisolated enum BooleanOp: String, Codable, CaseIterable, Identifiable, Sendabl
 }
 
 nonisolated enum PaintKind: String, Codable, CaseIterable, Sendable {
-    case solid, linear, radial, image
+    case solid, linear, radial, angular, diamond, image
     var title: String {
         switch self {
         case .solid: "Solid"
         case .linear: "Linear"
         case .radial: "Radial"
+        case .angular: "Angular"
+        case .diamond: "Diamond"
         case .image: "Image"
         }
     }
@@ -95,6 +97,12 @@ nonisolated struct Paint: Codable, Equatable, Identifiable, Sendable {
     var imageRef: UUID?
     var imageMode: ImageFillMode?
     var imageScale: Double?
+    /// Image fills (Figma's Basic adjustments, opacity and 90° rotation); see `ImageAdjustments`.
+    var imageAdjust: ImageAdjustments?
+    var imageOpacity: Double?
+    var imageRotation: Int?
+    /// Gradient handles (`GradientHandles`); nil uses the kind's default placement.
+    var handles: GradientHandles?
     /// The colour style this solid fill follows; nil when it holds its own colour. Optional so
     /// older documents still decode.
     var styleID: UUID?

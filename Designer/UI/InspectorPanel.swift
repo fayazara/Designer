@@ -853,10 +853,12 @@ extension Paint {
     struct Key: Equatable {
         let kind: PaintKind, color: RGBA, stops: [GradientStop], angle: Double, enabled: Bool
         let image: UUID?, mode: ImageFillMode?, scale: Double?, style: UUID?
+        let handles: GradientHandles?, adjust: ImageAdjustments?, opacity: Double?, rotation: Int?
         init(_ p: Paint) {
             style = p.styleID
             kind = p.kind; color = p.color; stops = p.stops; angle = p.angle; enabled = p.isEnabled
             image = p.imageRef; mode = p.imageMode; scale = p.imageScale
+            handles = p.handles; adjust = p.imageAdjust; opacity = p.imageOpacity; rotation = p.imageRotation
         }
     }
 }
@@ -895,6 +897,17 @@ private struct PaintRow: View {
         }
     }
 
+    static func icon(_ kind: PaintKind) -> String {
+        switch kind {
+        case .solid: "square.fill"
+        case .linear: "square.bottomhalf.filled"
+        case .radial: "circle.circle"
+        case .angular: "safari"
+        case .diamond: "diamond"
+        case .image: "photo"
+        }
+    }
+
     var body: some View {
         let _ = editor.contentVersion
         VStack(spacing: DS.rowGap) {
@@ -912,7 +925,7 @@ private struct PaintRow: View {
                     } else if paint.kind == .image {
                         ImageFillField(editor: editor, paint: paint, index: index)
                     } else {
-                        GradientField(paint: paint) { stops in update("Gradient", key: "g") { $0.stops = stops } }
+                        GradientFieldRow(editor: editor, index: index, paint: paint)
                     }
                 }
                 .opacity(paint.isEnabled ? 1 : 0.5)
@@ -932,6 +945,7 @@ private struct PaintRow: View {
                             if kind == .image && paint.imageRef == nil { editor.chooseImageFill(index: index); return }
                             update("Fill Type") { p in
                                 p.kind = kind
+                                p.handles = nil
                                 if kind != .solid { p.styleID = nil }
                                 if kind != .solid && kind != .image && p.stops.count < 2 {
                                     p.stops = [GradientStop(position: 0, color: p.color.withAlpha(1)), GradientStop(position: 1, color: p.color.withAlpha(0))]
@@ -942,7 +956,7 @@ private struct PaintRow: View {
                         }
                     }
                 } label: {
-                    MenuFieldLabel(title: paint.kind.title, icon: paint.kind == .solid ? "square.fill" : paint.kind == .linear ? "square.bottomhalf.filled" : paint.kind == .image ? "photo" : "circle.circle")
+                    MenuFieldLabel(title: paint.kind.title, icon: Self.icon(paint.kind))
                 }
                 .menuStyle(.button)
                 .buttonStyle(.plain)
@@ -952,41 +966,17 @@ private struct PaintRow: View {
 
                 if paint.kind == .linear {
                     NumberField(icon: "arrow.up.right", value: paint.angle, decimals: 0, suffix: "°", range: -360...360) { a in
-                        update("Gradient Angle", key: "a") { $0.angle = a }
+                        update("Gradient Angle", key: "a") { $0.angle = a; $0.handles = nil }
                     }
                     .help("Angle")
                 }
             }
             .opacity(paint.isEnabled ? 1 : 0.5)
             if paint.kind == .image {
-                ImageFillOptions(paint: paint) { mode in
-                    update("Image Scale Mode") { $0.imageMode = mode }
-                } onScale: { scale in
-                    update("Image Scale", key: "s") { $0.imageScale = scale }
-                }
-                .opacity(paint.isEnabled ? 1 : 0.5)
+                ImageFillOptions(editor: editor, index: index, paint: paint)
+                    .opacity(paint.isEnabled ? 1 : 0.5)
             }
         }
-    }
-}
-
-private struct GradientField: View {
-    let paint: Paint
-    var onChange: ([GradientStop]) -> Void
-
-    var body: some View {
-        let stops = paint.gradientStops.sorted { $0.position < $1.position }
-        HStack(spacing: DS.sm) {
-            ColorSwatch(color: stops.first?.color) { c in var s = stops; s[0].color = c; onChange(s) }
-            LinearGradient(stops: stops.map { .init(color: Color(nsColor: $0.color.nsColor), location: $0.position) }, startPoint: .leading, endPoint: .trailing)
-                .frame(height: 10)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-            ColorSwatch(color: stops.last?.color) { c in var s = stops; s[s.count - 1].color = c; onChange(s) }
-        }
-        .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity)
-        .fieldChrome()
     }
 }
 

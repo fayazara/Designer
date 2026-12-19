@@ -257,15 +257,45 @@ struct Renderer {
             ctx.addPath(path)
             ctx.clip()
             if paint.kind == .linear {
-                let (a, b) = Self.gradientPoints(angle: paint.angle, rect: rect)
+                let (a, b) = Self.linearPoints(paint, rect: rect)
                 ctx.drawLinearGradient(gradient, start: a, end: b, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-            } else {
-                ctx.translateBy(x: rect.midX, y: rect.midY)
-                ctx.scaleBy(x: max(rect.width / 2, 0.01), y: max(rect.height / 2, 0.01))
+            } else if let m = GradientMath.matrix(paint.resolvedHandles(size: rect.size), size: rect.size) {
+                ctx.translateBy(x: rect.minX, y: rect.minY)
+                ctx.concatenate(m)
                 ctx.drawRadialGradient(gradient, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: 1, options: .drawsAfterEndLocation)
             }
             ctx.restoreGState()
+        case .angular, .diamond:
+            drawRasterGradient(paint, path: path, rect: rect, in: ctx)
         }
+    }
+
+    /// Angular and diamond gradients: a cached bitmap of the layer's rect (see `GradientRaster`).
+    private func drawRasterGradient(_ paint: Paint, path: CGPath, rect: CGRect, in ctx: CGContext) {
+        guard rect.width > 0, rect.height > 0 else { return }
+        let bucket = GradientRaster.bucket(pixels: max(rect.width, rect.height) * Self.scale(of: ctx))
+        guard let image = GradientRaster.image(paint, size: rect.size, bucket: bucket) else { return }
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.clip()
+        ctx.interpolationQuality = .high
+        Self.draw(image, in: rect, ctx)
+        ctx.restoreGState()
+    }
+
+    /// Device pixels per user-space unit, so bitmaps are generated at the size they are shown.
+    static func scale(of ctx: CGContext) -> CGFloat {
+        let t = ctx.ctm
+        let s = sqrt(abs(t.a * t.d - t.b * t.c))
+        return s.isFinite && s > 0 ? s : 1
+    }
+
+    /// A linear gradient's start and end in the layer's local space: its handles, or the axis
+    /// implied by `angle`.
+    static func linearPoints(_ paint: Paint, rect: CGRect) -> (CGPoint, CGPoint) {
+        guard let h = paint.handles else { return gradientPoints(angle: paint.angle, rect: rect) }
+        let (s, e, _) = GradientMath.localPoints(h, size: rect.size)
+        return (CGPoint(x: rect.minX + s.x, y: rect.minY + s.y), CGPoint(x: rect.minX + e.x, y: rect.minY + e.y))
     }
 
     private func drawImageFill(_ paint: Paint, path: CGPath, rect: CGRect, in ctx: CGContext) {
@@ -273,14 +303,35 @@ struct Renderer {
         defer { ctx.restoreGState() }
         ctx.addPath(path)
         ctx.clip()
-        guard let picture = ImageCache.picture(paint.imageRef, in: doc) else {
+        guard let base = ImageCache.picture(paint.imageRef, in: doc), let ref = paint.imageRef else {
             // The asset is missing or unreadable: show a neutral placeholder.
             ctx.setFillColor(CGColor(gray: 0.85, alpha: 1))
             ctx.fill(rect)
             return
         }
         ctx.interpolationQuality = .high
-        switch ImageFillLayout.layout(mode: paint.fillMode, imageSize: picture.size, in: rect, scale: paint.tileScale) {
+        let turns = paint.rotationDegrees
+        let logical = turns == 90 || turns == 270 ? CGSize(width: base.size.height, height: base.size.width) : base.size
+        let layout = ImageFillLayout.layout(mode: paint.fillMode, imageSize: logical, in: rect, scale: paint.tileScale)
+        // Adjusted or turned pictures come from a cache, sized for what is shown.
+        var picture = base
+        if paint.needsProcessedImage {
+            let shown: CGSize
+            switch layout {
+            case .single(let r): shown = r.size
+            case .tiled(let size, _): shown = size
+            }
+            let pixels = max(shown.width, shown.height) * Self.scale(of: ctx)
+            picture = ImageAdjustCache.picture(ref, adjust: paint.adjustments, rotation: turns, pixels: pixels, in: doc) ?? base
+        }
+        let faded = paint.imageAlpha < 0.999
+        if faded {
+            // Composite with the layer's own alpha, then fade the picture inside it.
+            ctx.beginTransparencyLayer(in: ctx.boundingBoxOfClipPath.intersection(rect.insetBy(dx: -1, dy: -1)), auxiliaryInfo: nil)
+            ctx.setAlpha(CGFloat(paint.imageAlpha))
+        }
+        defer { if faded { ctx.endTransparencyLayer() } }
+        switch layout {
         case .single(let r):
             Self.draw(picture.image, in: r, ctx)
         case let .tiled(size, origin):

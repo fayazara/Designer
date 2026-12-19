@@ -54,6 +54,8 @@ enum SVGExporter {
         var blendMovedOut = false
         /// Picture definitions already written, by asset.
         var imageDefs: [UUID: String] = [:]
+        /// Adjusted or turned variants of a picture, by asset and settings.
+        var variantDefs: [ImageAdjustCache.Key: String] = [:]
 
         mutating func uid(_ prefix: String) -> String {
             var candidate: String
@@ -103,20 +105,45 @@ enum SVGExporter {
             }
         }
 
-        /// A `<pattern>` for an image fill, or nil when its picture is missing.
+        /// A `<pattern>` for an image fill, or nil when its picture is missing. Adjusted or turned
+        /// fills embed the processed picture (at most 2048 px on the long side), since SVG can't
+        /// express the adjustments.
         mutating func imagePaint(_ p: Paint, n: Node) -> String? {
-            guard let ref = p.imageRef, let data = doc.assets[ref], let picture = ImageCache.picture(ref, in: doc) else { return nil }
+            guard let ref = p.imageRef, let data = doc.assets[ref], let base = ImageCache.picture(ref, in: doc) else { return nil }
+            var picture = base
             let image: String
-            if let known = imageDefs[ref] {
+            if p.needsProcessedImage,
+               let processed = ImageAdjustCache.picture(ref, adjust: p.adjustments, rotation: p.rotationDegrees, pixels: 2048, in: doc),
+               let png = GradientRaster.png(processed.image) {
+                picture = processed
+                let key = ImageAdjustCache.Key(asset: ref, adjust: p.adjustments, rotation: p.rotationDegrees, bucket: max(processed.image.width, processed.image.height))
+                if let known = variantDefs[key] {
+                    image = known
+                } else {
+                    image = uid("pic")
+                    variantDefs[key] = image
+                    defs += SVGExporter.imageDefinition(id: image, data: png, size: processed.size)
+                }
+            } else if let known = imageDefs[ref] {
                 image = known
             } else {
                 image = uid("pic")
                 imageDefs[ref] = image
-                defs += SVGExporter.imageDefinition(id: image, data: data, size: picture.size)
+                defs += SVGExporter.imageDefinition(id: image, data: data, size: base.size)
             }
             let id = uid("fillimg")
             let layout = ImageFillLayout.layout(mode: p.fillMode, imageSize: picture.size, in: n.localRect, scale: p.tileScale)
-            defs += SVGExporter.imagePattern(id: id, image: image, size: picture.size, layout: layout, bounds: n.localRect)
+            defs += SVGExporter.imagePattern(id: id, image: image, size: picture.size, layout: layout, bounds: n.localRect, opacity: p.imageAlpha)
+            return id
+        }
+
+        /// A `<pattern>` holding a generated PNG of an angular or diamond gradient. SVG has no
+        /// conic or diamond gradient, so these export as a 512 px raster over the layer's rect.
+        mutating func rasterGradientPaint(_ p: Paint, n: Node) -> String? {
+            let rect = n.localRect
+            guard let image = GradientRaster.image(p, size: rect.size, bucket: 512), let png = GradientRaster.png(image) else { return nil }
+            let id = uid("fillgrad")
+            defs += "    <pattern id=\"\(id)\" patternUnits=\"userSpaceOnUse\" x=\"\(f(rect.minX))\" y=\"\(f(rect.minY))\" width=\"\(f(rect.width))\" height=\"\(f(rect.height))\"><image width=\"\(f(rect.width))\" height=\"\(f(rect.height))\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,\(png.base64EncodedString())\"/></pattern>\n"
             return id
         }
 
@@ -140,16 +167,22 @@ enum SVGExporter {
             case .image:
                 // A missing picture paints nothing rather than a broken reference.
                 return imagePaint(p, n: n).map { "\"url(#\($0))\"" } ?? "\"none\""
+            case .angular, .diamond:
+                // SVG has no conic or diamond gradient; a missing bitmap paints nothing.
+                return rasterGradientPaint(p, n: n).map { "\"url(#\($0))\"" } ?? "\"none\""
             case .linear, .radial:
                 let id = uid("g")
                 let stops = p.gradientStops.sorted { $0.position < $1.position }.map {
                     "<stop offset=\"\(f($0.position))\" stop-color=\"\($0.color.svgColor)\"\($0.color.a < 1 ? " stop-opacity=\"\(f($0.color.a))\"" : "")/>"
                 }.joined()
                 if p.kind == .linear {
-                    let (a, b) = Renderer.gradientPoints(angle: p.angle, rect: n.localRect)
+                    let (a, b) = Renderer.linearPoints(p, rect: n.localRect)
                     defs += "    <linearGradient id=\"\(id)\" gradientUnits=\"userSpaceOnUse\" x1=\"\(f(a.x))\" y1=\"\(f(a.y))\" x2=\"\(f(b.x))\" y2=\"\(f(b.y))\">\(stops)</linearGradient>\n"
+                } else if let m = GradientMath.matrix(p.resolvedHandles(size: n.localRect.size), size: n.localRect.size) {
+                    let t = m
+                    defs += "    <radialGradient id=\"\(id)\" gradientUnits=\"userSpaceOnUse\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"matrix(\(f(t.a)) \(f(t.b)) \(f(t.c)) \(f(t.d)) \(f(t.tx + n.localRect.minX)) \(f(t.ty + n.localRect.minY)))\">\(stops)</radialGradient>\n"
                 } else {
-                    defs += "    <radialGradient id=\"\(id)\" gradientUnits=\"userSpaceOnUse\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"translate(\(f(n.width / 2)) \(f(n.height / 2))) scale(\(f(max(n.width / 2, 0.01))) \(f(max(n.height / 2, 0.01))))\">\(stops)</radialGradient>\n"
+                    return "\"none\""
                 }
                 return "\"url(#\(id))\""
             }
