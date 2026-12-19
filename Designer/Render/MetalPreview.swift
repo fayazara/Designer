@@ -71,6 +71,7 @@ final class MetalPreview {
     private var background: RGBA?
     private var page: UUID?
     private var hidden: UUID?
+    var photoUploads: Int { shapes?.photoUploads ?? 0 }
     private(set) var stats = Stats()
     private(set) var byteCount = 0
     let budget: Int
@@ -159,7 +160,7 @@ final class MetalPreview {
         desc.usage = [.shaderRead, .renderTarget]
         guard let texture = device.makeTexture(descriptor: desc) else { return nil }
         let ids = frame.index.candidates(frame.document.pages[frame.page].rootIDs, parent: nil, in: key.padded)
-        if shapes?.encode(ids, frame: frame, tile: key, target: texture, command: command) == true {
+        if shapes?.encode(ids, frame: frame, tile: key, target: texture, generation: generation, command: command) == true {
             stats.native += 1
         } else {
             guard rasterize(ids, frame: frame, key: key, into: texture) else { return nil }

@@ -121,3 +121,44 @@ struct MetalPreviewTests {
         #expect(preview.byteCount <= preview.budget)
     }
 }
+
+extension MetalPreviewTests {
+    @Test func photoMipmapsAcrossTilesAndZoom() throws {
+        _ = NSApplication.shared
+        let ctx = try #require(CGContext(data: nil, width: 1024, height: 512, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5))
+        ctx.fill(CGRect(x: 0, y: 256, width: 1024, height: 256))
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 384, y: 0, width: 384, height: 256))
+        let bitmap = NSBitmapImageRep(cgImage: try #require(ctx.makeImage()))
+        var doc = DesignDocument()
+        let ref = doc.addAsset(try #require(bitmap.representation(using: .png, properties: [:])))
+        var node = Node(kind: .image, name: "Picture", rect: CGRect(x: 0, y: 0, width: 256, height: 256))
+        node.imageRef = ref
+        doc.insert(node, parent: nil, pageIndex: 0)
+        let preview = try #require(MetalPreview())
+        for scale: CGFloat in [3, 0.5, 1.25] {
+            let actual = try render(preview, doc, scale: scale, side: Int(256 * scale))
+            let reference = try #require(Exporter.image(ids: [node.id], document: doc, scale: scale, background: .white))
+            try compare(actual, reference)
+        }
+        #expect(preview.stats.rasterized == 0)
+        #expect(preview.photoUploads == 1)
+        preview.purge()
+        node.kind = .rectangle
+        node.imageRef = nil
+        node.fills = [.image(ref)]
+        doc.nodes[node.id] = node
+        let fill = try render(preview, doc)
+        let reference = try #require(Exporter.image(ids: [node.id], document: doc, scale: 1, background: .white))
+        try compare(fill, reference)
+        #expect(preview.photoUploads == 2)
+        #expect(preview.stats.rasterized == 0)
+        node.fills = [.image(ref, mode: .fit)]
+        doc.nodes[node.id] = node
+        preview.invalidate()
+        _ = try render(preview, doc)
+        #expect(preview.stats.rasterized == 1)
+    }
+}

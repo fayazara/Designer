@@ -79,3 +79,41 @@ struct PreviewBenchmark {
         }
     }
 }
+
+extension PreviewBenchmark {
+    @Test func photoZoom() throws {
+        _ = NSApplication.shared
+        let preview = try #require(MetalPreview())
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2048, height: 1536, mipmapped: false)
+        desc.usage = .renderTarget
+        let target = try #require(preview.device.makeTexture(descriptor: desc))
+        var doc = DesignDocument()
+        for i in 0..<3 {
+            try autoreleasepool {
+                let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4800, pixelsHigh: 3200,
+                    bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 24))
+                arc4random_buf(try #require(rep.bitmapData), rep.bytesPerRow * rep.pixelsHigh)
+                let data = try #require(rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9]))
+                print("Photo \(i): \(data.count) bytes")
+                var node = Node(kind: .image, name: "Photo", rect: CGRect(x: i * 1200, y: 0, width: 1200, height: 800))
+                node.fills = []
+                node.imageRef = doc.addAsset(data)
+                doc.insert(node, parent: nil, pageIndex: 0)
+            }
+        }
+        let index = SceneIndex(doc, page: 0), paths = PreviewPaths()
+        try measure("Photo zoom") { i in
+            let scale = CGFloat(0.4 * pow(2.0, Double(abs(i % 14 - 7)) / 3))
+            let frame = PreviewFrame(document: doc, page: 0, index: index, paths: paths, hidden: nil,
+                background: .white, origin: CGPoint(x: 1800 - 1024 / scale, y: 400 - 768 / scale),
+                pixelsPerPoint: scale, viewport: CGSize(width: 2048, height: 1536))
+            let command = try #require(preview.queue.makeCommandBuffer())
+            try #require(preview.encode(frame, into: target, command: command, settled: false))
+            command.commit()
+            command.waitUntilCompleted()
+            try #require(command.status == .completed)
+        }
+        print(preview.stats)
+    }
+}

@@ -42,3 +42,10 @@ frames. The benchmark compares full Quartz redraws, small camera movements with
 cached tiles, and rebuilding every visible tile with reusable masks and paths.
 Metal timings include GPU completion. They exclude window presentation, interaction
 overlays and input handling, so they do not measure the display refresh rate.
+
+Use `--filter photoZoom` with the same release benchmark command to isolate
+large images. It generates three 4800 × 3200 JPEGs and zooms around the middle
+of the strip from 0.4 to about 2 pixels per point and back. The five warmup
+frames include the initial image uploads. Check the median and p95 alongside
+the tile counts. On the native Metal path the photo scene should report zero
+Quartz rasterizations.

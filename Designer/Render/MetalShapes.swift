@@ -2,7 +2,7 @@ import MetalPerformanceShaders
 import AppKit
 import Foundation
 
-/// Fast path for ordinary vector layers. Keep the entire tile on Quartz if a
+/// Fast path for ordinary vectors and pictures. Keep the entire tile on Quartz if a
 /// blend, clipped subtree or stroke would require different compositing rules.
 final class MetalShapes {
     private struct MaskKey: Hashable {
@@ -58,7 +58,64 @@ final class MetalShapes {
         }
     }
 
+    // Asset IDs are immutable. Keep the source independent of tile resolution so
+    // rebuilding a zoom level only samples existing mipmaps.
+    private struct Photo {
+        let texture: MTLTexture
+        let size: CGSize
+        var lastUse: Int
+    }
+    private var photos: [UUID: Photo] = [:]
+    private var photoBytes = 0
+    private let photoBudget = 512 * 1024 * 1024
+    private(set) var photoUploads = 0
+
+    private func photo(_ id: UUID, document: DesignDocument, generation: Int,
+                       command: MTLCommandBuffer) -> Photo? {
+        if photos[id] != nil {
+            photos[id]?.lastUse = generation
+            return photos[id]
+        }
+        guard let picture = ImageCache.picture(id, in: document) else { return nil }
+        let w = picture.image.width, h = picture.image.height
+        guard max(w, h) <= 16384, w * h * 4 <= photoBudget else { return nil }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: true)
+        desc.usage = .shaderRead
+        let required = device.heapTextureSizeAndAlign(descriptor: desc).size
+        guard required <= photoBudget else { return nil }
+        // Never evict and re-upload the same photo across tiles in one frame.
+        while photoBytes + required > photoBudget {
+            guard let oldest = photos.min(by: { $0.value.lastUse < $1.value.lastUse }),
+                  oldest.value.lastUse < generation else { return nil }
+            photoBytes -= oldest.value.texture.allocatedSize
+            photos.removeValue(forKey: oldest.key)
+        }
+        guard let texture = device.makeTexture(descriptor: desc),
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+              let pixels = ctx.data else { return nil }
+        ctx.draw(picture.image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: pixels, bytesPerRow: ctx.bytesPerRow)
+        if texture.mipmapLevelCount > 1 {
+            guard let blit = command.makeBlitCommandEncoder() else { return nil }
+            blit.generateMipmaps(for: texture)
+            blit.endEncoding()
+        }
+        let result = Photo(texture: texture, size: picture.size, lastUse: generation)
+        photos[id] = result
+        photoBytes += texture.allocatedSize
+        photoUploads += 1
+        return result
+    }
+
     func purge() {
+        photos.removeAll()
+        photoBytes = 0
+        purgeMasks()
+    }
+
+    private func purgeMasks() {
         masks.removeAll()
         filters.removeAll()
         bytes = 0
@@ -118,7 +175,7 @@ final class MetalShapes {
             result.blurred[sigma] = output
             bytes += output.allocatedSize
         }
-        if bytes > capacity { purge() }
+        if bytes > capacity { purgeMasks() }
         return result
     }
 
@@ -129,9 +186,10 @@ final class MetalShapes {
         var padding: CGFloat
         var clip: CGRect
         var mask: Mask?
+        var photo: Photo?
     }
 
-    func encode(_ ids: [UUID], frame: PreviewFrame, tile: PreviewTile, target: MTLTexture,
+    func encode(_ ids: [UUID], frame: PreviewFrame, tile: PreviewTile, target: MTLTexture, generation: Int,
                 command: MTLCommandBuffer) -> Bool {
         // Masks clip with arbitrary outlines; leave such pages to Quartz.
         guard !frame.index.hasMasks else { return false }
@@ -148,8 +206,12 @@ final class MetalShapes {
                 guard n.previewBounds.intersects(clip) else { continue }
                 guard n.blendMode == .normal, !n.hasVisibleStroke, n.opacity == 1,
                       n.width > 0, n.height > 0, n.kind == .rectangle || n.kind == .ellipse ||
-                      n.kind == .polygon || n.kind == .star || n.kind == .frame || n.kind == .text else { return false }
-                let paints = n.fills.filter(\.isEnabled)
+                      n.kind == .polygon || n.kind == .star || n.kind == .frame || n.kind == .text || n.kind == .image else { return false }
+                var paints = n.fills.filter(\.isEnabled)
+                if n.kind == .image {
+                    guard paints.isEmpty, let ref = n.imageRef else { return false }
+                    paints = [.image(ref)]
+                }
                 let effects = n.shadows.filter(\.isEnabled)
                 guard paints.count <= 1, effects.count <= 4 else { return false }
                 // A monochrome mask cannot represent color emoji, multi-paint text
@@ -160,15 +222,15 @@ final class MetalShapes {
                           n.text?.unicodeScalars.allSatisfy({ $0.value < 0x2000 || $0.value == 0x2022 }) == true
                     else { return false }
                 }
-                // Image fills need the bitmap pipeline.
-                if paints.first?.kind == .image { return false }
-                if let paint = paints.first, paint.kind != .solid {
+                if let paint = paints.first, paint.kind == .image {
+                    guard paint.fillMode == .fill, paint.imageRef != nil else { return false }
+                } else if let paint = paints.first, paint.kind != .solid {
                     let stops = paint.gradientStops
                     guard stops.count <= 4, stops.allSatisfy({ $0.color.a == 1 }) else { return false }
                 }
                 let regular = (n.kind == .star || n.kind == .polygon) && (3...32).contains(n.sides)
                 let plainEllipse = n.kind == .ellipse && n.arc?.isFullEllipse ?? true
-                let primitive = (regular || n.kind == .rectangle || n.kind == .frame || plainEllipse) &&
+                let primitive = (regular || n.kind == .image || n.kind == .rectangle || n.kind == .frame || plainEllipse) &&
                     n.cornerRadius == 0 && effects.isEmpty
                 let overhang = n.kind == .text ? n.maxFontSize * scale : 0
                 if !primitive && max(n.width, n.height) * scale < 64 && effects.isEmpty { return false }
@@ -197,6 +259,12 @@ final class MetalShapes {
             guard let result = mask(items[i].node, scale: scale, padding: items[i].padding,
                                     paths: frame.paths, command: command) else { return false }
             items[i].mask = result
+        }
+        for i in items.indices where items[i].fill?.kind == .image {
+            guard let ref = items[i].fill?.imageRef,
+                  let source = photo(ref, document: frame.document, generation: generation, command: command)
+            else { return false }
+            items[i].photo = source
         }
         let pass = MTLRenderPassDescriptor()
         let bg = frame.background
@@ -247,7 +315,12 @@ final class MetalShapes {
             emit(item.mask?.blurred[Float(s.blur * scale / 2)] ?? alpha)
         }
         for s in item.effects where !s.isInner { shadow(s) }
-        if let paint = item.fill {
+        if let photo = item.photo,
+           case let .single(rect) = ImageFillLayout.layout(mode: .fill, imageSize: photo.size, in: n.localRect) {
+            data[3] = V(0, 0, 3, 0)
+            data[9] = V(Float(rect.minX * scale), Float(rect.minY * scale), Float(rect.width * scale), Float(rect.height * scale))
+            emit(photo.texture)
+        } else if let paint = item.fill {
             data[3] = .zero
             data[4] = color(paint.color)
             if paint.kind != .solid {
@@ -290,7 +363,7 @@ final class MetalShapes {
         return (dot(p, normal) - sector.y) / length(normal / size);
     }
     fragment float4 shade(Point in [[stage_in]], constant float4 *d [[buffer(0)]],
-                          texture2d<float> mask [[texture(0)]], texture2d<float> blur [[texture(1)]]) {
+                          texture2d<float> mask [[texture(0)]], texture2d<float> source [[texture(1)]]) {
         constexpr sampler smp(filter::linear, address::clamp_to_zero);
         float2 p = in.local, extent = d[1].zw, halfSize = extent * 0.5;
         float2 q = p - halfSize;
@@ -319,8 +392,15 @@ final class MetalShapes {
         }
         float4 c = d[4];
         float mode = d[3].z;
+        float2 clip = saturate(min(in.position.xy - d[11].xy, d[11].zw - in.position.xy) + 0.5);
+        if (mode == 3) {
+            constexpr sampler photo(filter::linear, mip_filter::linear, address::clamp_to_edge);
+            float2 uv = (p - d[9].xy) / d[9].zw;
+            // The uploaded BGRA pixels are already premultiplied.
+            return source.sample(photo, uv) * (coverage * clip.x * clip.y);
+        }
         if (mode < 0) {
-            float b = blur.sample(smp, (p - d[3].xy + d[2].x) / d[2].zw).r;
+            float b = source.sample(smp, (p - d[3].xy + d[2].x) / d[2].zw).r;
             coverage = mode == -1 ? b * (1 - coverage) : (1 - b) * coverage;
         } else if (mode > 0) {
             float2 axis = d[9].zw;
@@ -330,8 +410,6 @@ final class MetalShapes {
                 c = mix(c, d[4+i], b == a ? step(b,t) : saturate((t-a)/(b-a)));
             }
         }
-        // Device-space frame edges can cut through a pixel at fractional zoom.
-        float2 clip = saturate(min(in.position.xy - d[11].xy, d[11].zw - in.position.xy) + 0.5);
         return float4(c.rgb, 1) * (coverage * c.a * clip.x * clip.y);
     }
     """
