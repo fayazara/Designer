@@ -44,6 +44,7 @@ struct ContentView: View {
         .focusedSceneValue(\.editor, editor)
         .batchRenameSheet(editor)
         .versionHistorySupport(editor)
+        .librarySupport(editor)
         .sheet(isPresented: $editor.isExportSheetPresented) {
             ExportSheet(editor: editor)
         }

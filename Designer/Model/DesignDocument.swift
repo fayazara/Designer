@@ -21,12 +21,16 @@ nonisolated struct DesignDocument: Codable, Sendable {
     /// Stable identity that keys this document's version history (Application Support). Files
     /// saved before it existed get one on open, which the next save writes.
     var documentID = UUID()
+    /// Shared libraries this document uses and their cached copies (see SharedLibrary.swift).
+    var libraryUse = LibraryUsage()
+    /// Set once the document has published itself as a library.
+    var libraryPublish: LibraryPublishInfo?
 
     init() {
         pages = [Page(name: "Page 1")]
     }
 
-    private enum CodingKeys: String, CodingKey { case version, pages, nodes, assets, styles, id }
+    private enum CodingKeys: String, CodingKey { case version, pages, nodes, assets, styles, id, libraryUse, libraryPublish }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -38,6 +42,8 @@ nonisolated struct DesignDocument: Codable, Sendable {
         assets = Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
         styles = try c.decodeIfPresent(StyleLibrary.self, forKey: .styles) ?? StyleLibrary()
         documentID = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        libraryUse = try c.decodeIfPresent(LibraryUsage.self, forKey: .libraryUse) ?? LibraryUsage()
+        libraryPublish = try c.decodeIfPresent(LibraryPublishInfo.self, forKey: .libraryPublish)
         if pages.isEmpty { pages = [Page(name: "Page 1")] }
     }
 
@@ -49,12 +55,17 @@ nonisolated struct DesignDocument: Codable, Sendable {
         var ordered: [Node] = []
         ordered.reserveCapacity(nodes.count)
         for page in pages { for id in page.rootIDs { appendSubtree(id, into: &ordered) } }
+        // Cached copies of shared-library components sit outside every page; unused ones are dropped.
+        let usage = libraryUse.isEmpty ? libraryUse : liveLibraryUsage()
+        for item in usage.items { appendSubtree(item.id, into: &ordered) }
         try c.encode(ordered, forKey: .nodes)
-        let used = Set(nodes.values.flatMap { $0.assetRefs })
+        let used = Set(ordered.flatMap { $0.assetRefs })
         let raw = Dictionary(uniqueKeysWithValues: assets.filter { used.contains($0.key) }.map { ($0.key.uuidString, $0.value) })
         try c.encode(raw, forKey: .assets)
         if !styles.isEmpty { try c.encode(styles, forKey: .styles) }
         try c.encode(documentID, forKey: .id)
+        if !usage.isEmpty { try c.encode(usage, forKey: .libraryUse) }
+        try c.encodeIfPresent(libraryPublish, forKey: .libraryPublish)
     }
 
     private func appendSubtree(_ id: UUID, into list: inout [Node]) {

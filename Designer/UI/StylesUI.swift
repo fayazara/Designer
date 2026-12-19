@@ -13,6 +13,10 @@ struct StyleEntry: Identifiable {
     let id: UUID
     let name: String
     let preview: StylePreview
+    /// The shared library it comes from; nil for the document's own styles.
+    var section: String? = nil
+    /// The library no longer offers it, or can't be found.
+    var isMissing = false
 }
 
 /// Everything a styles popover needs, so the small button and the linked row share one.
@@ -27,9 +31,9 @@ struct StylePickerConfig {
 }
 
 extension Editor {
-    var colorStyleEntries: [StyleEntry] { styles.colors.map { StyleEntry(id: $0.id, name: $0.name, preview: .color($0.color)) } }
-    var typeStyleEntries: [StyleEntry] { styles.texts.map { StyleEntry(id: $0.id, name: $0.name, preview: .text($0)) } }
-    var effectStyleEntries: [StyleEntry] { styles.effects.map { StyleEntry(id: $0.id, name: $0.name, preview: .effect($0)) } }
+    var colorStyleEntries: [StyleEntry] { styleEntries(styles.colors, library: \.libraryID) { StyleEntry(id: $0.id, name: $0.name, preview: .color($0.color)) } }
+    var typeStyleEntries: [StyleEntry] { styleEntries(styles.texts, library: \.libraryID) { StyleEntry(id: $0.id, name: $0.name, preview: .text($0)) } }
+    var effectStyleEntries: [StyleEntry] { styleEntries(styles.effects, library: \.libraryID) { StyleEntry(id: $0.id, name: $0.name, preview: .effect($0)) } }
 
     func fillStylePicker(_ index: Int, selected: UUID?) -> StylePickerConfig {
         StylePickerConfig(title: "Color styles", entries: colorStyleEntries, selected: selected,
@@ -176,7 +180,12 @@ private struct StylesPopover: View {
     private var filtered: [StyleEntry] {
         let q = query.trimmingCharacters(in: .whitespaces)
         let list = q.isEmpty ? config.entries : config.entries.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        // The document's own styles first, then one block per library in the order given.
+        var order: [String] = []
+        for e in list { if let s = e.section, !order.contains(s) { order.append(s) } }
+        func rank(_ e: StyleEntry) -> Int { e.section.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0 }
         return list.sorted { a, b in
+            if rank(a) != rank(b) { return rank(a) < rank(b) }
             let ga = StyleName.split(a.name).group ?? "", gb = StyleName.split(b.name).group ?? ""
             return ga == gb ? a.name.localizedStandardCompare(b.name) == .orderedAscending : ga.localizedStandardCompare(gb) == .orderedAscending
         }
@@ -203,7 +212,11 @@ private struct StylesPopover: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { i, entry in
                             let group = StyleName.split(entry.name).group
-                            if let group, i == 0 || StyleName.split(items[i - 1].name).group != group {
+                            if let section = entry.section, i == 0 || items[i - 1].section != section {
+                                Text(section).font(DS.captionFont.weight(.semibold)).foregroundStyle(DS.secondary)
+                                    .padding(.horizontal, DS.md).padding(.top, i == 0 ? 0 : DS.lg).padding(.bottom, DS.xs)
+                            }
+                            if let group, i == 0 || items[i - 1].section != entry.section || StyleName.split(items[i - 1].name).group != group {
                                 Text(group).font(DS.captionFont.weight(.semibold)).foregroundStyle(DS.tertiary)
                                     .padding(.horizontal, DS.md).padding(.top, i == 0 ? 0 : DS.md).padding(.bottom, DS.xs)
                             }
@@ -263,6 +276,10 @@ private struct StylesPopover: View {
                     StyleGlyph(preview: entry.preview)
                     Text(StyleName.split(entry.name).leaf).font(DS.bodyFont).lineLimit(1)
                     Spacer(minLength: 0)
+                    if entry.isMissing {
+                        Image(systemName: "exclamationmark.triangle").font(.system(size: 9)).foregroundStyle(DS.tertiary)
+                            .help("This style is no longer in its library")
+                    }
                     if isSelected { Image(icon: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(DS.secondary) }
                 }
                 .padding(.horizontal, DS.md)
@@ -284,7 +301,7 @@ struct LocalStylesSection: View {
 
     var body: some View {
         let _ = editor.contentVersion
-        let lib = editor.styles
+        let lib = editor.styles.local
         let empty = lib.isEmpty
         InspectorSection("Local styles", isEmpty: empty) {
             Menu {

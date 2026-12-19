@@ -13,7 +13,7 @@ struct DesignerApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified(showsTitle: true))
-        .commands { DesignerCommands(); SearchCommands(); VersionHistoryCommands() }
+        .commands { DesignerCommands(); SearchCommands(); VersionHistoryCommands(); LibraryCommands() }
     }
 }
 

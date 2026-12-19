@@ -8,7 +8,9 @@ struct ComponentsListSection: View {
 
     var body: some View {
         let items = editor.componentItems
-        if !items.isEmpty {
+        let _ = editor.structureVersion
+        let libs = editor.document.libraryUse
+        if !items.isEmpty || !libs.enabled.isEmpty || editor.libraryCatalog.libraries.contains(where: { $0.id != editor.document.documentID }) {
             VStack(spacing: 1) {
                 Button {
                     withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
@@ -35,6 +37,9 @@ struct ComponentsListSection: View {
                         }
                     }
                     .padding(.horizontal, DS.md)
+                    LibraryComponentSections(editor: editor)
+                    LibraryUpdatesBanner(editor: editor)
+                    LibrariesButton(editor: editor)
                     Spacer().frame(height: DS.sm)
                 }
                 Rectangle().fill(DS.hairline).frame(height: 0.5).padding(.horizontal, DS.lg)
@@ -148,6 +153,7 @@ private struct InstanceSection: View {
                 Text(mainID.map { "Instance of \(Components.displayName(ofMain: $0, in: doc))" } ?? "Instance")
                     .font(DS.bodyFont).foregroundStyle(DS.secondary).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let mainID { LibraryInstanceNote(editor: editor, main: mainID) }
                 if let single, let mainID {
                     if let set = Components.setContaining(mainID, in: doc) {
                         ForEach(Components.variantPropertyNames(of: set, in: doc), id: \.self) { prop in

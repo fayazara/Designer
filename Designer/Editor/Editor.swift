@@ -112,6 +112,8 @@ final class Editor {
     @ObservationIgnored var smartDuplicate: SmartDuplicate?
     /// Checkpoints, named versions and restore (see VersionHistory).
     @ObservationIgnored lazy var versionHistory = VersionHistory(editor: self)
+    /// Shared libraries: publishing, enabling, updates (see LibraryController).
+    @ObservationIgnored lazy var sharedLibraries = LibraryController(editor: self)
     /// Frames that draw canvas overlays (layout grids, component set outlines), cached per edit.
     @ObservationIgnored var overlayFramesCache: OverlayFrames?
 

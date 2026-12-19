@@ -194,8 +194,10 @@ enum Components {
     /// Notes which mirrored properties an edit changed. `before` holds the layers as they were
     /// before the edit; only layers that mirror a main (or instance roots) matter.
     static func recordOverrides(in doc: inout DesignDocument, before: [UUID: Node]) {
+        // Cached copies of shared-library components are replaced wholesale, never overridden.
+        let cached = doc.libraryUse.items.isEmpty ? Set<UUID>() : doc.cachedLibraryNodeIDs
         for (id, old) in before {
-            guard var n = doc.nodes[id], n.sourceID != nil || n.componentID != nil else { continue }
+            guard !cached.contains(id), var n = doc.nodes[id], n.sourceID != nil || n.componentID != nil else { continue }
             var keys = Set(n.overrides ?? [])
             if n.fills != old.fills { keys.insert(.fills) }
             if n.strokes != old.strokes || n.strokeSides != old.strokeSides { keys.insert(.strokes) }

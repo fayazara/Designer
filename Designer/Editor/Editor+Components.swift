@@ -141,7 +141,7 @@ extension Editor {
 
     func goToMainComponent() {
         guard let root = selectedInstanceRoots.first, let mainID = document.nodes[root]?.componentID,
-              document.nodes[mainID] != nil else { return }
+              document.nodes[mainID] != nil, document.pageIndex(containing: mainID) != nil else { return }
         if let pi = document.pageIndex(containing: mainID) {
             let page = document.pages[pi].id
             if page != currentPageID { selectPage(page) }
@@ -151,7 +151,7 @@ extension Editor {
     }
 
     func goToMainComponent(_ mainID: UUID) {
-        guard document.nodes[mainID] != nil else { return }
+        guard document.nodes[mainID] != nil, document.pageIndex(containing: mainID) != nil else { return }
         if let pi = document.pageIndex(containing: mainID), document.pages[pi].id != currentPageID { selectPage(document.pages[pi].id) }
         selection = [mainID]
         zoomToSelection()

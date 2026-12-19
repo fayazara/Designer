@@ -8,6 +8,8 @@ nonisolated struct ColorStyle: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var name: String
     var color: RGBA
+    /// The shared library this is a cached copy of; nil for the document's own styles.
+    var libraryID: UUID?
 }
 
 /// A named set of type properties, applied to a whole text layer: family, weight, size,
@@ -25,6 +27,8 @@ nonisolated struct TypeStyle: Codable, Equatable, Identifiable, Sendable {
     /// Optional so styles saved before these existed still decode.
     var paragraphSpacing: Double?
     var textCase: TextCase?
+    /// The shared library this is a cached copy of; nil for the document's own styles.
+    var libraryID: UUID?
 
     init(name: String, from style: TextStyle = TextStyle()) {
         self.name = name
@@ -55,6 +59,8 @@ nonisolated struct EffectStyle: Codable, Equatable, Identifiable, Sendable {
     var backgroundBlur: Blur?
     /// Noise and texture. Optional so styles saved before they existed still decode.
     var surface: SurfaceEffects?
+    /// The shared library this is a cached copy of; nil for the document's own styles.
+    var libraryID: UUID?
 
     init(name: String, shadows: [Shadow] = [], layerBlur: Blur? = nil, backgroundBlur: Blur? = nil, surface: SurfaceEffects? = nil) {
         self.name = name
@@ -157,9 +163,11 @@ extension DesignDocument {
     /// Adds the styles of `library` this document doesn't have yet, matched by id; a style the
     /// document already has keeps its own value.
     nonisolated mutating func merge(styles library: StyleLibrary) {
-        for s in library.colors where !styles.colors.contains(where: { $0.id == s.id }) { styles.colors.append(s) }
-        for s in library.texts where !styles.texts.contains(where: { $0.id == s.id }) { styles.texts.append(s) }
-        for s in library.effects where !styles.effects.contains(where: { $0.id == s.id }) { styles.effects.append(s) }
+        // A copy of a shared-library style stays one only where that library is known.
+        func known(_ id: UUID?) -> UUID? { id.flatMap { l in libraryUse.libraries.contains { $0.id == l } ? l : nil } }
+        for var s in library.colors where !styles.colors.contains(where: { $0.id == s.id }) { s.libraryID = known(s.libraryID); styles.colors.append(s) }
+        for var s in library.texts where !styles.texts.contains(where: { $0.id == s.id }) { s.libraryID = known(s.libraryID); styles.texts.append(s) }
+        for var s in library.effects where !styles.effects.contains(where: { $0.id == s.id }) { s.libraryID = known(s.libraryID); styles.effects.append(s) }
     }
 
     /// Rewrites every layer's linked values from the library, and unlinks layers whose style no
