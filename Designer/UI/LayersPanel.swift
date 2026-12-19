@@ -64,7 +64,8 @@ struct LayersPanel: View {
             }
             .padding(.horizontal, DS.lg + 4)
             .frame(height: 34)
-            LayerList(editor: editor)
+            LayerSearchBar(editor: editor)
+            if editor.search.isFiltering { LayerSearchResults(editor: editor) } else { LayerList(editor: editor) }
         }
     }
 }

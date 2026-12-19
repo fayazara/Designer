@@ -141,6 +141,8 @@ final class Editor {
     var pathEditTool: PathEditTool = .move { didSet { invalidateCanvas() } }
     var expandedLayers: Set<UUID> = []
     var renamingLayerID: UUID?
+    /// Layer search, find & replace and batch rename state (Editor+Search.swift).
+    @ObservationIgnored let search = SearchState()
     var isExportSheetPresented = false
     var isInspectorPresented = true
     /// The Scale panel (K): uniform scaling that also scales strokes, radii, effects and text.

@@ -35,6 +35,7 @@ struct ContentView: View {
                 .toolbar { WindowToolbar(editor: editor) }
         }
         .focusedSceneValue(\.editor, editor)
+        .batchRenameSheet(editor)
         .sheet(isPresented: $editor.isExportSheetPresented) {
             ExportSheet(editor: editor)
         }
@@ -78,6 +79,7 @@ private struct CanvasArea: View {
             .animation(.snappy(duration: 0.24), value: editor.editingPathID != nil)
             .animation(.snappy(duration: 0.2), value: min(3, editor.penPointCount))
         }
+        .findReplacePanel(editor)
     }
 }
 
