@@ -22,7 +22,7 @@ struct DesignerCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .importExport) {
-            Button("Place Image…") { editor?.placeImageFromPanel() }
+            Button("Import…") { editor?.importFromPanel() }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
             Button("Export…") { editor?.isExportSheetPresented = true }
                 .keyboardShortcut("e", modifiers: [.command, .shift])

@@ -111,6 +111,9 @@ final class Editor {
     /// The interaction arrow picked in Prototype mode.
     var selectedConnection: ConnectionRef? { didSet { if oldValue != selectedConnection { invalidateCanvas() } } }
     @ObservationIgnored let prototype = PrototypeRuntime()
+    /// A small message over the canvas: what an import left out, a paste hint (see Editor+Import).
+    var notice: EditorNotice?
+    @ObservationIgnored var noticeTask: Task<Void, Never>?
     var tool: Tool = .move { didSet { if oldValue != tool { toolChanged(from: oldValue) } } }
     var lastShapeTool: Tool = .rectangle
     /// The last ⌘D, so the next one repeats the same offset (see Editor+SmartDuplicate).

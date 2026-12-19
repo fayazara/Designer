@@ -617,7 +617,8 @@ extension Editor {
     /// the markup could be imported.
     @discardableResult
     func insertSVG(_ markup: String, at point: CGPoint? = nil, name: String? = nil) -> Bool {
-        guard let result = SVGImporter.parse(markup) else { return false }
+        guard var result = SVGImporter.parse(markup) else { return false }
+        SVGImporter.finalizeText(&result)
         var nodes = result.nodes
         var roots = result.roots
         if roots.count > 1 {
@@ -638,6 +639,7 @@ extension Editor {
         let pi = pageIndex
         let groups = nodes.filter { $0.kind == .group }.map(\.id)
         perform("Paste SVG") { doc in
+            for (id, data) in result.assets { doc.assets[id] = data }
             for var n in nodes {
                 let target = n.parentID ?? parent
                 n.childIDs = []

@@ -67,42 +67,8 @@ extension Editor {
             pastePayload(payload, mode: mode)
             return
         }
-        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            let center = camera.toPage(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))
-            placeImageFiles(urls, at: center, spacing: 0)
-            return
-        }
-        // SVG markup (from code, a browser, Figma's "Copy as SVG"…) becomes editable layers.
-        if let svg = board.string(forType: .svg) ?? board.string(forType: .string).flatMap({ SVGImporter.looksLikeSVG($0) ? $0 : nil }) {
-            if insertSVG(svg) { return }
-            if let data = svg.data(using: .utf8), NSImage(data: data) != nil {
-                insertImage(data: data, name: "SVG")
-                return
-            }
-        }
-        if let png = board.data(forType: .png) {
-            insertImage(data: png)
-            return
-        }
-        if let image = NSImage(pasteboard: board), let png = image.pngData {
-            insertImage(data: png)
-            return
-        }
-        if let string = board.string(forType: .string), !string.isEmpty {
-            pasteText(string)
-        }
-    }
-
-    private func pasteText(_ string: String) {
-        let c = camera.toPage(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))
-        var n = makeNode(.text, rect: CGRect(origin: c.rounded, size: .zero))
-        n.text = string
-        n.name = String(string.split(separator: "\n").first ?? "Text").prefix(40).description
-        TextLayout.fit(&n)
-        n.setCenter(c)
-        let pi = pageIndex
-        let parent = frame(at: c)
-        perform("Paste") { doc in doc.insert(n, parent: parent, pageIndex: pi) }
-        selection = [n.id]
+        // Files, SVG markup (code, browsers, Figma's "Copy as SVG", Illustrator), pictures, PDFs and text
+        // all import through the same paste modes and targets (see Editor+Import).
+        pasteExternal(mode: mode)
     }
 }

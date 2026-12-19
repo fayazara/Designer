@@ -93,6 +93,7 @@ private struct CanvasArea: View {
             .animation(.snappy(duration: 0.2), value: min(3, editor.penPointCount))
         }
         .findReplacePanel(editor)
+        .overlay(alignment: .top) { ImportNoticeView(editor: editor) }
     }
 }
 

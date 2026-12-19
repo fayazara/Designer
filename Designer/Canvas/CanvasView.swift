@@ -175,7 +175,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         surface.install(in: self)
-        registerForDraggedTypes([.fileURL, .png, .tiff])
+        registerForDraggedTypes([.fileURL, .png, .tiff, .svg, .pdf, .string, .rtf, .html])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Design canvas")
@@ -322,21 +322,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     // MARK: Drag & drop
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self, NSImage.self], options: nil) ? .copy : []
+        editor.canAcceptDrop(sender.draggingPasteboard) ? .copy : []
     }
 
+    /// Files, SVG markup, pictures and text land at the drop point, in the frame under the cursor.
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let p = editor.camera.toPage(convert(sender.draggingLocation, from: nil))
-        let board = sender.draggingPasteboard
-        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            editor.placeImageFiles(urls, at: p, spacing: 24)
-            return true
-        }
-        if let image = NSImage(pasteboard: board), let data = image.pngData {
-            editor.insertImage(data: data, at: p)
-            return true
-        }
-        return false
+        return editor.handleDrop(sender.draggingPasteboard, at: p)
     }
 }
 

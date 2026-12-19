@@ -1,16 +1,51 @@
 import CoreGraphics
 import Foundation
 
-/// Turns SVG markup into editable layers, the way Figma and Sketch paste SVG:
-/// `<path>`, `<polyline>` and `<polygon>` become vector paths; `<rect>`, `<circle>` and
-/// `<ellipse>` become native shapes when they are axis-aligned (vector paths otherwise);
-/// `<g>` becomes a group. Fills, strokes, opacity, dashes and linear/radial gradients carry
-/// over. Transforms (including the viewBox) are baked into the geometry, which is exact for
-/// Bézier curves. `fill-rule="evenodd"` holes are kept by re-orienting nested contours, so
-/// they render the same with the nonzero rule Designer uses.
+/// Turns SVG markup into editable layers, the way Figma and Sketch paste SVG.
 ///
-/// Not imported: text, raster images, clip paths, masks, filters and patterns.
-enum SVGImporter {
+/// - Shapes: `<path>`, `<polyline>`, `<polygon>`, `<line>` become vector paths; `<rect>`,
+///   `<circle>` and `<ellipse>` stay native shapes (rotated and flipped ones too) unless a skew
+///   or an elliptical corner forces them into paths. `rx`/`ry` become the corner radius.
+/// - Structure: `<g>`, `<a>`, `<switch>`, nested `<svg>`, `<use>` and `<symbol>` (instanced,
+///   with `viewBox`/`preserveAspectRatio`). Every transform — `matrix`, `translate`, `scale`,
+///   `rotate`, `skewX`, `skewY` — is baked into the geometry, which is exact for Béziers; the
+///   root `viewBox` and lengths in `px`, `pt`, `pc`, `mm`, `cm`, `in`, `em`, `ex` and `%` follow.
+/// - Style: presentation attributes, inline `style` and `<style>` CSS (type, class, id,
+///   compound, descendant and child selectors with specificity), inheritance, `currentColor`,
+///   fill/stroke with opacities, `fill-rule="evenodd"` (kept by re-orienting nested contours),
+///   stroke width, caps, joins and dashes, `mix-blend-mode`.
+/// - Paint: solid, linear and radial gradients (`gradientUnits`, `gradientTransform`, `href`
+///   inheritance) mapped to Designer's gradient handles.
+/// - Clipping: `clip-path` becomes a mask layer inside a group. `<mask>` is approximated by the
+///   outline of its non-black content (luminance fades are lost).
+/// - Pictures: `<image>` with data URIs and relative file paths.
+/// - Text: `<text>`/`<tspan>` become text layers with runs, lines, anchors and font styling.
+/// - Filters: `feDropShadow`, Gaussian-blur drop and inner shadows (including the chains Figma
+///   and Designer write) and layer blur become shadows and layer blur.
+///
+/// Anything else is skipped and counted (`Result.skipped`).
+nonisolated enum SVGImporter {
+    struct Options {
+        /// Where relative `<image href>` paths resolve from; nil loads no files.
+        var baseURL: URL?
+        /// Stops a hostile file from expanding without bound (`<use>` chains and the like).
+        var maxElements = 400_000
+        /// How deep `<image>` markup may nest SVG inside SVG.
+        var nesting = 0
+
+        init(baseURL: URL? = nil) { self.baseURL = baseURL }
+    }
+
+    /// Where a text layer's anchor sits on the page; `finalizeText` positions the layer once its
+    /// size is known.
+    struct TextPlacement {
+        /// The `<text>` anchor (x, y of the first baseline) in page coordinates.
+        var anchor: CGPoint
+        var rotation: Double
+        /// 0 for `text-anchor: start`, 0.5 for `middle`, 1 for `end`.
+        var alignFactor: CGFloat
+    }
+
     struct Result {
         /// Every imported node in paint order (parents before children), page coordinates
         /// relative to the SVG viewport's top-left corner.
@@ -20,405 +55,224 @@ enum SVGImporter {
         /// The viewport size.
         var size: CGSize
         var name: String?
+        /// Where the viewport's top-left corner sat in the file's own coordinates (the `viewBox`
+        /// origin), so "paste in place" can return the artwork to where it came from.
+        var origin: CGPoint = .zero
+        /// Picture bytes the nodes refer to.
+        var assets: [UUID: Data] = [:]
+        /// Text layers waiting for their size (see `SVGImporter.finalizeText`).
+        var textPlacements: [UUID: TextPlacement] = [:]
+        /// Elements that could not be imported, by element name.
+        var skipped: [String: Int] = [:]
+        /// Things that imported approximately ("Masks use the outline of their content").
+        var notes: [String] = []
+
+        var skippedCount: Int { skipped.values.reduce(0, +) }
+
+        /// One line for the user, or nil when everything came through.
+        var summary: String? {
+            guard skippedCount > 0 else { return nil }
+            let detail = skipped.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+                .prefix(3).map { $0.value > 1 ? "\($0.key) ×\($0.value)" : $0.key }.joined(separator: ", ")
+            return "\(skippedCount) element\(skippedCount == 1 ? "" : "s") not imported (\(detail))"
+        }
     }
 
     static func looksLikeSVG(_ string: String) -> Bool {
         string.range(of: "<svg", options: .caseInsensitive) != nil
     }
 
-    static func parse(_ string: String) -> Result? {
+    static func parse(_ string: String, options: Options = Options()) -> Result? {
         guard let data = string.data(using: .utf8) else { return nil }
-        return parse(data)
+        return parse(data, options: options)
     }
 
-    static func parse(_ data: Data) -> Result? {
+    static func parse(_ data: Data, options: Options = Options()) -> Result? {
         guard let root = XMLTree.parse(data), let svg = root.first(named: "svg") else { return nil }
-        var builder = Builder(root: svg)
+        let builder = SVGBuilder(root: svg, options: options)
         builder.run()
         guard !builder.nodes.isEmpty else { return nil }
-        return Result(nodes: builder.nodes, roots: builder.roots, size: builder.size, name: svg.attributes["id"])
+        return builder.result(name: svg.attributes["id"])
     }
 }
 
-// MARK: - A tiny DOM
+// MARK: - Inherited style
 
-final class XMLTree: NSObject, XMLParserDelegate {
-    final class Element {
-        let name: String
-        let attributes: [String: String]
-        var children: [Element] = []
-        var text = ""
-        init(name: String, attributes: [String: String]) { self.name = name; self.attributes = attributes }
-
-        func first(named n: String) -> Element? {
-            if name == n { return self }
-            for c in children { if let e = c.first(named: n) { return e } }
-            return nil
-        }
-
-        func walk(_ body: (Element) -> Void) {
-            body(self)
-            for c in children { c.walk(body) }
-        }
-    }
-
-    private var stack: [Element] = []
-    private var root: Element?
-
-    static func parse(_ data: Data) -> Element? {
-        let tree = XMLTree()
-        let parser = XMLParser(data: data)
-        parser.delegate = tree
-        parser.shouldProcessNamespaces = false
-        guard parser.parse() || tree.root != nil else { return nil }
-        return tree.root
-    }
-
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
-                qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-        // Drop namespace prefixes ("svg:path" → "path", "xlink:href" stays readable via fallback).
-        let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
-        let e = Element(name: name, attributes: attributeDict)
-        if let parent = stack.last { parent.children.append(e) } else if root == nil { root = e }
-        stack.append(e)
-    }
-
-    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        _ = stack.popLast()
-    }
-
-    func parser(_ parser: XMLParser, foundCharacters string: String) {
-        stack.last?.text += string
-    }
+/// The presentation state that flows from parent to child.
+nonisolated struct SVGStyle {
+    var fill = "black"
+    var fillOpacity = 1.0
+    var fillRule = "nonzero"
+    var stroke = "none"
+    var strokeOpacity = 1.0
+    var strokeWidth: CGFloat = 1
+    var dashes: [CGFloat] = []
+    var cap: StrokeCap = .butt
+    var join: StrokeJoin = .miter
+    var miterLimit: CGFloat = 4
+    var color = "black"
+    var hidden = false
+    // Text.
+    var fontFamily = ""
+    var fontSize: CGFloat = 16
+    var fontWeight = 400
+    var italic = false
+    var letterSpacing: CGFloat = 0
+    var anchor = "start"
+    var underline = false
+    var strikethrough = false
 }
 
-// MARK: - Building layers
+// MARK: - Builder
 
-private struct Builder {
-    let root: XMLTree.Element
+/// Builds one import. A class so the many helpers (spread over several files) share its state
+/// without threading it through every call.
+nonisolated final class SVGBuilder {
+    typealias Element = XMLTree.Element
+
+    /// What flows down the tree.
+    struct Ctx {
+        var ctm: CGAffineTransform
+        var style: SVGStyle
+        var parent: UUID?
+        var viewport: CGSize
+        /// Opacity of flattened ancestors, which the next layer carries.
+        var opacity = 1.0
+        /// The name of a flattened group, handed to its only child.
+        var name: String?
+        /// A filter of a flattened group, handed to its only child.
+        var filter: SVGFilterEffects?
+        var depth = 0
+    }
+
+    let root: Element
+    let options: SVGImporter.Options
     var nodes: [Node] = []
     var roots: [UUID] = []
     var size = CGSize(width: 100, height: 100)
-    private var byID: [String: XMLTree.Element] = [:]
-    private var cssRules: [String: [String: String]] = [:]
+    var origin = CGPoint.zero
+    var assets: [UUID: Data] = [:]
+    var assetIDs: [Data: UUID] = [:]
+    var placements: [UUID: SVGImporter.TextPlacement] = [:]
+    var skipped: [String: Int] = [:]
+    var notes: [String] = []
+    var byID: [String: Element] = [:]
+    var sheet = SVGStylesheet()
+    private var propertyCache: [ObjectIdentifier: [String: String]] = [:]
+    private var visited = 0
+    private var truncated = false
+    private var useStack: [ObjectIdentifier] = []
 
-    init(root: XMLTree.Element) {
+    static let shapeNames: Set<String> = ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]
+    static let containerNames: Set<String> = ["g", "a", "switch", "svg", "use"]
+    /// Elements that carry no picture of their own (or nothing we could use): never counted as lost.
+    static let silentNames: Set<String> = [
+        "defs", "symbol", "style", "title", "desc", "metadata", "script", "linearGradient", "radialGradient", "stop",
+        "clipPath", "mask", "filter", "marker", "pattern", "animate", "animateTransform", "animateMotion", "set",
+        "font", "font-face", "glyph", "missing-glyph", "view", "cursor", "color-profile", "tspan", "textPath",
+        "a:audio", "feBlend", "feColorMatrix", "feComposite", "feFlood", "feGaussianBlur", "feOffset", "feMerge",
+        "feMergeNode", "feMorphology", "feTurbulence", "feDisplacementMap", "feDropShadow", "feImage", "feTile",
+        "feComponentTransfer", "feFuncR", "feFuncG", "feFuncB", "feFuncA", "feConvolveMatrix", "feSpecularLighting",
+        "feDiffuseLighting", "feDistantLight", "fePointLight", "feSpotLight", "namedview",
+    ]
+
+    init(root: Element, options: SVGImporter.Options) {
         self.root = root
-        root.walk { e in if let id = e.attributes["id"] { byID[id] = e } }
-        root.walk { e in if e.name == "style" { parseCSS(e.text) } }
+        self.options = options
+        root.walk { e in
+            if let id = e.attributes["id"], byID[id] == nil { byID[id] = e }
+            if e.name == "style", let type = e.attributes["type"], !type.isEmpty, type != "text/css" { return }
+            if e.name == "style" { sheet.add(css: e.text) }
+        }
     }
 
-    /// Inherited presentation state.
-    struct Style {
-        var fill: String = "black"
-        var fillOpacity: Double = 1
-        var fillRule = "nonzero"
-        var stroke: String = "none"
-        var strokeOpacity: Double = 1
-        var strokeWidth: Double = 1
-        var dash: Double = 0
-        var cap: StrokeCap = .butt
-        var join: StrokeJoin = .miter
-        var color: String = "black"
-    }
+    // MARK: Entry
 
-    mutating func run() {
-        // The viewport: width/height, mapped from the viewBox (preserveAspectRatio xMidYMid meet).
-        let a = root.attributes
-        let vb = (a["viewBox"] ?? a["viewbox"]).map(numbers) ?? []
-        let w = length(a["width"]), h = length(a["height"])
+    func run() {
+        let a = properties(root)
+        let vb = (a["viewBox"] ?? a["viewbox"]).map(SVGValues.numbers) ?? []
+        let w = SVGValues.length(a["width"], reference: 0), h = SVGValues.length(a["height"], reference: 0)
+        let hasW = a["width"].map { !$0.hasSuffix("%") } ?? false, hasH = a["height"].map { !$0.hasSuffix("%") } ?? false
         var ctm = CGAffineTransform.identity
         if vb.count == 4, vb[2] > 0, vb[3] > 0 {
             let vw = vb[2], vh = vb[3]
-            let width = w ?? vw, height = h ?? (w.map { $0 * vh / vw } ?? vh)
+            let width = hasW ? (w ?? vw) : (hasH ? (h ?? vh) * vw / vh : vw)
+            let height = hasH ? (h ?? vh) : (hasW ? width * vh / vw : vh)
             size = CGSize(width: width, height: height)
-            let s = min(width / vw, height / vh)
-            let tx = (width - vw * s) / 2 - vb[0] * s, ty = (height - vh * s) / 2 - vb[1] * s
-            ctm = CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: tx, ty: ty)
+            ctm = SVGValues.viewBoxTransform(viewBox: vb, size: size, preserveAspectRatio: a["preserveAspectRatio"])
+            if abs(ctm.a - 1) < 1e-9, abs(ctm.d - 1) < 1e-9 { origin = CGPoint(x: vb[0], y: vb[1]) }
         } else {
-            size = CGSize(width: w ?? 100, height: h ?? 100)
+            size = CGSize(width: (hasW ? w : nil) ?? 100, height: (hasH ? h : nil) ?? 100)
         }
-        var style = Style()
-        apply(root, to: &style)
-        for c in root.children { roots += visit(c, ctm: ctm, style: style, opacity: 1, parent: nil) }
+        var style = SVGStyle()
+        let viewport = vb.count == 4 ? CGSize(width: vb[2], height: vb[3]) : size
+        var ctx = Ctx(ctm: ctm, style: style, parent: nil, viewport: viewport)
+        applyStyle(a, to: &style, ctx: ctx)
+        ctx.style = style
+        ctx.opacity = SVGValues.fraction(a["opacity"]).map { min(max($0, 0), 1) } ?? 1
+        for c in root.children { roots += visit(c, ctx) }
+        fitGroups()
+        if truncated { note("Very large file: import stopped at \(options.maxElements) elements") }
     }
 
-    // MARK: Tree walk
-
-    /// Imports `e` and returns the IDs of the top-level nodes it produced.
-    private mutating func visit(_ e: XMLTree.Element, ctm: CGAffineTransform, style inherited: Style,
-                                opacity inheritedOpacity: Double, parent: UUID?, depth: Int = 0, name: String? = nil) -> [UUID] {
-        guard depth < 64 else { return [] }
-        let props = properties(e)
-        if props["display"] == "none" || props["visibility"] == "hidden" { return [] }
-        var style = inherited
-        apply(e, to: &style)
-        var m = ctm
-        if let t = e.attributes["transform"] { m = parseTransform(t).concatenating(ctm) }
-        let opacity = inheritedOpacity * (Double(props["opacity"] ?? "") ?? 1)
-
-        switch e.name {
-        case "g", "a", "switch":
-            let drawable = e.children.filter { Self.isDrawable($0) }
-            // A group with a single child adds nothing: flatten it, carrying its opacity down.
-            if drawable.count < 2 {
-                // Its name passes to an unnamed child ("Vector_1" exports wrap one path).
-                let passName = e.attributes["id"].map { $0.replacingOccurrences(of: "_", with: " ") } ?? name
-                return e.children.flatMap { visit($0, ctm: m, style: style, opacity: opacity, parent: parent, depth: depth + 1, name: passName) }
-            }
-            var g = Node(kind: .group, name: layerName(e, fallback: "Group"), rect: .zero)
-            g.opacity = opacity
-            g.parentID = parent
-            let index = nodes.count
-            nodes.append(g)
-            var kids: [UUID] = []
-            for c in e.children { kids += visit(c, ctm: m, style: style, opacity: 1, parent: g.id, depth: depth + 1) }
-            guard !kids.isEmpty else { nodes.remove(at: index); return [] }
-            nodes[index].childIDs = kids
-            fitGroup(at: index)
-            return [g.id]
-        case "svg":
-            // A nested viewport: honour its x/y offset.
-            let x = length(e.attributes["x"]) ?? 0, y = length(e.attributes["y"]) ?? 0
-            let inner = CGAffineTransform(translationX: x, y: y).concatenating(m)
-            return e.children.flatMap { visit($0, ctm: inner, style: style, opacity: opacity, parent: parent, depth: depth + 1) }
-        case "use":
-            guard let ref = (e.attributes["href"] ?? e.attributes["xlink:href"]), ref.hasPrefix("#"),
-                  let target = byID[String(ref.dropFirst())] else { return [] }
-            let x = length(e.attributes["x"]) ?? 0, y = length(e.attributes["y"]) ?? 0
-            let inner = CGAffineTransform(translationX: x, y: y).concatenating(m)
-            if target.name == "symbol" {
-                return target.children.flatMap { visit($0, ctm: inner, style: style, opacity: opacity, parent: parent, depth: depth + 1) }
-            }
-            return visit(target, ctm: inner, style: style, opacity: opacity, parent: parent, depth: depth + 1)
-        case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
-            guard var n = shape(e, ctm: m, fillRule: style.fillRule) else { return [] }
-            if e.attributes["id"] == nil, let name { n.name = name }
-            n.parentID = parent
-            n.opacity = opacity
-            paint(&n, style: style, ctm: m, element: e)
-            guard !n.fills.isEmpty || !n.strokes.isEmpty else { return [] }
-            nodes.append(n)
-            return [n.id]
-        default:
-            // defs, symbol, clipPath, mask, text, image, metadata… are not drawn directly.
-            return []
-        }
+    func result(name: String?) -> SVGImporter.Result {
+        var r = SVGImporter.Result(nodes: nodes, roots: roots, size: size, name: name)
+        r.origin = origin
+        r.assets = assets
+        r.textPlacements = placements
+        r.skipped = skipped
+        r.notes = notes
+        return r
     }
 
-    private static func isDrawable(_ e: XMLTree.Element) -> Bool {
-        ["g", "a", "switch", "svg", "use", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon"].contains(e.name)
-    }
-
-    private mutating func fitGroup(at index: Int) {
-        let ids = Set(nodes[index].childIDs)
-        let boxes = nodes.filter { ids.contains($0.id) }.map(\.aabb)
-        guard let u = CGRect.union(boxes) else { return }
-        nodes[index].x = u.minX; nodes[index].y = u.minY
-        nodes[index].width = u.width; nodes[index].height = u.height
-    }
-
-    private func layerName(_ e: XMLTree.Element, fallback: String) -> String {
-        guard let id = e.attributes["id"], !id.isEmpty else { return fallback }
-        return id.replacingOccurrences(of: "_", with: " ")
-    }
-
-    // MARK: Shapes
-
-    private func shape(_ e: XMLTree.Element, ctm m: CGAffineTransform, fillRule: String) -> Node? {
-        let a = e.attributes
-        func num(_ k: String) -> CGFloat { length(a[k]) ?? 0 }
-        // Axis-aligned, unflipped transforms keep native rectangles and ellipses.
-        let axisAligned = abs(m.b) < 1e-9 && abs(m.c) < 1e-9 && m.a > 0 && m.d > 0
-
-        switch e.name {
-        case "rect":
-            let r = CGRect(x: num("x"), y: num("y"), width: num("width"), height: num("height"))
-            guard r.width > 0, r.height > 0 else { return nil }
-            var rx = length(a["rx"]) ?? length(a["ry"]) ?? 0
-            var ry = length(a["ry"]) ?? rx
-            rx = min(rx, r.width / 2); ry = min(ry, r.height / 2)
-            if axisAligned && abs(rx * m.a - ry * m.d) < 0.5 {
-                var n = Node(kind: .rectangle, name: layerName(e, fallback: "Rectangle"), rect: r.applying(m))
-                n.cornerRadius = Double(rx * m.a)
-                return n
-            }
-            return pathNode(e, [roundedRect(r, rx: rx, ry: ry)], ctm: m, evenOdd: fillRule == "evenodd", fallback: "Rectangle")
-        case "circle", "ellipse":
-            let cx = num("cx"), cy = num("cy")
-            let rx = e.name == "circle" ? num("r") : num("rx"), ry = e.name == "circle" ? num("r") : num("ry")
-            guard rx > 0, ry > 0 else { return nil }
-            let r = CGRect(x: cx - rx, y: cy - ry, width: rx * 2, height: ry * 2)
-            if axisAligned {
-                return Node(kind: .ellipse, name: layerName(e, fallback: "Ellipse"), rect: r.applying(m))
-            }
-            return pathNode(e, [ellipse(r)], ctm: m, evenOdd: fillRule == "evenodd", fallback: "Ellipse")
-        case "line":
-            let c = Contour(points: [PathPoint(CGPoint(x: num("x1"), y: num("y1"))), PathPoint(CGPoint(x: num("x2"), y: num("y2")))], closed: false)
-            return pathNode(e, [c], ctm: m, evenOdd: fillRule == "evenodd", fallback: "Line")
-        case "polyline", "polygon":
-            let v = numbers(a["points"] ?? "")
-            var pts: [PathPoint] = []
-            var i = 0
-            while i + 1 < v.count { pts.append(PathPoint(CGPoint(x: v[i], y: v[i + 1]))); i += 2 }
-            guard pts.count >= 2 else { return nil }
-            return pathNode(e, [Contour(points: pts, closed: e.name == "polygon")], ctm: m, evenOdd: fillRule == "evenodd", fallback: e.name == "polygon" ? "Polygon" : "Vector")
-        case "path":
-            var parser = PathDataParser()
-            let contours = parser.parse(a["d"] ?? "")
-            return pathNode(e, contours, ctm: m, evenOdd: fillRule == "evenodd", fallback: "Vector")
-        default:
-            return nil
-        }
-    }
-
-    private func pathNode(_ e: XMLTree.Element, _ contours: [Contour], ctm m: CGAffineTransform, evenOdd: Bool, fallback: String) -> Node? {
-        var cs = contours.filter { $0.points.count >= 2 }.map { $0.applying(m) }
-        guard !cs.isEmpty else { return nil }
-        if evenOdd { cs = Contour.orientForNonzero(cs) }
-        var points: [PathPoint] = []
-        var starts: [Int] = []
-        for c in cs {
-            if !points.isEmpty { starts.append(points.count) }
-            points += c.points
-        }
-        let flags = cs.map(\.closed)
-        var n = Node(kind: .path, name: layerName(e, fallback: fallback), rect: .zero)
-        n.path = VectorPath(points: points, closed: flags.count == 1 ? flags[0] : false,
-                            contourStarts: starts.isEmpty ? nil : starts, closedContours: flags.count > 1 ? flags : nil)
-        n.x = 0; n.y = 0; n.width = 0; n.height = 0
-        Editor.normalizePath(&n)
-        return n
-    }
-
-    private func roundedRect(_ r: CGRect, rx: CGFloat, ry: CGFloat) -> Contour {
-        guard rx > 0, ry > 0 else {
-            return Contour(points: [
-                PathPoint(CGPoint(x: r.minX, y: r.minY)), PathPoint(CGPoint(x: r.maxX, y: r.minY)),
-                PathPoint(CGPoint(x: r.maxX, y: r.maxY)), PathPoint(CGPoint(x: r.minX, y: r.maxY))], closed: true)
-        }
-        let k: CGFloat = 0.552_284_749_8
-        let kx = rx * k, ky = ry * k
-        let (x0, x1, y0, y1) = (r.minX, r.maxX, r.minY, r.maxY)
-        return Contour(points: [
-            PathPoint(CGPoint(x: x0 + rx, y: y0), inC: CGPoint(x: x0 + rx - kx, y: y0)),
-            PathPoint(CGPoint(x: x1 - rx, y: y0), outC: CGPoint(x: x1 - rx + kx, y: y0)),
-            PathPoint(CGPoint(x: x1, y: y0 + ry), inC: CGPoint(x: x1, y: y0 + ry - ky)),
-            PathPoint(CGPoint(x: x1, y: y1 - ry), outC: CGPoint(x: x1, y: y1 - ry + ky)),
-            PathPoint(CGPoint(x: x1 - rx, y: y1), inC: CGPoint(x: x1 - rx + kx, y: y1)),
-            PathPoint(CGPoint(x: x0 + rx, y: y1), outC: CGPoint(x: x0 + rx - kx, y: y1)),
-            PathPoint(CGPoint(x: x0, y: y1 - ry), inC: CGPoint(x: x0, y: y1 - ry + ky)),
-            PathPoint(CGPoint(x: x0, y: y0 + ry), outC: CGPoint(x: x0, y: y0 + ry - ky)),
-        ], closed: true)
-    }
-
-    private func ellipse(_ r: CGRect) -> Contour {
-        let k: CGFloat = 0.552_284_749_8
-        let cx = r.midX, cy = r.midY, rx = r.width / 2, ry = r.height / 2
-        return Contour(points: [
-            PathPoint(CGPoint(x: cx + rx, y: cy), inC: CGPoint(x: cx + rx, y: cy - ry * k), outC: CGPoint(x: cx + rx, y: cy + ry * k)),
-            PathPoint(CGPoint(x: cx, y: cy + ry), inC: CGPoint(x: cx + rx * k, y: cy + ry), outC: CGPoint(x: cx - rx * k, y: cy + ry)),
-            PathPoint(CGPoint(x: cx - rx, y: cy), inC: CGPoint(x: cx - rx, y: cy + ry * k), outC: CGPoint(x: cx - rx, y: cy - ry * k)),
-            PathPoint(CGPoint(x: cx, y: cy - ry), inC: CGPoint(x: cx - rx * k, y: cy - ry), outC: CGPoint(x: cx + rx * k, y: cy - ry)),
-        ], closed: true)
-    }
-
-    // MARK: Paint
-
-    private func paint(_ n: inout Node, style s: Style, ctm m: CGAffineTransform, element e: XMLTree.Element) {
-        let scale = sqrt(abs(m.a * m.d - m.b * m.c))
-        let isLine = e.name == "line"
-        if !isLine, var p = paint(s.fill, color: s.color, opacity: s.fillOpacity) { p.isEnabled = true; n.fills = [p] }
-        if var p = paint(s.stroke, color: s.color, opacity: s.strokeOpacity), s.strokeWidth > 0 {
-            p.isEnabled = true
-            var stroke = Stroke(color: p.color, width: s.strokeWidth * Double(scale), align: .center)
-            stroke.dash = s.dash * Double(scale)
-            stroke.cap = s.cap
-            stroke.join = s.join
-            n.strokes = [stroke]
-        }
-    }
-
-    /// A paint from an SVG paint value; nil for none.
-    private func paint(_ value: String, color: String, opacity: Double) -> Paint? {
-        let v = value.trimmingCharacters(in: .whitespaces)
-        if v == "none" || v == "transparent" || v.isEmpty { return nil }
-        if v.hasPrefix("url(") {
-            let id = v.dropFirst(4).prefix { $0 != ")" }.trimmingCharacters(in: CharacterSet(charactersIn: "#'\" "))
-            if let g = byID[id], var p = gradient(g) {
-                p.stops = p.stops.map { GradientStop(position: $0.position, color: $0.color.withAlpha($0.color.a * opacity)) }
-                p.color = p.stops.first?.color ?? p.color
-                return p
-            }
-            // A fallback colour may follow the url: "url(#g) red".
-            let rest = v.drop { $0 != ")" }.dropFirst().trimmingCharacters(in: .whitespaces)
-            return rest.isEmpty ? Paint(.black.withAlpha(opacity)) : paint(rest, color: color, opacity: opacity)
-        }
-        let c = v == "currentColor" ? color : v
-        guard let rgba = Self.color(c) else { return Paint(.black.withAlpha(opacity)) }
-        return Paint(rgba.withAlpha(rgba.a * opacity))
-    }
-
-    private func gradient(_ e: XMLTree.Element) -> Paint? {
-        // Stops may live on a referenced gradient (xlink:href).
-        var stopsSource = e
-        for _ in 0..<8 where stopsSource.children.allSatisfy({ $0.name != "stop" }) {
-            guard let ref = stopsSource.attributes["href"] ?? stopsSource.attributes["xlink:href"],
-                  let next = byID[String(ref.drop { $0 == "#" })] else { break }
-            stopsSource = next
-        }
-        var stops: [GradientStop] = []
-        for s in stopsSource.children where s.name == "stop" {
-            let p = properties(s)
-            var offset = p["offset"].map { $0.hasSuffix("%") ? (Double($0.dropLast()) ?? 0) / 100 : Double($0) ?? 0 } ?? 0
-            offset = min(max(offset, stops.last?.position ?? 0), 1)
-            let base = Self.color(p["stop-color"] ?? "black") ?? .black
-            stops.append(GradientStop(position: offset, color: base.withAlpha(base.a * (Double(p["stop-opacity"] ?? "") ?? 1))))
-        }
-        guard let first = stops.first else { return nil }
-        var paint = Paint(first.color)
-        paint.stops = stops.count == 1 ? [first, GradientStop(position: 1, color: first.color)] : stops
-        if e.name == "radialGradient" {
-            paint.kind = .radial
-        } else if e.name == "linearGradient" {
-            paint.kind = .linear
-            let a = e.attributes
-            func frac(_ k: String, _ d: Double) -> Double {
-                guard let s = a[k] else { return d }
-                return s.hasSuffix("%") ? (Double(s.dropLast()) ?? d * 100) / 100 : Double(s) ?? d
-            }
-            let dx = frac("x2", 1) - frac("x1", 0), dy = frac("y2", 0) - frac("y1", 0)
-            paint.angle = (dx == 0 && dy == 0) ? 0 : atan2(dy, dx) * 180 / .pi
-        } else {
-            return nil
-        }
-        return paint
-    }
+    func note(_ s: String) { if !notes.contains(s) { notes.append(s) } }
 
     // MARK: Styles
 
-    /// Presentation attributes merged with CSS rules and the inline `style` (highest wins).
-    private func properties(_ e: XMLTree.Element) -> [String: String] {
+    /// Presentation attributes, then CSS rules (by specificity), then the inline `style`, then
+    /// `!important` rules. Cached: a `<use>`d element is asked for again and again.
+    func properties(_ e: Element) -> [String: String] {
+        let key = ObjectIdentifier(e)
+        if let cached = propertyCache[key] { return cached }
         var out = e.attributes
-        var selectors: [String] = [e.name]
-        if let cls = e.attributes["class"] { selectors += cls.split(separator: " ").map { "." + $0 } }
-        if let id = e.attributes["id"] { selectors.append("#" + id) }
-        for sel in selectors { for (k, v) in cssRules[sel] ?? [:] { out[k] = v } }
-        if let inline = e.attributes["style"] { for (k, v) in Self.declarations(inline) { out[k] = v } }
+        let css = sheet.declarations(for: e)
+        for (k, v) in css.normal { out[k] = v }
+        if let inline = e.attributes["style"] { for d in SVGValues.declarationList(inline) { out[d.name] = d.value } }
+        for (k, v) in css.important { out[k] = v }
+        propertyCache[key] = out
         return out
     }
 
-    private func apply(_ e: XMLTree.Element, to s: inout Style) {
-        let p = properties(e)
-        if let v = p["color"], v != "inherit" { s.color = v }
-        if let v = p["fill"], v != "inherit" { s.fill = v }
-        if let v = p["stroke"], v != "inherit" { s.stroke = v }
-        if let v = p["fill-opacity"].flatMap(Double.init) { s.fillOpacity = v }
-        if let v = p["stroke-opacity"].flatMap(Double.init) { s.strokeOpacity = v }
-        if let v = length(p["stroke-width"]) { s.strokeWidth = Double(v) }
-        if let v = p["fill-rule"] { s.fillRule = v.trimmingCharacters(in: .whitespaces) }
-        if let v = p["stroke-linecap"].flatMap({ StrokeCap(rawValue: $0.trimmingCharacters(in: .whitespaces)) }) { s.cap = v }
-        if let v = p["stroke-linejoin"].map({ $0.trimmingCharacters(in: .whitespaces) }) {
+    func applyStyle(_ p: [String: String], to s: inout SVGStyle, ctx: Ctx) {
+        func value(_ key: String) -> String? {
+            guard let v = p[key]?.trimmingCharacters(in: .whitespaces), v != "inherit", !v.isEmpty else { return nil }
+            return v
+        }
+        let diagonal = sqrt((ctx.viewport.width * ctx.viewport.width + ctx.viewport.height * ctx.viewport.height) / 2)
+        // Font size first: other lengths may be in em.
+        if let v = value("font-size") {
+            switch v {
+            case "xx-small": s.fontSize = 9
+            case "x-small": s.fontSize = 10
+            case "small": s.fontSize = 13
+            case "medium": s.fontSize = 16
+            case "large": s.fontSize = 18
+            case "x-large": s.fontSize = 24
+            case "xx-large": s.fontSize = 32
+            case "smaller": s.fontSize /= 1.2
+            case "larger": s.fontSize *= 1.2
+            default: if let l = SVGValues.length(v, reference: s.fontSize, fontSize: s.fontSize), l > 0 { s.fontSize = l }
+            }
+        }
+        if let v = value("color") { s.color = v }
+        if let v = value("fill") { s.fill = v }
+        if let v = value("stroke") { s.stroke = v }
+        if let v = SVGValues.fraction(value("fill-opacity")) { s.fillOpacity = min(max(v, 0), 1) }
+        if let v = SVGValues.fraction(value("stroke-opacity")) { s.strokeOpacity = min(max(v, 0), 1) }
+        if let v = SVGValues.length(value("stroke-width"), reference: diagonal, fontSize: s.fontSize) { s.strokeWidth = max(0, v) }
+        if let v = value("fill-rule") { s.fillRule = v }
+        if let v = value("stroke-linecap"), let cap = StrokeCap(rawValue: v) { s.cap = cap }
+        if let v = value("stroke-linejoin") {
             // miter-clip and arcs are SVG 2 extras; treat them as their closest relative.
             switch v {
             case "round": s.join = .round
@@ -427,370 +281,253 @@ private struct Builder {
             default: break
             }
         }
-        if let v = p["stroke-dasharray"] { s.dash = v == "none" ? 0 : Double(numbers(v).first ?? 0) }
-    }
-
-    private mutating func parseCSS(_ css: String) {
-        // Simple "selector, selector { decl; decl }" rules; enough for exported icons.
-        var rest = Substring(css.replacingOccurrences(of: "/\\*.*?\\*/", with: "", options: .regularExpression))
-        while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {
-            let decls = Self.declarations(String(rest[rest.index(after: open)..<close]))
-            for sel in rest[..<open].split(separator: ",") {
-                let key = sel.trimmingCharacters(in: .whitespacesAndNewlines)
-                cssRules[key, default: [:]].merge(decls) { _, new in new }
+        if let v = SVGValues.fraction(value("stroke-miterlimit")), v >= 1 { s.miterLimit = CGFloat(v) }
+        if let v = value("stroke-dasharray") {
+            s.dashes = v == "none" ? [] : SVGValues.lengthList(v, reference: diagonal, fontSize: s.fontSize).filter { $0 >= 0 }
+            if s.dashes.allSatisfy({ $0 == 0 }) { s.dashes = [] }
+        }
+        if let v = value("visibility") { s.hidden = v == "hidden" || v == "collapse" }
+        if let v = value("font-family") { s.fontFamily = v }
+        if let v = value("font-weight") {
+            switch v {
+            case "normal": s.fontWeight = 400
+            case "bold": s.fontWeight = 700
+            case "bolder": s.fontWeight = min(900, s.fontWeight + 300)
+            case "lighter": s.fontWeight = max(100, s.fontWeight - 300)
+            default: if let n = Int(v) { s.fontWeight = min(max(n, 100), 900) }
             }
-            rest = rest[rest.index(after: close)...]
+        }
+        if let v = value("font-style") { s.italic = v == "italic" || v == "oblique" }
+        if let v = SVGValues.length(value("letter-spacing"), reference: s.fontSize, fontSize: s.fontSize) { s.letterSpacing = v }
+        else if value("letter-spacing") == "normal" { s.letterSpacing = 0 }
+        if let v = value("text-anchor") { s.anchor = v }
+        if let v = value("text-decoration-line") ?? value("text-decoration") {
+            s.underline = v.contains("underline")
+            s.strikethrough = v.contains("line-through")
         }
     }
 
-    static func declarations(_ s: String) -> [String: String] {
-        var out: [String: String] = [:]
-        for decl in s.split(separator: ";") {
-            let parts = decl.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            out[parts[0].trimmingCharacters(in: .whitespaces)] = parts[1]
-                .replacingOccurrences(of: "!important", with: "").trimmingCharacters(in: .whitespaces)
+    // MARK: Tree walk
+
+    /// Imports `e` and returns the IDs of the top-level nodes it produced.
+    func visit(_ e: Element, _ ctx: Ctx) -> [UUID] {
+        guard ctx.depth < 96 else { note("Nesting deeper than 96 levels was skipped"); return [] }
+        let name = e.name
+        if Self.silentNames.contains(name) || name.contains(":") { return [] }
+        let isShape = Self.shapeNames.contains(name)
+        guard isShape || Self.containerNames.contains(name) || name == "text" || name == "image" else {
+            skipped[name, default: 0] += 1
+            return []
         }
-        return out
-    }
+        visited += 1
+        if visited > options.maxElements { truncated = true; return [] }
 
-    // MARK: Values
+        let props = properties(e)
+        if props["display"]?.trimmingCharacters(in: .whitespaces) == "none" { return [] }
+        var style = ctx.style
+        applyStyle(props, to: &style, ctx: ctx)
+        var m = ctx.ctm
+        if let t = e.attributes["transform"] { m = SVGValues.transform(t).concatenating(m) }
+        let opacity = ctx.opacity * (SVGValues.fraction(props["opacity"]).map { min(max($0, 0), 1) } ?? 1)
+        let fx = effects(props, ctx: ctx)
+        var c = ctx
+        c.style = style
 
-    static func color(_ s: String) -> RGBA? {
-        let v = s.trimmingCharacters(in: .whitespaces).lowercased()
-        if v.hasPrefix("#") {
-            var hex = String(v.dropFirst())
-            if hex.count == 4 { hex = hex.map { "\($0)\($0)" }.joined() }   // #rgba
-            return RGBA(hex: hex)
+        if isShape { return visitShape(e, c, props: props, m: m, opacity: opacity, fx: fx) }
+        switch name {
+        case "text": return visitText(e, c, props: props, m: m, opacity: opacity, fx: fx)
+        case "image": return visitImage(e, c, props: props, m: m, opacity: opacity, fx: fx)
+        default: return visitContainer(e, c, props: props, m: m, opacity: opacity, fx: fx)
         }
-        if v.hasPrefix("rgb") {
-            let inner = v.drop { $0 != "(" }.dropFirst().prefix { $0 != ")" }
-            let parts = inner.split { $0 == "," || $0 == " " || $0 == "/" }.map(String.init)
-            guard parts.count >= 3 else { return nil }
-            func channel(_ p: String) -> Double { p.hasSuffix("%") ? (Double(p.dropLast()) ?? 0) / 100 : (Double(p) ?? 0) / 255 }
-            let alpha = parts.count > 3 ? (parts[3].hasSuffix("%") ? (Double(parts[3].dropLast()) ?? 100) / 100 : Double(parts[3]) ?? 1) : 1
-            return RGBA(channel(parts[0]), channel(parts[1]), channel(parts[2]), alpha)
-        }
-        return namedColors[v].flatMap { RGBA(hex: $0) }
     }
 
-    static let namedColors: [String: String] = [
-        "black": "000000", "white": "FFFFFF", "red": "FF0000", "green": "008000", "blue": "0000FF",
-        "yellow": "FFFF00", "orange": "FFA500", "purple": "800080", "gray": "808080", "grey": "808080",
-        "silver": "C0C0C0", "maroon": "800000", "navy": "000080", "teal": "008080", "olive": "808000",
-        "lime": "00FF00", "aqua": "00FFFF", "cyan": "00FFFF", "fuchsia": "FF00FF", "magenta": "FF00FF",
-        "pink": "FFC0CB", "brown": "A52A2A", "gold": "FFD700", "indigo": "4B0082", "violet": "EE82EE",
-        "darkgray": "A9A9A9", "darkgrey": "A9A9A9", "lightgray": "D3D3D3", "lightgrey": "D3D3D3",
-        "tomato": "FF6347", "coral": "FF7F50", "salmon": "FA8072", "crimson": "DC143C", "skyblue": "87CEEB",
-    ]
-
-    /// A length in user units; "px" and "pt" are accepted, percentages are not.
-    func length(_ s: String?) -> CGFloat? {
-        guard var v = s?.trimmingCharacters(in: .whitespaces), !v.isEmpty, !v.hasSuffix("%") else { return nil }
-        var scale: CGFloat = 1
-        if v.hasSuffix("px") { v.removeLast(2) } else if v.hasSuffix("pt") { v.removeLast(2); scale = 4.0 / 3 }
-        return Double(v).map { CGFloat($0) * scale }
+    static func isDrawable(_ e: Element) -> Bool {
+        let n = e.name
+        return shapeNames.contains(n) || containerNames.contains(n) || n == "text" || n == "image"
     }
 
-    func numbers(_ s: String) -> [CGFloat] {
-        var scanner = NumberScanner(Array(s.utf8))
-        var out: [CGFloat] = []
-        while let n = scanner.number() { out.append(n) }
-        return out
-    }
+    // MARK: Containers
 
-    func parseTransform(_ s: String) -> CGAffineTransform {
-        // A list applies right to left: "translate(…) scale(…)" scales first.
-        var result = CGAffineTransform.identity
-        var rest = Substring(s)
-        while let open = rest.firstIndex(of: "("), let close = rest[open...].firstIndex(of: ")") {
-            let name = rest[..<open].trimmingCharacters(in: CharacterSet(charactersIn: " ,\n\t")).lowercased()
-            let v = numbers(String(rest[rest.index(after: open)..<close]))
-            var t = CGAffineTransform.identity
-            switch name {
-            case "matrix" where v.count >= 6: t = CGAffineTransform(a: v[0], b: v[1], c: v[2], d: v[3], tx: v[4], ty: v[5])
-            case "translate": t = CGAffineTransform(translationX: v.first ?? 0, y: v.count > 1 ? v[1] : 0)
-            case "scale": t = CGAffineTransform(scaleX: v.first ?? 1, y: v.count > 1 ? v[1] : (v.first ?? 1))
-            case "rotate":
-                let r = (v.first ?? 0) * .pi / 180
-                if v.count >= 3 {
-                    t = CGAffineTransform(translationX: -v[1], y: -v[2]).concatenating(CGAffineTransform(rotationAngle: r))
-                        .concatenating(CGAffineTransform(translationX: v[1], y: v[2]))
-                } else {
-                    t = CGAffineTransform(rotationAngle: r)
+    private func visitContainer(_ e: Element, _ ctx: Ctx, props: [String: String], m: CGAffineTransform,
+                                opacity: Double, fx: Effects) -> [UUID] {
+        var kids: [Element] = e.children
+        var inner = m
+        var innerViewport = ctx.viewport
+        var pushed: ObjectIdentifier?
+        defer { if pushed != nil { useStack.removeLast() } }
+
+        switch e.name {
+        case "use":
+            let a = e.attributes
+            guard let ref = a["href"] ?? a["xlink:href"], ref.hasPrefix("#"), let target = byID[String(ref.dropFirst())] else { return [] }
+            let key = ObjectIdentifier(target)
+            guard !useStack.contains(key), useStack.count < 24 else { return [] }
+            useStack.append(key)
+            pushed = key
+            let x = SVGValues.length(a["x"], reference: ctx.viewport.width, fontSize: ctx.style.fontSize) ?? 0
+            let y = SVGValues.length(a["y"], reference: ctx.viewport.height, fontSize: ctx.style.fontSize) ?? 0
+            inner = CGAffineTransform(translationX: x, y: y).concatenating(m)
+            if target.name == "symbol" {
+                kids = target.children
+                let tp = properties(target)
+                if let vb = (tp["viewBox"]).map(SVGValues.numbers), vb.count == 4 {
+                    let w = SVGValues.length(a["width"], reference: ctx.viewport.width, fontSize: ctx.style.fontSize) ?? ctx.viewport.width
+                    let h = SVGValues.length(a["height"], reference: ctx.viewport.height, fontSize: ctx.style.fontSize) ?? ctx.viewport.height
+                    inner = SVGValues.viewBoxTransform(viewBox: vb, size: CGSize(width: w, height: h), preserveAspectRatio: tp["preserveAspectRatio"]).concatenating(inner)
+                    innerViewport = CGSize(width: vb[2], height: vb[3])
                 }
-            case "skewx": t = CGAffineTransform(a: 1, b: 0, c: tan((v.first ?? 0) * .pi / 180), d: 1, tx: 0, ty: 0)
-            case "skewy": t = CGAffineTransform(a: 1, b: tan((v.first ?? 0) * .pi / 180), c: 0, d: 1, tx: 0, ty: 0)
-            default: break
+            } else {
+                kids = [target]
             }
-            result = t.concatenating(result)
-            rest = rest[rest.index(after: close)...]
+        case "switch":
+            // Only the first alternative that can render is used.
+            kids = e.children.first { Self.isDrawable($0) }.map { [$0] } ?? []
+        case "svg":
+            let a = properties(e)
+            let x = SVGValues.length(a["x"], reference: ctx.viewport.width, fontSize: ctx.style.fontSize) ?? 0
+            let y = SVGValues.length(a["y"], reference: ctx.viewport.height, fontSize: ctx.style.fontSize) ?? 0
+            inner = CGAffineTransform(translationX: x, y: y).concatenating(m)
+            if let vb = a["viewBox"].map(SVGValues.numbers), vb.count == 4 {
+                let w = SVGValues.length(a["width"], reference: ctx.viewport.width, fontSize: ctx.style.fontSize) ?? vb[2]
+                let h = SVGValues.length(a["height"], reference: ctx.viewport.height, fontSize: ctx.style.fontSize) ?? vb[3]
+                inner = SVGValues.viewBoxTransform(viewBox: vb, size: CGSize(width: w, height: h), preserveAspectRatio: a["preserveAspectRatio"]).concatenating(inner)
+                innerViewport = CGSize(width: vb[2], height: vb[3])
+            }
+        default: break
         }
-        return result
-    }
-}
 
-// MARK: - Contours
+        let drawable = kids.filter { Self.isDrawable($0) }
+        let hasClip = fx.clip != nil || fx.mask != nil
+        // A single leaf can carry a group's filter itself; anything else needs the group.
+        let leafChild = drawable.count == 1 && isLeafChain(drawable[0])
+        let canFlatten = !hasClip && drawable.count < 2 && (fx.filter == nil || leafChild) && fx.blend == .normal
+        let id = e.attributes["data-name"] ?? e.attributes["id"]
 
-struct Contour {
-    var points: [PathPoint]
-    var closed: Bool
-
-    func applying(_ m: CGAffineTransform) -> Contour {
-        Contour(points: points.map { PathPoint($0.p.applying(m), inC: $0.inC?.applying(m), outC: $0.outC?.applying(m)) }, closed: closed)
-    }
-
-    var reversed: Contour {
-        Contour(points: points.reversed().map { PathPoint($0.p, inC: $0.outC, outC: $0.inC) }, closed: closed)
-    }
-
-    /// A polygon through the curve, for area and containment tests.
-    var polyline: [CGPoint] {
-        var out: [CGPoint] = []
-        let n = points.count
-        for i in 0..<(closed ? n : n - 1) {
-            let c = Cubic(from: points[i], to: points[(i + 1) % n])
-            for k in 0..<(c.isLine ? 1 : 12) { out.append(c.point(at: CGFloat(k) / (c.isLine ? 1 : 12))) }
+        if canFlatten {
+            // A group with a single child adds nothing: flatten it, carrying its opacity (and the
+            // name of a named group) down.
+            var c = ctx
+            c.ctm = inner
+            c.viewport = innerViewport
+            c.opacity = opacity
+            c.depth = ctx.depth + 1
+            c.name = id.map { cleanName($0) } ?? ctx.name
+            if fx.filter != nil { c.filter = fx.filter }
+            return kids.flatMap { visit($0, c) }
         }
-        return out
-    }
 
-    var signedArea: CGFloat {
-        let p = polyline
-        guard p.count > 2 else { return 0 }
-        var a: CGFloat = 0
-        for i in p.indices { let q = p[(i + 1) % p.count]; a += p[i].x * q.y - q.x * p[i].y }
-        return a / 2
-    }
-
-    /// Re-orients nested closed contours so that filling with the nonzero rule gives the
-    /// even-odd result: each contour winds opposite to the one around it.
-    static func orientForNonzero(_ contours: [Contour]) -> [Contour] {
-        let shapes = contours.map { c -> CGPath in
-            let path = CGMutablePath()
-            path.addLines(between: c.polyline)
-            path.closeSubpath()
-            return path
+        var g = Node(kind: .group, name: layerName(e, fallback: "Group"), rect: .zero)
+        g.opacity = opacity
+        g.blendMode = fx.blend
+        g.parentID = ctx.parent
+        let index = nodes.count
+        nodes.append(g)
+        var c = ctx
+        c.ctm = inner
+        c.viewport = innerViewport
+        c.parent = g.id
+        c.opacity = 1
+        c.name = nil
+        c.filter = nil
+        c.depth = ctx.depth + 1
+        var children: [UUID] = []
+        for k in kids { children += visit(k, c) }
+        if let filter = fx.filter { apply(filter, to: &nodes[index], ctm: m) }
+        guard !children.isEmpty else { nodes.remove(at: index); return [] }
+        let masks = clipNodes(fx, ctm: m, parent: g.id, ctx: ctx) {
+            // objectBoundingBox units: the content's own bounds, back in the group's space.
+            let boxes = children.compactMap { id in self.nodes.first { $0.id == id }?.aabb }
+            guard let u = CGRect.union(boxes), let inv = Optional(m.inverted()) else { return nil }
+            return CGRect(points: u.corners.map { $0.applying(inv) })
         }
-        return contours.enumerated().map { i, c in
-            guard c.closed, let probe = c.polyline.first else { return c }
-            let depth = shapes.indices.filter { $0 != i && contours[$0].closed && shapes[$0].contains(probe) }.count
-            let wantPositive = depth % 2 == 0
-            return (c.signedArea > 0) == wantPositive ? c : c.reversed
-        }
+        guard let masks else { removeSubtree(at: index, children: children); return [] }
+        nodes[index].childIDs = masks + children
+        return [g.id]
     }
-}
 
-// MARK: - Path data
+    /// A shape, text or image, possibly inside plain single-child groups (no clip, mask or filter of
+    /// their own) — what an exporter writes for a layer with its own transform.
+    private func isLeafChain(_ e: Element, depth: Int = 0) -> Bool {
+        if Self.shapeNames.contains(e.name) || e.name == "text" || e.name == "image" { return true }
+        guard e.name == "g", depth < 8 else { return false }
+        let a = properties(e)
+        for key in ["filter", "clip-path", "mask", "mix-blend-mode"] { if let v = a[key], v != "none", v != "normal" { return false } }
+        let inner = e.children.filter { Self.isDrawable($0) }
+        return inner.count == 1 && isLeafChain(inner[0], depth: depth + 1)
+    }
 
-/// Reads SVG path data (every command, absolute and relative) into contours of cubic
-/// Béziers. Quadratics are raised to cubics and elliptical arcs are split into ≤90° cubic
-/// pieces, both exactly or to within a tiny fraction of a pixel.
-struct PathDataParser {
-    private var contours: [Contour] = []
-    private var current: [PathPoint] = []
-    private var pen = CGPoint.zero
-    private var start = CGPoint.zero
-    private var lastCubicControl: CGPoint?
-    private var lastQuadControl: CGPoint?
+    /// Drops a group that turned out to draw nothing (a clip with no area), and what it holds.
+    private func removeSubtree(at index: Int, children: [UUID]) {
+        var dead = Set(children)
+        dead.insert(nodes[index].id)
+        var changed = true
+        while changed {
+            changed = false
+            for n in nodes where n.parentID.map(dead.contains) == true && dead.insert(n.id).inserted { changed = true }
+        }
+        nodes.removeAll { dead.contains($0.id) }
+    }
 
-    mutating func parse(_ d: String) -> [Contour] {
-        var s = NumberScanner(Array(d.utf8))
-        var command: UInt8 = 0
-        while true {
-            s.skipSeparators()
-            guard let c = s.peek() else { break }
-            if NumberScanner.isCommand(c) { command = c; s.advance() } else if command == 0 { s.advance(); continue }
-            let rel = command >= 97   // lowercase
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { rel ? CGPoint(x: pen.x + x, y: pen.y + y) : CGPoint(x: x, y: y) }
-            switch command | 0x20 {   // lowercase for matching
-            case UInt8(ascii: "m"):
-                guard let x = s.number(), let y = s.number() else { command = 0; continue }
-                finish(closed: false)
-                pen = pt(x, y); start = pen
-                current = [PathPoint(pen)]
-                // Further pairs after a moveto are implicit linetos.
-                command = rel ? UInt8(ascii: "l") : UInt8(ascii: "L")
-                clearControls()
-            case UInt8(ascii: "z"):
-                close()
-                command = 0
-            case UInt8(ascii: "l"):
-                guard let x = s.number(), let y = s.number() else { command = 0; continue }
-                line(to: pt(x, y))
-            case UInt8(ascii: "h"):
-                guard let x = s.number() else { command = 0; continue }
-                line(to: CGPoint(x: rel ? pen.x + x : x, y: pen.y))
-            case UInt8(ascii: "v"):
-                guard let y = s.number() else { command = 0; continue }
-                line(to: CGPoint(x: pen.x, y: rel ? pen.y + y : y))
-            case UInt8(ascii: "c"):
-                guard let x1 = s.number(), let y1 = s.number(), let x2 = s.number(), let y2 = s.number(),
-                      let x = s.number(), let y = s.number() else { command = 0; continue }
-                cubic(pt(x1, y1), pt(x2, y2), pt(x, y))
-            case UInt8(ascii: "s"):
-                guard let x2 = s.number(), let y2 = s.number(), let x = s.number(), let y = s.number() else { command = 0; continue }
-                let c1 = lastCubicControl.map { pen * 2 - $0 } ?? pen
-                cubic(c1, pt(x2, y2), pt(x, y))
-            case UInt8(ascii: "q"):
-                guard let x1 = s.number(), let y1 = s.number(), let x = s.number(), let y = s.number() else { command = 0; continue }
-                quad(pt(x1, y1), pt(x, y))
-            case UInt8(ascii: "t"):
-                guard let x = s.number(), let y = s.number() else { command = 0; continue }
-                let q = lastQuadControl.map { pen * 2 - $0 } ?? pen
-                quad(q, pt(x, y))
-            case UInt8(ascii: "a"):
-                guard let rx = s.number(), let ry = s.number(), let rot = s.number(),
-                      let large = s.flag(), let sweep = s.flag(), let x = s.number(), let y = s.number() else { command = 0; continue }
-                arc(rx: rx, ry: ry, rotation: rot, large: large, sweep: sweep, to: pt(x, y))
-            default:
-                s.advance()
+    // MARK: Layer names
+
+    func layerName(_ e: Element, fallback: String) -> String {
+        guard let raw = e.attributes["data-name"] ?? e.attributes["inkscape:label"] ?? e.attributes["id"], !raw.isEmpty,
+              !Self.isGeneratedID(raw) else { return fallback }
+        return cleanName(raw)
+    }
+
+    /// Ids a tool made up ("path1234", "g12") say nothing about the layer.
+    private static func isGeneratedID(_ id: String) -> Bool {
+        let letters = id.prefix { $0.isLetter }
+        let rest = id.dropFirst(letters.count)
+        guard !rest.isEmpty, rest.allSatisfy({ $0.isNumber }) else { return false }
+        return ["path", "rect", "circle", "ellipse", "g", "svg", "polygon", "polyline", "line", "text", "tspan", "use", "image",
+                "defs", "linearGradient", "radialGradient", "clipPath", "mask", "filter", "stop", "pattern", "symbol"].contains(String(letters))
+    }
+
+    /// Illustrator escapes characters in ids as `_x20_`; underscores stand for spaces.
+    func cleanName(_ raw: String) -> String {
+        var s = raw
+        if s.contains("_x") {
+            let re = try? NSRegularExpression(pattern: "_x([0-9A-Fa-f]{2,4})_")
+            let matches = re?.matches(in: s, range: NSRange(s.startIndex..., in: s)) ?? []
+            for m in matches.reversed() {
+                guard let whole = Range(m.range, in: s), let hex = Range(m.range(at: 1), in: s),
+                      let code = UInt32(s[hex], radix: 16), let scalar = Unicode.Scalar(code) else { continue }
+                s.replaceSubrange(whole, with: String(Character(scalar)))
             }
         }
-        finish(closed: false)
-        return contours
+        return s.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)
     }
 
-    private mutating func clearControls() { lastCubicControl = nil; lastQuadControl = nil }
+    // MARK: Group bounds
 
-    private mutating func beginIfNeeded() {
-        if current.isEmpty { current = [PathPoint(pen)]; start = pen }
-    }
+    /// Fits every group around its children (masks narrow what their siblings show), children first.
+    func fitGroups() { Self.fitGroups(&nodes) }
 
-    private mutating func line(to p: CGPoint) {
-        beginIfNeeded()
-        current.append(PathPoint(p))
-        pen = p
-        clearControls()
-    }
-
-    private mutating func cubic(_ c1: CGPoint, _ c2: CGPoint, _ p: CGPoint) {
-        beginIfNeeded()
-        // A control on its own anchor adds nothing; leave it out so corners stay corners.
-        if c1 != pen { current[current.count - 1].outC = c1 }
-        current.append(PathPoint(p, inC: c2 == p ? nil : c2))
-        pen = p
-        lastCubicControl = c2
-        lastQuadControl = nil
-    }
-
-    private mutating func quad(_ q: CGPoint, _ p: CGPoint) {
-        let c1 = pen + (q - pen) * (2.0 / 3), c2 = p + (q - p) * (2.0 / 3)
-        cubic(c1, c2, p)
-        lastCubicControl = nil
-        lastQuadControl = q
-    }
-
-    private mutating func close() {
-        guard !current.isEmpty else { pen = start; return }
-        finish(closed: true)
-        pen = start
-        clearControls()
-    }
-
-    private mutating func finish(closed: Bool) {
-        defer { current = [] }
-        var pts = current
-        guard pts.count >= 2 else { return }
-        if closed, pts.count > 2, let first = pts.first, let last = pts.last, first.p.distance(to: last.p) < 1e-6 {
-            // An explicit segment back to the start: merge the duplicate anchor.
-            pts[0].inC = last.inC
-            pts.removeLast()
-        }
-        contours.append(Contour(points: pts, closed: closed))
-    }
-
-    /// Endpoint arc → center parameterisation (SVG spec F.6.5), then ≤90° cubic pieces.
-    private mutating func arc(rx rxIn: CGFloat, ry ryIn: CGFloat, rotation: CGFloat, large: Bool, sweep: Bool, to p: CGPoint) {
-        let p0 = pen
-        var rx = abs(rxIn), ry = abs(ryIn)
-        guard rx > 1e-9, ry > 1e-9, p0 != p else { line(to: p); return }
-        let phi = rotation * .pi / 180, cosP = cos(phi), sinP = sin(phi)
-        let dx = (p0.x - p.x) / 2, dy = (p0.y - p.y) / 2
-        let x1 = cosP * dx + sinP * dy, y1 = -sinP * dx + cosP * dy
-        let lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry)
-        if lambda > 1 { rx *= sqrt(lambda); ry *= sqrt(lambda) }
-        let num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1
-        let den = rx * rx * y1 * y1 + ry * ry * x1 * x1
-        var coef = sqrt(max(0, num / den))
-        if large == sweep { coef = -coef }
-        let cxp = coef * rx * y1 / ry, cyp = -coef * ry * x1 / rx
-        let cx = cosP * cxp - sinP * cyp + (p0.x + p.x) / 2
-        let cy = sinP * cxp + cosP * cyp + (p0.y + p.y) / 2
-        func angle(_ ux: CGFloat, _ uy: CGFloat, _ vx: CGFloat, _ vy: CGFloat) -> CGFloat {
-            let a = atan2(ux * vy - uy * vx, ux * vx + uy * vy)
-            return a
-        }
-        let theta1 = angle(1, 0, (x1 - cxp) / rx, (y1 - cyp) / ry)
-        var delta = angle((x1 - cxp) / rx, (y1 - cyp) / ry, (-x1 - cxp) / rx, (-y1 - cyp) / ry)
-        if !sweep && delta > 0 { delta -= 2 * .pi } else if sweep && delta < 0 { delta += 2 * .pi }
-        let pieces = max(1, Int(ceil(abs(delta) / (.pi / 2) - 1e-9)))
-        let step = delta / CGFloat(pieces)
-        let k = 4.0 / 3 * tan(step / 4)
-        func point(_ t: CGFloat) -> CGPoint {
-            CGPoint(x: cx + rx * cos(t) * cosP - ry * sin(t) * sinP, y: cy + rx * cos(t) * sinP + ry * sin(t) * cosP)
-        }
-        func derivative(_ t: CGFloat) -> CGPoint {
-            CGPoint(x: -rx * sin(t) * cosP - ry * cos(t) * sinP, y: -rx * sin(t) * sinP + ry * cos(t) * cosP)
-        }
-        var t = theta1
-        for i in 0..<pieces {
-            let t2 = t + step
-            let a = point(t), b = i == pieces - 1 ? p : point(t2)
-            cubic(a + derivative(t) * k, b - derivative(t2) * k, b)
-            t = t2
-        }
-        clearControls()
-    }
-}
-
-/// Scans SVG number lists: "1-2", ".5.5", "1e-3", commas and whitespace all separate.
-struct NumberScanner {
-    private let bytes: [UInt8]
-    private var i = 0
-
-    init(_ bytes: [UInt8]) { self.bytes = bytes }
-
-    static func isCommand(_ c: UInt8) -> Bool {
-        let commands: Set<UInt8> = Set("MmZzLlHhVvCcSsQqTtAa".utf8)
-        return commands.contains(c)
-    }
-
-    func peek() -> UInt8? { i < bytes.count ? bytes[i] : nil }
-    mutating func advance() { i += 1 }
-
-    mutating func skipSeparators() {
-        while i < bytes.count, bytes[i] == 32 || bytes[i] == 44 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13 { i += 1 }
-    }
-
-    /// Arc flags may be packed with no separator ("a1 1 0 01 5 5").
-    mutating func flag() -> Bool? {
-        skipSeparators()
-        guard let c = peek(), c == 48 || c == 49 else { return nil }
-        i += 1
-        return c == 49
-    }
-
-    mutating func number() -> CGFloat? {
-        skipSeparators()
-        let begin = i
-        if i < bytes.count, bytes[i] == 43 || bytes[i] == 45 { i += 1 }   // + -
-        var digits = false, dot = false
-        while i < bytes.count {
-            let c = bytes[i]
-            if c >= 48 && c <= 57 { digits = true; i += 1 }
-            else if c == 46 && !dot { dot = true; i += 1 }
-            else { break }
-        }
-        guard digits else { i = begin; return nil }
-        if i < bytes.count, bytes[i] == 101 || bytes[i] == 69 {   // e E
-            var j = i + 1
-            if j < bytes.count, bytes[j] == 43 || bytes[j] == 45 { j += 1 }
-            if j < bytes.count, bytes[j] >= 48 && bytes[j] <= 57 {
-                i = j
-                while i < bytes.count, bytes[i] >= 48 && bytes[i] <= 57 { i += 1 }
+    static func fitGroups(_ nodes: inout [Node]) {
+        var index: [UUID: Int] = [:]
+        index.reserveCapacity(nodes.count)
+        for (i, n) in nodes.enumerated() { index[n.id] = i }
+        for i in nodes.indices.reversed() where nodes[i].kind == .group {
+            var clip: CGRect?
+            var boxes: [CGRect] = []
+            for cid in nodes[i].childIDs {
+                guard let ci = index[cid] else { continue }
+                let c = nodes[ci]
+                if c.isMask == true {
+                    let b = c.aabb
+                    clip = clip.map { $0.intersection(b) } ?? b
+                    if let clip, !clip.isNull { boxes.append(clip) }
+                    continue
+                }
+                var r = c.aabb
+                if let clip { r = r.intersection(clip) }
+                if !r.isNull { boxes.append(r) }
             }
+            guard let u = CGRect.union(boxes) else { continue }
+            nodes[i].x = u.minX; nodes[i].y = u.minY
+            nodes[i].width = u.width; nodes[i].height = u.height
         }
-        return Double(String(decoding: bytes[begin..<i], as: UTF8.self)).map { CGFloat($0) }
     }
 }

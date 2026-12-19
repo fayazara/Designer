@@ -59,7 +59,7 @@ struct SVGImportTests {
         </svg>
         """
         let r = try #require(SVGImporter.parse(svg))
-        #expect(r.roots.count == 3)
+        #expect(r.roots.count == 4, "three layers and the text")
         let group = try #require(Self.node(r, "Icons"))
         #expect(group.kind == .group && group.opacity == 0.5 && group.childIDs.count == 2)
         #expect(group.rect == CGRect(x: 10, y: 10, width: 160, height: 40))
@@ -76,15 +76,16 @@ struct SVGImportTests {
         #expect(dot.fills.first?.color == RGBA(0, 1, 0), "CSS class rules apply")
 
         let tilted = try #require(Self.node(r, "Tilted"))
-        #expect(tilted.kind == .path, "a rotated rect keeps its exact geometry as a vector")
+        #expect(tilted.kind == .rectangle && abs(tilted.rotation - 45) < 1e-6, "a rotated rect stays a native rectangle")
         #expect(abs(tilted.fills[0].color.g - 128.0 / 255) < 1e-9)
-        let corners = Self.anchors(tilted)
-        #expect(corners.count == 4)
+        #expect(abs(tilted.width - 40) < 1e-6 && abs(tilted.height - 20) < 1e-6)
+        let corners = tilted.pageCorners
         #expect(corners.contains { Self.close($0, CGPoint(x: 30, y: 70) + CGPoint(x: -20, y: -10).rotated(by: .pi / 4)) })
 
         let rule = try #require(Self.node(r, "Rule"))
         #expect(rule.kind == .path && rule.fills.isEmpty && rule.strokes.first?.dash == 4)
-        #expect(Self.node(r, "ignored") == nil && r.nodes.count == 5)
+        let text = try #require(r.nodes.first { $0.kind == .text })
+        #expect(text.text == "ignored" && r.nodes.count == 6, "text imports as a text layer")
     }
 
     @Test func pathCommandsAreExact() throws {
