@@ -12,7 +12,7 @@ struct ConstraintsSection: View {
         InspectorSection("Constraints") {
             HStack(alignment: .center, spacing: DS.md) {
                 ConstraintWidget(horizontal: h, vertical: v) { axis, kind in editor.setConstraint(axis, kind) }
-                    .frame(width: 64, height: 64)
+                    .frame(width: 76, height: 76)
                 VStack(spacing: DS.rowGap) {
                     FieldMenu(title: h?.title(.horizontal) ?? "Mixed", icon: "arrow.left.and.right",
                               options: ConstraintKind.allCases.map { ($0, $0.title(.horizontal)) }, selection: h) {
@@ -30,47 +30,80 @@ struct ConstraintsSection: View {
     }
 }
 
-/// A frame outline with a layer inside it. Bars run from the layer to the frame's edges; lit
-/// bars are the active constraints. Clicking a bar toggles that edge (both lit is Left & Right);
-/// the lines through the layer pick Center, and Scale lights both of them dashed.
+/// Sketch's resizing control: the frame drawn as four rounded corner brackets, a short tick
+/// across the middle of each side, and the layer as a filled square in the centre.
+/// - A tick pins that edge; both ticks on an axis is Left & Right / Top & Bottom.
+/// - A corner lights when both of its edges are pinned, and clicking it pins exactly those two.
+/// - The lines inside the layer centre it; Scale draws them dashed.
 struct ConstraintWidget: View {
     var horizontal: ConstraintKind?
     var vertical: ConstraintKind?
     var onSelect: (Axis, ConstraintKind) -> Void
 
-    private let inner: CGFloat = 26
-    private let thickness: CGFloat = 2
+    /// Inset of the frame outline from the tile's edge.
+    private let inset: CGFloat = 12
+    /// Corner radius of the brackets.
+    private let radius: CGFloat = 9
+    /// Length of a side tick.
+    private let tick: CGFloat = 13
+    /// Side of the layer square.
+    private let layer: CGFloat = 22
 
     var body: some View {
         GeometryReader { geo in
-            let size = geo.size
-            let box = CGRect(x: (size.width - inner) / 2, y: (size.height - inner) / 2, width: inner, height: inner)
+            let s = geo.size
+            let f = CGRect(x: inset, y: inset, width: s.width - 2 * inset, height: s.height - 2 * inset)
+            // Brackets stop short of the ticks, leaving a gap on each side.
+            let arm = f.width / 2 - 7
             ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(DS.fieldFill)
-                RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DS.hairline, lineWidth: 1)
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .strokeBorder(Color.secondary.opacity(0.7), lineWidth: 1)
-                    .frame(width: inner, height: inner)
+                RoundedRectangle(cornerRadius: s.width * 0.24, style: .continuous).fill(DS.fieldFill)
 
-                // Left, right, top, bottom: from the layer out to the frame.
-                bar(CGRect(x: 4, y: size.height / 2 - thickness / 2, width: box.minX - 4, height: thickness),
-                    lit: horizontal == .start || horizontal == .both, help: "Left") { toggle(.horizontal, .start) }
-                bar(CGRect(x: box.maxX, y: size.height / 2 - thickness / 2, width: size.width - box.maxX - 4, height: thickness),
-                    lit: horizontal == .end || horizontal == .both, help: "Right") { toggle(.horizontal, .end) }
-                bar(CGRect(x: size.width / 2 - thickness / 2, y: 4, width: thickness, height: box.minY - 4),
-                    lit: vertical == .start || vertical == .both, help: "Top") { toggle(.vertical, .start) }
-                bar(CGRect(x: size.width / 2 - thickness / 2, y: box.maxY, width: thickness, height: size.height - box.maxY - 4),
-                    lit: vertical == .end || vertical == .both, help: "Bottom") { toggle(.vertical, .end) }
+                corner(in: f, h: .start, v: .start, arm: arm)
+                corner(in: f, h: .end, v: .start, arm: arm)
+                corner(in: f, h: .end, v: .end, arm: arm)
+                corner(in: f, h: .start, v: .end, arm: arm)
 
-                // Through the layer: a vertical line centres it horizontally, a horizontal line vertically.
-                bar(CGRect(x: size.width / 2 - thickness / 2, y: box.minY + 4, width: thickness, height: inner - 8),
-                    lit: horizontal == .center || horizontal == .scale, dashed: horizontal == .scale,
-                    help: "Center horizontally") { onSelect(.horizontal, .center) }
-                bar(CGRect(x: box.minX + 4, y: size.height / 2 - thickness / 2, width: inner - 8, height: thickness),
-                    lit: vertical == .center || vertical == .scale, dashed: vertical == .scale,
-                    help: "Center vertically") { onSelect(.vertical, .center) }
+                // Ticks cross the outline at each side's midpoint.
+                ConstraintStroke(lit: pinned(horizontal, .start), width: 2.5, help: "Left") { toggle(.horizontal, .start) }
+                    .line(from: CGPoint(x: f.minX - tick / 2, y: f.midY), to: CGPoint(x: f.minX + tick / 2, y: f.midY))
+                ConstraintStroke(lit: pinned(horizontal, .end), width: 2.5, help: "Right") { toggle(.horizontal, .end) }
+                    .line(from: CGPoint(x: f.maxX - tick / 2, y: f.midY), to: CGPoint(x: f.maxX + tick / 2, y: f.midY))
+                ConstraintStroke(lit: pinned(vertical, .start), width: 2.5, help: "Top") { toggle(.vertical, .start) }
+                    .line(from: CGPoint(x: f.midX, y: f.minY - tick / 2), to: CGPoint(x: f.midX, y: f.minY + tick / 2))
+                ConstraintStroke(lit: pinned(vertical, .end), width: 2.5, help: "Bottom") { toggle(.vertical, .end) }
+                    .line(from: CGPoint(x: f.midX, y: f.maxY - tick / 2), to: CGPoint(x: f.midX, y: f.maxY + tick / 2))
+
+                // The layer: a filled square, its centring lines drawn in it.
+                let centred = horizontal == .center || horizontal == .scale || vertical == .center || vertical == .scale
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(centred ? Color.accentColor : Color(nsColor: .secondaryLabelColor).opacity(0.55))
+                    .frame(width: layer, height: layer)
+                    .position(x: f.midX, y: f.midY)
+                    .allowsHitTesting(false)
+                let half = layer / 2 - 6
+                ConstraintStroke(lit: horizontal == .center || horizontal == .scale, dashed: horizontal == .scale, width: 2,
+                                 idle: .white.opacity(0.45), litColor: .white, help: "Center horizontally") { onSelect(.horizontal, .center) }
+                    .line(from: CGPoint(x: f.midX, y: f.midY - half), to: CGPoint(x: f.midX, y: f.midY + half))
+                ConstraintStroke(lit: vertical == .center || vertical == .scale, dashed: vertical == .scale, width: 2,
+                                 idle: .white.opacity(0.45), litColor: .white, help: "Center vertically") { onSelect(.vertical, .center) }
+                    .line(from: CGPoint(x: f.midX - half, y: f.midY), to: CGPoint(x: f.midX + half, y: f.midY))
             }
         }
+    }
+
+    private func pinned(_ kind: ConstraintKind?, _ edge: ConstraintKind) -> Bool {
+        kind == edge || kind == .both
+    }
+
+    private func corner(in f: CGRect, h: ConstraintKind, v: ConstraintKind, arm: CGFloat) -> some View {
+        let lit = pinned(horizontal, h) && pinned(vertical, v)
+        let c = CGPoint(x: h == .start ? f.minX : f.maxX, y: v == .start ? f.minY : f.maxY)
+        let name = "\(v == .start ? "top" : "bottom") \(h == .start ? "left" : "right")"
+        return ConstraintStroke(lit: lit, width: 2.5, help: "Pin \(name)") {
+            onSelect(.horizontal, h)
+            onSelect(.vertical, v)
+        }
+        .bracket(corner: c, dx: h == .start ? 1 : -1, dy: v == .start ? 1 : -1, arm: arm, radius: radius)
     }
 
     /// Toggling an edge: from a lone edge to both, from both to the other edge. The last lit edge
@@ -85,40 +118,70 @@ struct ConstraintWidget: View {
         default: onSelect(axis, edge)
         }
     }
-
-    private func bar(_ r: CGRect, lit: Bool, dashed: Bool = false, help: String, action: @escaping () -> Void) -> some View {
-        ConstraintBar(lit: lit, dashed: dashed, rect: r, help: help, action: action)
-    }
 }
 
-private struct ConstraintBar: View {
+/// One clickable stroke of the widget: a line or a corner bracket. Idle strokes are faint, hover
+/// darkens them, lit ones take the accent colour.
+private struct ConstraintStroke: View {
     let lit: Bool
-    let dashed: Bool
-    let rect: CGRect
+    var dashed = false
+    var width: CGFloat = 2
+    var idle: Color = Color.secondary.opacity(0.3)
+    var litColor: Color = .accentColor
     let help: String
     let action: () -> Void
     @State private var hovering = false
 
-    var body: some View {
-        let vertical = rect.height > rect.width
-        // The hit area is wider than the line you see.
-        let hit = CGSize(width: vertical ? max(rect.width, 14) : rect.width, height: vertical ? rect.height : max(rect.height, 14))
-        Button(action: action) {
-            ZStack {
-                if dashed && lit {
-                    Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2]))
-                        .frame(width: vertical ? 0 : rect.width, height: vertical ? rect.height : 0)
-                } else {
-                    Capsule().fill(lit ? Color.accentColor : hovering ? Color.secondary : Color.secondary.opacity(0.28))
-                        .frame(width: rect.width, height: rect.height)
-                }
+    private enum Geometry {
+        case line(CGPoint, CGPoint)
+        case bracket(corner: CGPoint, dx: CGFloat, dy: CGFloat, arm: CGFloat, radius: CGFloat)
+    }
+    private var geometry: Geometry = .line(.zero, .zero)
+
+    init(lit: Bool, dashed: Bool = false, width: CGFloat = 2, idle: Color = Color.secondary.opacity(0.3),
+         litColor: Color = .accentColor, help: String, action: @escaping () -> Void) {
+        self.lit = lit; self.dashed = dashed; self.width = width; self.idle = idle; self.litColor = litColor
+        self.help = help; self.action = action
+    }
+
+    func line(from a: CGPoint, to b: CGPoint) -> Self {
+        var copy = self
+        copy.geometry = .line(a, b)
+        return copy
+    }
+
+    func bracket(corner: CGPoint, dx: CGFloat, dy: CGFloat, arm: CGFloat, radius: CGFloat) -> Self {
+        var copy = self
+        copy.geometry = .bracket(corner: corner, dx: dx, dy: dy, arm: arm, radius: radius)
+        return copy
+    }
+
+    private var path: Path {
+        Path { p in
+            switch geometry {
+            case let .line(a, b):
+                p.move(to: a); p.addLine(to: b)
+            case let .bracket(c, dx, dy, arm, r):
+                p.move(to: CGPoint(x: c.x, y: c.y + dy * arm))
+                p.addArc(tangent1End: c, tangent2End: CGPoint(x: c.x + dx * arm, y: c.y), radius: r)
+                p.addLine(to: CGPoint(x: c.x + dx * arm, y: c.y))
             }
-            .frame(width: hit.width, height: hit.height)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(help)
-        .position(x: rect.midX, y: rect.midY)
+    }
+
+    var body: some View {
+        let color: Color = lit ? litColor : hovering ? Color.secondary.opacity(0.75) : idle
+        let style = StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dashed && lit ? [2, 2.5] : [])
+        let hit = path.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round))
+        path.stroke(color, style: style)
+            .contentShape(hit)
+            .onTapGesture(perform: action)
+            .onHover { hovering = $0 }
+            .help(help)
+            .accessibilityElement()
+            .accessibilityLabel(help)
+            .accessibilityAddTraits(lit ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
+            .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }

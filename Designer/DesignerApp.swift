@@ -11,6 +11,8 @@ enum DesignerMain {
 }
 
 struct DesignerApp: App {
+    @NSApplicationDelegateAdaptor(DesignerAppDelegate.self) private var appDelegate
+
     init() {
         // Open a fresh untitled document on launch instead of the Open panel.
         UserDefaults.standard.register(defaults: ["NSShowAppCentricOpenPanelInsteadOfUntitledFile": false])
@@ -19,6 +21,15 @@ struct DesignerApp: App {
     }
 
     var body: some Scene {
+        // Home: every design as a card. It's what launch shows instead of a blank document.
+        Window("Designer", id: HomeWindow.id) {
+            HomeView()
+        }
+        .defaultSize(width: 1120, height: 740)
+        .windowToolbarStyle(.unified(showsTitle: true))
+        .defaultLaunchBehavior(.presented)
+        .keyboardShortcut("0", modifiers: [.command, .shift])
+
         DocumentGroup(newDocument: { DesignFile() }) { file in
             ContentView(editor: file.document.editor)
         }
@@ -223,6 +234,34 @@ struct DesignerCommands: Commands {
             Button("Previous Frame") { editor?.stepFrame(forward: false) }
                 .disabled(editor?.frameStepOrder.isEmpty ?? true)
             Divider()
+        }
+    }
+}
+
+/// Launch opens Home rather than a blank document, and Home comes back whenever no design is open.
+final class DesignerAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { HomeWindow.show() }
+        return false
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard let window = note.object as? NSWindow,
+                      NSDocumentController.shared.document(for: window) != nil else { return }
+                // After the close finishes: was that the last design?
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        let designsOpen = NSDocumentController.shared.documents.contains { doc in
+                            doc.windowControllers.contains { $0.window?.isVisible == true }
+                        }
+                        if !designsOpen { HomeWindow.show() }
+                    }
+                }
+            }
         }
     }
 }

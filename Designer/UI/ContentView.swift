@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     let editor: Editor
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.openWindow) private var openWindow
     @State private var columnVisibility: NavigationSplitViewVisibility = {
         #if DEBUG
         // DESIGNER_SIDEBAR=0 starts with the layers sidebar collapsed (for screenshots).
@@ -48,7 +49,10 @@ struct ContentView: View {
         .sheet(isPresented: $editor.isExportSheetPresented) {
             ExportSheet(editor: editor)
         }
-        .onAppear { editor.undoManager = undoManager }
+        .onAppear {
+            editor.undoManager = undoManager
+            HomeWindow.openAction = openWindow
+        }
         .onChange(of: undoManager) { _, um in editor.undoManager = um }
         .background(AgentWindowRegistrar(editor: editor))
     }
