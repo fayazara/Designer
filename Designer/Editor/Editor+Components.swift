@@ -6,6 +6,9 @@ struct ComponentItem: Identifiable, Equatable {
     var name: String
     var pageName: String
     var instanceCount: Int
+    /// A component set header; its variants follow with `setID` pointing back at it.
+    var isSet = false
+    var setID: UUID?
 }
 
 extension Editor {
@@ -26,6 +29,21 @@ extension Editor {
             func walk(_ ids: [UUID]) {
                 for id in ids {
                     guard let n = doc.nodes[id] else { continue }
+                    if n.isVariantSet {
+                        let vs = Components.variants(of: id, in: doc)
+                        var header = ComponentItem(id: id, name: n.name, pageName: page.name, instanceCount: vs.reduce(0) { $0 + (counts[$1] ?? 0) })
+                        header.isSet = true
+                        items.append(header)
+                        for v in vs {
+                            guard let vn = doc.nodes[v] else { continue }
+                            var item = ComponentItem(id: v, name: vn.name, pageName: page.name, instanceCount: counts[v] ?? 0)
+                            item.setID = id
+                            items.append(item)
+                        }
+                        // Anything else in the set (nested frames) is walked as usual.
+                        walk(n.childIDs.filter { doc.nodes[$0]?.isMainComponent != true })
+                        continue
+                    }
                     if n.isMainComponent { items.append(ComponentItem(id: id, name: n.name, pageName: page.name, instanceCount: counts[id] ?? 0)) }
                     walk(n.childIDs)
                 }

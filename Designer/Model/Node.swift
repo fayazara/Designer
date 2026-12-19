@@ -496,6 +496,17 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var sourceID: UUID?
     var overrides: [OverrideKey]?
     var syncedMainSize: CGSize?
+    /// Variants and properties (see ComponentVariants.swift). `isComponentSet` marks the frame that
+    /// holds variants; `variantProperties` (on the set) orders the property names and
+    /// `variantValues` (on each variant) holds its value for each. `componentProps` defines the
+    /// component properties of a main (or of a set); `boundProps` ties a layer of a main to
+    /// them; `swapID` is the component an instance's nested instance was swapped to.
+    var isComponentSet: Bool?
+    var variantProperties: [String]?
+    var variantValues: [String: String]?
+    var componentProps: [ComponentProperty]?
+    var boundProps: [String: UUID]?
+    var swapID: UUID?
 
     init(kind: NodeKind, name: String, rect: CGRect) {
         self.kind = kind

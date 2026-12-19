@@ -9,7 +9,7 @@ import Foundation
 
 /// The properties of an instance's layer that survive a sync from the main.
 nonisolated enum OverrideKey: String, Codable, CaseIterable, Sendable {
-    case fills, strokes, text, visible, effects
+    case fills, strokes, text, visible, effects, component
 }
 
 extension Node {
@@ -91,9 +91,11 @@ enum Components {
             n.parentID = parent
             n.isComponent = nil
             n.overrides = nil
+            n.clearVariantMeta()
             if isRoot {
                 n.componentID = mainID
                 n.sourceID = nil
+                n.name = displayName(ofMain: mainID, in: doc)
                 n.syncedMainSize = CGSize(width: m.width, height: m.height)
                 n.exports = []
             } else {
@@ -121,6 +123,7 @@ enum Components {
         if o.isMainComponent {
             guard var c = doc.nodes[clone] else { return }
             c.isComponent = nil
+            c.clearVariantMeta()
             c.componentID = original
             c.sourceID = nil
             c.overrides = nil
@@ -134,6 +137,7 @@ enum Components {
                 doc.nodes[dst]?.isComponent = nil
                 doc.nodes[dst]?.overrides = nil
                 doc.nodes[dst]?.syncedMainSize = nil
+                doc.nodes[dst]?.clearVariantMeta()
                 let dk = doc.nodes[dst]?.childIDs ?? []
                 for (a, b) in zip(s.childIDs, dk) { link(a, b) }
             }
@@ -141,6 +145,8 @@ enum Components {
             for (a, b) in zip(o.childIDs, dk) { link(a, b) }
             return
         }
+        // A duplicated component set is no longer a set once its variants became instances.
+        if o.isComponentSet == true { doc.nodes[clone]?.clearVariantMeta() }
         let dk = doc.nodes[clone]?.childIDs ?? []
         for (a, b) in zip(o.childIDs, dk) { instantiateClonedMains(original: a, clone: b, in: &doc) }
     }
@@ -167,6 +173,7 @@ enum Components {
         for d in doc.descendants(of: id) {
             doc.nodes[d]?.sourceID = nil
             doc.nodes[d]?.overrides = nil
+            doc.nodes[d]?.swapID = nil
         }
     }
 
@@ -194,11 +201,18 @@ enum Components {
             if n.strokes != old.strokes || n.strokeSides != old.strokeSides { keys.insert(.strokes) }
             if n.shadows != old.shadows || n.layerBlur != old.layerBlur || n.backgroundBlur != old.backgroundBlur || n.effectStyleID != old.effectStyleID { keys.insert(.effects) }
             if n.sourceID != nil {
-                if n.text != old.text || n.textStyle != old.textStyle || n.textRuns != old.textRuns || n.textStyleID != old.textStyleID { keys.insert(.text) }
-                if n.isVisible != old.isVisible { keys.insert(.visible) }
+                // Changing a value back to the main's is no override at all.
+                let src = n.sourceID.flatMap { doc.nodes[$0] }
+                if n.text != old.text || n.textStyle != old.textStyle || n.textRuns != old.textRuns || n.textStyleID != old.textStyleID {
+                    if let src, n.text == src.text, n.textStyle == src.textStyle, n.textRuns == src.textRuns, n.textStyleID == src.textStyleID { keys.remove(.text) } else { keys.insert(.text) }
+                }
+                if n.isVisible != old.isVisible {
+                    if let src, n.isVisible == src.isVisible { keys.remove(.visible) } else { keys.insert(.visible) }
+                }
             }
-            if keys.count != (n.overrides ?? []).count {
+            if keys != Set(n.overrides ?? []) {
                 n.overrides = OverrideKey.allCases.filter(keys.contains)
+                if n.overrides?.isEmpty == true { n.overrides = nil }
                 doc.nodes[id] = n
             }
         }
@@ -224,8 +238,22 @@ enum Components {
     static func sync(_ doc: inout DesignDocument, mains: Set<UUID>? = nil) -> SyncResult {
         var result = SyncResult()
         var roots: [UUID] = []
-        for (id, n) in doc.nodes where n.componentID != nil && n.kind == .frame { roots.append(id) }
+        var swapped: [(layer: UUID, target: UUID)] = []
+        var hasVariants = false
+        for (id, n) in doc.nodes {
+            if n.componentID != nil && n.kind == .frame { roots.append(id) }
+            if let t = n.swapID { swapped.append((id, t)) }
+            if n.isComponentSet == true || n.variantValues != nil { hasVariants = true }
+        }
+        if hasVariants, normalizeVariants(&doc) { result.structural = true }
         guard !roots.isEmpty else { return result }
+        // An instance that holds a layer swapped to a changed main must follow that main too.
+        var mains = mains
+        if let wanted = mains {
+            for (layer, target) in swapped where wanted.contains(target) {
+                if let r = instanceRoot(containing: layer, in: doc), let c = doc.nodes[r]?.componentID { mains?.insert(c) }
+            }
+        }
 
         // Instances inside a main component come first, so an instance of that main copies fresh content.
         func insideMain(_ id: UUID) -> Bool { doc.ancestors(of: id).contains { doc.nodes[$0]?.isMainComponent == true } }
@@ -252,7 +280,7 @@ enum Components {
 
     /// Would syncing `instance` put it inside itself? (It sits in its own main, or in a main
     /// that its main contains an instance of.)
-    private static func containsItself(_ instance: UUID, main: UUID, in doc: DesignDocument) -> Bool {
+    static func containsItself(_ instance: UUID, main: UUID, in doc: DesignDocument) -> Bool {
         let hosts = doc.ancestors(of: instance).filter { doc.nodes[$0]?.isMainComponent == true }
         guard !hosts.isEmpty else { return false }
         if hosts.contains(main) { return true }
@@ -290,6 +318,8 @@ enum Components {
         r.layoutSizing = root.layoutSizing
         r.constraints = root.constraints
         r.isComponent = nil
+        r.clearVariantMeta()
+        r.boundProps = root.boundProps  // an instance nested in a main can bind a property
         r.componentID = mainID
         r.sourceID = nil
         r.overrides = root.overrides
@@ -368,9 +398,20 @@ enum Components {
         for src in mp.childIDs {
             guard let kid = children.first(where: { doc.nodes[$0]?.sourceID == src }) else { continue }
             mirror(main: src, instanceLayer: kid, ctx: ctx, in: &doc)
-            if reconcile(instance: kid, main: src, ctx: ctx, in: &doc) { structural = true }
+            if let y = swappedMain(of: kid, in: doc, avoiding: ctx), let yr = doc.nodes[y] {
+                // A nested instance swapped to another component mirrors that component instead.
+                if reconcile(instance: kid, main: y, ctx: Context(mainRoot: yr, instanceID: kid), in: &doc) { structural = true }
+            } else if reconcile(instance: kid, main: src, ctx: ctx, in: &doc) { structural = true }
         }
         return structural
+    }
+
+    /// The component a nested-instance layer was swapped to, if the swap is valid.
+    private static func swappedMain(of layer: UUID, in doc: DesignDocument, avoiding ctx: Context) -> UUID? {
+        guard let n = doc.nodes[layer], n.hasOverride(.component), let y = n.swapID,
+              let m = doc.nodes[y], m.isMainComponent, y != ctx.mainRoot.id, y != doc.nodes[ctx.instanceID]?.componentID,
+              !containsItself(layer, main: y, in: doc) else { return nil }
+        return y
     }
 
     /// A new instance layer (and its subtree) mirroring `src`.
@@ -383,6 +424,7 @@ enum Components {
         n.sourceID = src
         n.overrides = nil
         n.syncedMainSize = nil
+        n.clearVariantMeta()
         n.exports = []
         let kids = n.childIDs
         n.childIDs = []
@@ -402,6 +444,7 @@ enum Components {
             case .text: n.text = old.text; n.textStyle = old.textStyle; n.textRuns = old.textRuns; n.textStyleID = old.textStyleID
             case .visible: n.isVisible = old.isVisible
             case .effects: n.shadows = old.shadows; n.layerBlur = old.layerBlur; n.backgroundBlur = old.backgroundBlur; n.effectStyleID = old.effectStyleID
+            case .component: n.swapID = old.swapID
             }
         }
     }
@@ -411,6 +454,17 @@ enum Components {
     private static func mirror(main src: UUID, instanceLayer id: UUID, ctx: Context, in doc: inout DesignDocument) {
         guard let m = doc.nodes[src], let old = doc.nodes[id], let inst = doc.nodes[ctx.instanceID] else { return }
         var n = m
+        // A nested instance swapped to another component takes that component's look and size
+        // but keeps the slot's place, name and behaviour.
+        if old.hasOverride(.component), let y = old.swapID, let ym = doc.nodes[y], ym.isMainComponent, y != ctx.mainRoot.id, !containsItself(id, main: y, in: doc) {
+            var l = ym
+            l.name = m.name
+            l.rotation = m.rotation; l.flipX = m.flipX; l.flipY = m.flipY
+            l.opacity = m.opacity; l.blendMode = m.blendMode; l.isVisible = m.isVisible
+            l.constraints = m.constraints; l.layoutSizing = m.layoutSizing
+            l.x = m.center.x - ym.width / 2; l.y = m.center.y - ym.height / 2
+            n = l
+        }
         n.id = id
         n.parentID = old.parentID
         n.childIDs = old.childIDs
@@ -419,6 +473,7 @@ enum Components {
         n.sourceID = old.sourceID
         n.overrides = old.overrides
         n.syncedMainSize = nil
+        n.clearVariantMeta()
         n.exports = old.exports
         n.isLocked = old.isLocked
         apply(overrides: old.overrides, from: old, to: &n)
@@ -477,6 +532,11 @@ enum Components {
         for id in Array(nodes.keys) where !convertedNew.contains(id) {
             if let c = nodes[id]?.componentID, let m = idMap[c], !convertedOld.contains(c) { nodes[id]?.componentID = m }
             if let s = nodes[id]?.sourceID, let m = idMap[s], !convertedOld.contains(s) { nodes[id]?.sourceID = m }
+            if let w = nodes[id]?.swapID, let m = idMap[w], !convertedOld.contains(w) { nodes[id]?.swapID = m }
+        }
+        // A pasted component set whose variants became instances is an ordinary frame again.
+        for orig in payload.nodes where orig.isComponentSet == true && doc.nodes[orig.id]?.isComponentSet == true {
+            if let newID = idMap[orig.id] { nodes[newID]?.clearVariantMeta() }
         }
     }
 }

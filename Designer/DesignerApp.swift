@@ -95,6 +95,10 @@ struct DesignerCommands: Commands {
                     .disabled(!(editor?.canCreateComponent ?? false))
                 Button("Create Instance") { editor?.createInstancesOfSelection() }
                     .disabled(editor?.selectedMainComponents.isEmpty ?? true)
+                Button("Combine as Variants") { editor?.combineAsVariants() }
+                    .disabled(!(editor?.canCombineAsVariants ?? false))
+                Button("Add Variant") { editor?.addVariant() }
+                    .disabled(!(editor?.canAddVariant ?? false))
                 Button("Go to Main Component") { editor?.goToMainComponent() }
                     .disabled(!(editor?.canDetachInstance ?? false))
                 Button("Reset All Overrides") { editor?.resetAllOverrides() }
