@@ -89,6 +89,63 @@ struct AgentTests {
 
     // MARK: Creating
 
+    /// Regression: frames created with auto layout but no padding got padding inferred from a
+    /// 100×100 default box ("100 − child size") instead of 0.
+    @Test func newAutoLayoutFramesStartWithNoPaddingOrGap() throws {
+        let e = Self.editor()
+        let reply = try Self.call(e, "create_nodes", ["nodes": [[
+            "type": "frame", "name": "REPRO", "x": 0, "y": 0, "width": 400, "height": 400, "children": [
+                ["type": "frame", "name": "A", "autoLayout": ["direction": "column", "gap": 10], "children": [
+                    ["type": "text", "text": "AAAA", "fontSize": 15],
+                    ["type": "text", "text": "B", "fontSize": 22],
+                ]],
+                ["type": "frame", "name": "B", "width": 40, "height": 8, "autoLayout": ["direction": "row", "gap": 8], "children": [
+                    ["type": "ellipse", "name": "dot1", "width": 7, "height": 7],
+                    ["type": "ellipse", "name": "dot2", "width": 7, "height": 7],
+                ]],
+                ["type": "frame", "name": "D", "width": 200,
+                 "autoLayout": ["direction": "row", "align": "center", "distribute": "spaceBetween", "bogus": 1],
+                 "children": [["type": "text", "text": "x"], ["type": "text", "text": "y"]]],
+                ["type": "frame", "name": "E", "autoLayout": true, "children": [["type": "text", "text": "x"]]],
+            ],
+        ]]])
+        for name in ["A", "B", "D", "E"] {
+            let f = try #require(Self.node(e, named: name))
+            let l = try #require(f.autoLayout)
+            #expect(l.paddingTop == 0 && l.paddingRight == 0 && l.paddingBottom == 0 && l.paddingLeft == 0, "\(name)")
+        }
+        let a = try #require(Self.node(e, named: "A"))
+        let texts = a.childIDs.compactMap { e.document.nodes[$0] }
+        // A hugs its stacked children: widest child wide, both heights plus the gap tall.
+        #expect(abs(a.width - texts.map(\.width).max()!) < 0.5)
+        #expect(abs(a.height - (texts[0].height + texts[1].height + 10)) < 0.5)
+        // B keeps the spec's 40×8, and its dots sit inside it.
+        let b = try #require(Self.node(e, named: "B"))
+        #expect(b.width == 40 && b.height == 8)
+        let dot2 = try #require(Self.node(e, named: "dot2"))
+        #expect(dot2.x >= b.x && dot2.y >= b.y && dot2.x + dot2.width <= b.x + b.width + 0.5)
+        // "distribute" is understood as justify; the unknown key is reported, not silently dropped.
+        let d = try #require(Self.node(e, named: "D"))
+        #expect(d.autoLayout?.spaceBetween == true && d.autoLayout?.counter == .center)
+        let notes = reply["notes"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        #expect(notes.contains { $0.contains("\"bogus\"") })
+        #expect(Self.node(e, named: "E")?.autoLayout?.gap == 0)
+    }
+
+    @Test func autoLayoutOnAnExistingFrameInfersFromTheArrangement() throws {
+        let e = Self.editor()
+        try Self.call(e, "create_nodes", ["nodes": [[
+            "type": "frame", "name": "Old", "x": 0, "y": 0, "width": 200, "height": 100, "children": [
+                ["type": "rectangle", "name": "r1", "x": 20, "y": 20, "width": 40, "height": 40],
+                ["type": "rectangle", "name": "r2", "x": 80, "y": 20, "width": 40, "height": 40],
+            ],
+        ]]])
+        let id = try #require(Self.node(e, named: "Old")).id
+        try Self.call(e, "update_nodes", ["updates": [["id": .string(id.uuidString), "autoLayout": true]]])
+        let l = try #require(Self.node(e, named: "Old")?.autoLayout)
+        #expect(l.direction == .horizontal && l.gap == 20 && l.paddingLeft == 20 && l.paddingTop == 20)
+    }
+
     @Test func createsANestedAutoLayoutScreenInOneStep() throws {
         let e = Self.editor()
         let reply = try Self.call(e, "create_nodes", ["nodes": [[

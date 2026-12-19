@@ -385,7 +385,9 @@ struct AgentHandlers {
         let parent = try args.optionalString("parent").map { try node($0, refs: r) }
         let pi = try parent.flatMap { doc.pageIndex(containing: $0) } ?? page(args.optionalString("page"), refs: r) ?? editor.pageIndex
         let index = args.raw["index"]?.intValue
-        var builder = AgentBuilder(doc: doc, pageIndex: pi, frameFill: Editor.defaultFrameFill)
+        // White, not the app's appearance-based default: an agent can't see whether the Mac is in
+        // dark mode, so the same spec must give the same design.
+        var builder = AgentBuilder(doc: doc, pageIndex: pi, frameFill: .white)
         for (i, spec) in specs.enumerated() {
             do { try builder.build(spec, parent: parent, index: index.map { $0 + i }) } catch let e as AgentError {
                 throw AgentError(specs.count > 1 ? "nodes[\(i)]: \(e.message) Nothing was created." : "\(e.message) Nothing was created.")

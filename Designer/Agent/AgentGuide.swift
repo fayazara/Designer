@@ -85,6 +85,8 @@ enum AgentGuide {
         fills: [paint] painted bottom to top. paint = "#hex" | {kind: \(cases(PaintKind.self)), color, \
         stops:[{position 0–1, color}], angle (degrees, 90 = top→bottom), isEnabled, imageMode: \(cases(ImageFillMode.self)), imageScale}. \
         Shorthand fill:"#hex" (or color:"#hex") sets one solid fill; fill:null removes all.
+        Defaults: new frames are white (fill:null for none, e.g. for layout-only rows); shapes #D9D9D9; \
+        text black.
         strokes: [{color, width, align: \(cases(StrokeAlign.self)), dash, cap: \(cases(StrokeCap.self)), join: \(cases(StrokeJoin.self))}]. \
         Shorthand stroke:"#hex" or stroke:{color, width}. strokeSides:{top,right,bottom,left} for per-side widths.
         shadows: [{color, x, y, blur, isInner}]. layerBlur / backgroundBlur: {radius}. \
@@ -130,10 +132,15 @@ enum AgentGuide {
 
         autoLayout (frames): {direction: \(cases(LayoutDirection.self)) (or "row"/"column"), gap, \
         padding (number | [vertical, horizontal] | [top, right, bottom, left]) or paddingTop/Right/Bottom/Left, \
-        primary: \(cases(LayoutAlign.self)) (main axis; justify:"space-between" or spaceBetween:true to spread), \
-        counter: \(cases(LayoutAlign.self)) (cross axis; align:"baseline" aligns text baselines in rows), \
+        justify (or primary): \(cases(LayoutAlign.self)) or "space-between" along the stacking axis (gap:"auto" also spreads), \
+        align (or counter): \(cases(LayoutAlign.self)) or "baseline" across it, \
         wrap (rows only), crossGap (gap between wrapped rows), firstOnTop, includeStrokes}. \
-        autoLayout:true turns it on with defaults inferred from the children; false/null turns it off.
+        Anything left out is 0 / start: a new frame gets no padding and no gap unless you give them. \
+        On an existing frame, autoLayout:true infers direction, gap and padding from where the children sit \
+        (like Add Auto Layout); an object keeps the inferred direction and order and uses 0 for what it leaves out. \
+        false/null turns it off. Unknown keys are reported in the reply's notes.
+        To stretch a child across the frame, give the child width or height "fill"; padding larger than a fixed \
+        frame makes its children overflow (the reply warns).
 
         Sizing: width/height take a number (fixed), "hug" (shrink to content; auto-layout frames and text) or \
         "fill" (stretch inside an auto-layout parent). The same as layoutSizing:{horizontal, vertical: \

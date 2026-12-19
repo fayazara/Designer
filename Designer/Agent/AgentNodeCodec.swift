@@ -227,15 +227,31 @@ enum AgentNodeCodec {
 
     /// Applies a patch to one node in place. Returns notes for the agent (ignored keys).
     @discardableResult
-    static func apply(_ patch: [String: JSONValue], to id: UUID, in doc: inout DesignDocument, refs: AgentRefs) throws -> [String] {
+    /// `creating` is true for a layer `create_nodes` just made: it has no arrangement of its own yet,
+    /// so auto layout starts from plain defaults instead of being inferred from it.
+    static func apply(_ patch: [String: JSONValue], to id: UUID, in doc: inout DesignDocument, refs: AgentRefs, creating: Bool = false) throws -> [String] {
         guard let original = doc.nodes[id] else { throw AgentError("No layer \(refs.short(id)).") }
         var notes: [String] = []
         var (props, geometry) = try normalize(patch, node: original, notes: &notes)
 
-        // Auto layout switched on: start from what the app infers from the current arrangement.
+        // Auto layout switched on. A new frame starts from zero gap and padding, like CSS flex;
+        // `autoLayout: true` on an existing frame infers everything from how its children sit
+        // (as Add Auto Layout does); an object on an existing frame keeps the inferred direction
+        // and child order, but anything it leaves out is 0.
         if let al = props["autoLayout"], !al.isNull, original.autoLayout == nil {
             guard original.kind == .frame else { throw AgentError("autoLayout applies to frames; \"\(original.name)\" is a \(original.kind.rawValue).") }
-            Editor.addLayout(toFrame: id, in: &doc)
+            if creating {
+                var layout = AutoLayout()
+                layout.gap = 0
+                doc.nodes[id]?.autoLayout = layout
+            } else {
+                Editor.addLayout(toFrame: id, in: &doc)
+                if patch["autoLayout"]?.boolValue != true, var layout = doc.nodes[id]?.autoLayout {
+                    layout.gap = 0
+                    layout.paddingTop = 0; layout.paddingRight = 0; layout.paddingBottom = 0; layout.paddingLeft = 0
+                    doc.nodes[id]?.autoLayout = layout
+                }
+            }
             if geometry.horizontalSizing == nil, geometry.width == nil, original.layoutSizing == nil, patch["layoutSizing"] == nil {
                 geometry.horizontalSizing = original.childIDs.isEmpty ? nil : .hug
             }
@@ -289,6 +305,20 @@ enum AgentNodeCodec {
         doc.nodes[id] = n
 
         try applyGeometry(geometry, to: id, in: &doc)
+        if let final = doc.nodes[id] {
+            if final.kind == .text, let h = geometry.height, abs(final.height - h) > 0.5, final.textStyle?.sizing == .autoWidth {
+                notes.append("\"\(final.name)\": height is ignored on auto-width text (it sizes to its content). Set textSizing:\"fixedSize\" to fix its height, or width to wrap it.")
+            }
+            if let l = final.autoLayout {
+                let s = final.layoutSizing ?? LayoutSizing()
+                if s.horizontal == .fixed, l.paddingLeft + l.paddingRight > final.width + 0.5 {
+                    notes.append("\"\(final.name)\": left + right padding (\(Int(l.paddingLeft + l.paddingRight))) is wider than the frame (\(Int(final.width))), so its children overflow.")
+                }
+                if s.vertical == .fixed, l.paddingTop + l.paddingBottom > final.height + 0.5 {
+                    notes.append("\"\(final.name)\": top + bottom padding (\(Int(l.paddingTop + l.paddingBottom))) is taller than the frame (\(Int(final.height))), so its children overflow.")
+                }
+            }
+        }
         notes += props.keys.filter { !nodeKeys.contains($0) }.sorted().map { "Ignored unknown property \"\($0)\"." }
         return notes
     }
@@ -380,7 +410,7 @@ enum AgentNodeCodec {
                 }
             case "autoLayout":
                 if value.boolValue == true { props["autoLayout"] = [:] } else if value.boolValue == false || value.isNull { props["autoLayout"] = .null } else {
-                    props["autoLayout"] = try autoLayout(value)
+                    props["autoLayout"] = try autoLayout(value, notes: &notes)
                 }
             default:
                 if let mapped = textStyleShorthands[key] { textStyle[mapped] = value } else { props[key] = value }
@@ -425,10 +455,30 @@ enum AgentNodeCodec {
         return v
     }
 
-    private static func autoLayout(_ v: JSONValue) throws -> JSONValue {
+    /// The keys an `autoLayout` object may hold once aliases are expanded.
+    static let autoLayoutKeys: Set<String> = {
+        var keys = Set((try? JSONValue.from(AutoLayout()))?.objectValue?.keys.map { $0 } ?? [])
+        keys.insert("crossGap")
+        return keys
+    }()
+
+    private static func autoLayout(_ v: JSONValue, notes: inout [String]) throws -> JSONValue {
         guard var o = v.objectValue else { throw AgentError("autoLayout must be true, false or an object.") }
+        // CSS and Figma spellings agents reach for.
+        for (alias, key) in [("distribute", "justify"), ("justifyContent", "justify"), ("primaryAxisAlign", "justify"),
+                             ("alignment", "align"), ("counterAxisAlign", "align"), ("itemSpacing", "gap"),
+                             ("flexDirection", "direction"), ("layoutMode", "direction"), ("flexWrap", "wrap")] {
+            if let value = o.removeValue(forKey: alias), o[key] == nil { o[key] = value }
+        }
+        if let g = o["gap"]?.stringValue, g.lowercased() == "auto" { o["gap"] = nil; o["spaceBetween"] = true }
+        if let w = o["wrap"]?.stringValue { o["wrap"] = .bool(w.lowercased() == "wrap") }
+        for (key, side) in [("paddingX", ["paddingLeft", "paddingRight"]), ("paddingY", ["paddingTop", "paddingBottom"]),
+                            ("paddingHorizontal", ["paddingLeft", "paddingRight"]), ("paddingVertical", ["paddingTop", "paddingBottom"])] {
+            if let value = o.removeValue(forKey: key) { for k in side where o[k] == nil { o[k] = value } }
+        }
         if let d = o["direction"]?.stringValue {
-            o["direction"] = ["row": "horizontal", "column": "vertical"][d.lowercased()].map { .string($0) } ?? .string(d.lowercased())
+            let map = ["row": "horizontal", "column": "vertical", "x": "horizontal", "y": "vertical"]
+            o["direction"] = map[d.lowercased()].map { .string($0) } ?? .string(d.lowercased())
         }
         if let s = o.removeValue(forKey: "spacing") { o["gap"] = s }
         if let p = o.removeValue(forKey: "padding") {
@@ -455,6 +505,10 @@ enum AgentNodeCodec {
         }
         if let a = o.removeValue(forKey: "align")?.stringValue ?? o.removeValue(forKey: "alignItems")?.stringValue ?? o["counter"]?.stringValue {
             if a.lowercased() == "baseline" { o["alignBaseline"] = true } else { o["counter"] = .string(align(a)) }
+        }
+        for key in o.keys.sorted() where !autoLayoutKeys.contains(key) {
+            o[key] = nil
+            notes.append("Ignored unknown autoLayout key \"\(key)\". Use direction (row/column), gap, padding, justify (start/center/end/space-between), align (start/center/end/baseline) or wrap. To stretch a child, give it width or height \"fill\".")
         }
         return .object(o)
     }

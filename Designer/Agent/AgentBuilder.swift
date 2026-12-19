@@ -83,7 +83,7 @@ struct AgentBuilder {
             let spot = freeSpot(excluding: id)
             o["x"] = .number(spot.x); o["y"] = .number(spot.y)
         }
-        notes += try AgentNodeCodec.apply(o, to: id, in: &doc, refs: refs)
+        notes += try AgentNodeCodec.apply(o, to: id, in: &doc, refs: refs, creating: true)
         if parent == nil { created.append(id) }
         return id
     }
