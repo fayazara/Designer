@@ -16,6 +16,8 @@ nonisolated struct PropertiesPayload: Codable {
     var opacity: Double
     var blendMode: BlendMode
     var cornerRadius: Double?
+    var cornerRadii: CornerRadii?
+    var strokeSides: StrokeSides?
     var textStyle: TextStyle?
     var textStyleID: UUID?
     var effectStyleID: UUID?
@@ -34,6 +36,8 @@ extension Editor {
             kind: n.kind, fills: n.fills, strokes: n.strokes, shadows: n.shadows,
             layerBlur: n.layerBlur, backgroundBlur: n.backgroundBlur, opacity: n.opacity, blendMode: n.blendMode,
             cornerRadius: n.kind.supportsCornerRadius ? n.cornerRadius : nil,
+            cornerRadii: n.kind.supportsIndependentCorners ? n.cornerRadii : nil,
+            strokeSides: n.kind.supportsIndependentCorners ? n.strokeSides : nil,
             textStyle: n.kind == .text ? (n.textStyle ?? TextStyle()) : nil,
             textStyleID: n.kind == .text ? n.textStyleID : nil,
             effectStyleID: n.effectStyleID,
@@ -71,7 +75,11 @@ extension Editor {
                 n.effectStyleID = payload.effectStyleID
                 n.opacity = payload.opacity
                 n.blendMode = payload.blendMode
-                if let r = payload.cornerRadius, n.kind.supportsCornerRadius { n.cornerRadius = r }
+                if let r = payload.cornerRadius, n.kind.supportsCornerRadius {
+                    n.cornerRadius = r
+                    if n.kind.supportsIndependentCorners { n.cornerRadii = payload.cornerRadii }
+                }
+                if n.kind.supportsIndependentCorners { n.strokeSides = payload.strokeSides }
                 if n.kind == .text, let ts = payload.textStyle {
                     n.textStyle = ts
                     n.textStyleID = payload.textStyleID
