@@ -196,9 +196,9 @@ enum AutoLayoutEngine {
         if n.kind == .group || n.isPathBased || rotated { return .fixed }
         let stored = n.layoutSizing?[axis]
         if n.kind == .text {
-            if axis == .vertical { return .hug }
+            if axis == .vertical { return n.textStyle?.sizing == .fixedSize ? .fixed : .hug }
             if stored == .fill && inFlow { return .fill }
-            return n.textStyle?.sizing == .fixedWidth ? .fixed : .hug
+            return n.textStyle?.sizing.wraps == true ? .fixed : .hug
         }
         switch stored ?? .fixed {
         case .fill: return inFlow ? .fill : .fixed
@@ -336,6 +336,7 @@ enum AutoLayoutEngine {
             if axis == .horizontal {
                 return mode == .fixed ? n.width : TextLayout.measure(text, style: style, runs: n.textRuns, width: nil).width
             }
+            if style.sizing == .fixedSize { return n.height }
             // Height follows the width the text ends up with.
             let hugsWidth = modeOf(n, .horizontal, parent: parent) == .hug && style.sizing == .autoWidth
             if hugsWidth { return TextLayout.measure(text, style: style, runs: n.textRuns, width: nil).height }
@@ -458,8 +459,9 @@ enum AutoLayoutEngine {
                 || abs(exact.x - n.x) > epsilon || abs(exact.y - n.y) > epsilon
             if n.kind == .text, !rotated {
                 // Text follows its mode: Hug is auto-width, Fixed and Fill wrap at the assigned width.
-                let sizing: TextSizing = mode(of: n, .horizontal, inFlow: true) == .hug ? .autoWidth : .fixedWidth
-                if n.textStyle?.sizing != sizing { n.textStyle?.sizing = sizing; changed = true }
+                let current = n.textStyle?.sizing
+                let sizing: TextSizing = mode(of: n, .horizontal, inFlow: true) == .hug ? .autoWidth : (current == .fixedSize ? .fixedSize : .fixedWidth)
+                if current != sizing { n.textStyle?.sizing = sizing; changed = true }
             }
             if changed {
                 n.width = max(w, 0.01)

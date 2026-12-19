@@ -110,7 +110,10 @@ extension Editor {
             var s = n.layoutSizing ?? LayoutSizing()
             s[axis] = mode
             n.layoutSizing = s
-            if n.kind == .text, axis == .horizontal { n.textStyle?.sizing = mode == .hug ? .autoWidth : .fixedWidth }
+            if n.kind == .text, axis == .horizontal {
+                let keepsBox = n.textStyle?.sizing == .fixedSize
+                n.textStyle?.sizing = mode == .hug ? .autoWidth : (keepsBox ? .fixedSize : .fixedWidth)
+            }
         }
     }
 

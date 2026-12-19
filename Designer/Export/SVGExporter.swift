@@ -381,9 +381,10 @@ enum SVGExporter {
                 if !lines.isEmpty { attrs += " text-decoration=\"\(lines.joined(separator: " "))\"" }
             }
             if style.align != .left { attrs += " text-anchor=\"\(anchor)\"" }
+            if let ot = style.openType, !ot.cssSettings.isEmpty { attrs += " style=\"font-feature-settings:\(ot.cssSettings)\"" }
             let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
             body += "\(p)<text\(commonAttrs(n))\(transformAttr(n))\(attrs)\(filter) xml:space=\"preserve\">"
-            if n.hasTextRuns {
+            if n.hasTextRuns || n.needsLineLayout {
                 body += SVGExporter.runLines(n, anchorX: ax)
             } else {
                 for line in TextLayout.lines(n) {
@@ -412,8 +413,7 @@ enum SVGExporter {
 extension TextLayout {
     /// Laid-out lines with baselines in node-local coordinates — used by SVG export.
     static func lines(_ n: Node) -> [(text: String, baseline: CGFloat)] {
-        let lines = LineLayout(attributed(n), width: layoutWidth(n))
-        return lines.baselines()
+        TextLayout.layout(n).baselines()
     }
 }
 

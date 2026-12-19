@@ -15,7 +15,7 @@ enum TextLayout {
 
     static func font(_ s: TextStyle, scale: CGFloat = 1) -> NSFont {
         let size = max(1, CGFloat(s.fontSize) * scale)
-        let key = "\(s.fontFamily)|\(s.weight)|\(s.italic)|\(size)"
+        let key = "\(s.fontFamily)|\(s.weight)|\(s.italic)|\(size)|\(s.openType.map { "\($0.hashValue)" } ?? "")"
         if let f = fontCache[key] { return f }
         var font: NSFont
         if s.fontFamily == TextStyle.systemFamily {
@@ -28,6 +28,7 @@ enum TextLayout {
         if s.italic && s.fontFamily == TextStyle.systemFamily {
             font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
         }
+        if let features = s.openType, !features.isEmpty { font = applying(features, to: font) }
         if fontCache.count > 512 { fontCache.removeAll() }
         fontCache[key] = font
         return font
@@ -63,10 +64,10 @@ enum TextLayout {
 
     static func attributes(_ s: TextStyle, color: NSColor, scale: CGFloat = 1) -> [NSAttributedString.Key: Any] {
         let f = font(s, scale: scale)
-        let para = NSMutableParagraphStyle()
-        para.alignment = s.align == .left ? .left : s.align == .center ? .center : .right
-        para.lineBreakMode = .byWordWrapping
+        let list = s.currentList
+        let para = paragraphStyle(s, list: list, fontSize: f.pointSize, scale: scale)
         var attrs: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: color, .paragraphStyle: para]
+        if list != .none { attrs[.designerList] = list.rawValue }
         if s.lineHeight > 0 {
             let natural = f.ascender - f.descender + f.leading
             let lh = CGFloat(s.lineHeight * s.fontSize) * scale
@@ -94,23 +95,28 @@ enum TextLayout {
         var attrs = attributes(r.textStyle(like: base), color: r.color.nsColor, scale: scale)
         attrs[.paragraphStyle] = nil
         attrs[.baselineOffset] = nil
+        attrs[.designerList] = nil
         return attrs
     }
 
     /// Text with per-run overrides applied. Without runs this is the single-style string the
     /// renderer has always drawn. Runs are normalised to the string's length first.
-    static func attributed(_ text: String, style: TextStyle, runs: [TextRun]?, color: RGBA, scale: CGFloat = 1) -> NSAttributedString {
+    static func attributed(_ source: String, style: TextStyle, runs: [TextRun]?, color: RGBA, scale: CGFloat = 1) -> NSAttributedString {
+        let text = style.currentCase.apply(source)
         guard let runs, !runs.isEmpty else {
             return NSAttributedString(string: text, attributes: attributes(style, color: color.nsColor, scale: scale))
         }
         let length = text.utf16.count
         let out = NSMutableAttributedString(string: text)
         var start = 0
+        // Each run's list kind, to give a paragraph the kind of its first character.
+        var listRuns: [(range: NSRange, list: TextListKind)] = []
         // Largest size per paragraph: the line height and baseline are shared by every run on
         // a line, so mixed sizes align on one baseline.
         for run in TextRuns.normalized(runs, length: length) {
             let r = ResolvedRun(base: style, color: color, run: run.style)
             out.setAttributes(runAttributes(r, like: style, scale: scale), range: NSRange(location: start, length: run.length))
+            listRuns.append((NSRange(location: start, length: run.length), r.list))
             start += run.length
         }
         let ns = out.string as NSString
@@ -122,9 +128,9 @@ enum TextLayout {
             out.enumerateAttribute(.font, in: para) { value, _, _ in
                 if let f = value as? NSFont, Double(f.pointSize) >= biggest { biggest = Double(f.pointSize); big = f }
             }
-            let p = NSMutableParagraphStyle()
-            p.alignment = style.align == .left ? .left : style.align == .center ? .center : .right
-            p.lineBreakMode = .byWordWrapping
+            let list = listRuns.first { NSLocationInRange(para.location, $0.range) }?.list ?? .none
+            let p = paragraphStyle(style, list: list, fontSize: CGFloat(biggest), scale: scale)
+            if list != .none { out.addAttribute(.designerList, value: list.rawValue, range: para) }
             var offset: CGFloat?
             if style.lineHeight > 0, let big {
                 let lh = CGFloat(style.lineHeight * biggest)
@@ -140,7 +146,7 @@ enum TextLayout {
     }
 
     static func layoutWidth(_ n: Node) -> CGFloat {
-        n.width + (n.textStyle?.sizing == .fixedWidth ? 0 : 2)
+        n.width + (n.textStyle?.sizing.wraps == true ? 0 : 2)
     }
 
     // Keep TextKit's storage, manager and container alive together.
@@ -148,36 +154,77 @@ enum TextLayout {
         let storage: NSTextStorage
         let manager = NSLayoutManager()
         let container: NSTextContainer
+        /// How far the text is pushed down inside a fixed-size box (vertical alignment).
+        private(set) var verticalOffset: CGFloat = 0
 
-        init(_ text: NSAttributedString, width: CGFloat) {
+        /// - Parameters:
+        ///   - height: the box height of a fixed-size layer; limits the container when truncating
+        ///     and gives vertical alignment its free space.
+        ///   - truncate/maxLines: end the last visible line with an ellipsis; `maxLines` 0 is unlimited.
+        init(_ text: NSAttributedString, width: CGFloat, height: CGFloat? = nil, truncate: Bool = false, maxLines: Int = 0,
+             align: TextVerticalAlign? = nil) {
             storage = NSTextStorage(attributedString: text)
-            container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+            let limit = truncate ? height : nil
+            container = NSTextContainer(size: CGSize(width: width, height: limit ?? .greatestFiniteMagnitude))
             container.lineFragmentPadding = 0
+            if truncate {
+                container.lineBreakMode = .byTruncatingTail
+                container.maximumNumberOfLines = max(0, maxLines)
+            }
             manager.addTextContainer(container)
             storage.addLayoutManager(manager)
             manager.ensureLayout(for: container)
+            if let height, let align { verticalOffset = max(0, (height - self.height) * align.factor) }
         }
 
         var height: CGFloat { manager.usedRect(for: container).height }
 
+        /// Right edge of the laid-out text (indents included); the natural width of auto-width text.
+        var usedWidth: CGFloat { manager.usedRect(for: container).maxX }
+
         func draw() {
-            manager.drawGlyphs(forGlyphRange: manager.glyphRange(for: container), at: .zero)
+            let origin = CGPoint(x: 0, y: verticalOffset)
+            manager.drawGlyphs(forGlyphRange: manager.glyphRange(for: container), at: origin)
+            TextLayout.drawMarkers(TextLayout.markers(manager: manager, storage: storage), origin: origin)
         }
+
+        /// List markers in layout coordinates (before the vertical offset).
+        var markers: [ListMarker] { TextLayout.markers(manager: manager, storage: storage) }
+    }
+
+    /// The layout of a text layer exactly as it is drawn and exported.
+    static func layout(_ n: Node) -> LineLayout {
+        let s = n.textStyle ?? TextStyle()
+        let boxed = s.sizing == .fixedSize
+        return LineLayout(attributed(n), width: layoutWidth(n), height: boxed ? CGFloat(n.height) : nil,
+                          truncate: s.truncates, maxLines: s.lineLimit, align: boxed ? (s.verticalAlign ?? .top) : nil)
     }
 
     /// Size of `text`; `width` constrains wrapping for fixed-width text.
     static func measure(_ text: String, style: TextStyle, runs: [TextRun]? = nil, width: CGFloat?) -> CGSize {
-        let key = "\(text.hashValue)|\(text.count)|\(style.fontFamily)|\(style.fontSize)|\(style.weight)|\(style.italic)|\(style.lineHeight)|\(style.letterSpacing)|\(width ?? -1)|\(runs.map { "\($0.hashValue)" } ?? "")"
+        let key = "\(text.hashValue)|\(text.count)|\(style.hashValue)|\(width ?? -1)|\(runs.map { "\($0.hashValue)" } ?? "")"
         if let s = measureCache[key] { return s }
         var t = text.isEmpty ? " " : text
         if t.hasSuffix("\n") { t += " " }
-        let attr = attributed(t, style: style, runs: runs, color: .black)
-        let r = attr.boundingRect(
-            with: CGSize(width: width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        let height = style.lineHeight > 0 || (runs?.isEmpty == false) ? LineLayout(attr, width: width ?? ceil(r.width + 3)).height : r.height
-        let size = CGSize(width: width ?? ceil(r.width + 1), height: ceil(height))
+        let hasLists = runs?.contains { $0.style.list != nil } ?? false
+        let size: CGSize
+        if style.usesTypeDetails || hasLists {
+            // Natural width is measured left-aligned in an effectively unbounded container, so
+            // alignment can't shift it.
+            var measured = style
+            if width == nil { measured.align = .left }
+            let attr = attributed(t, style: measured, runs: runs, color: .black)
+            let layout = LineLayout(attr, width: width ?? 1_000_000, truncate: style.truncates, maxLines: style.lineLimit)
+            size = CGSize(width: width ?? ceil(layout.usedWidth + 1), height: ceil(layout.height))
+        } else {
+            let attr = attributed(t, style: style, runs: runs, color: .black)
+            let r = attr.boundingRect(
+                with: CGSize(width: width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            let height = style.lineHeight > 0 || runs?.isEmpty == false ? LineLayout(attr, width: width ?? ceil(r.width + 3)).height : r.height
+            size = CGSize(width: width ?? ceil(r.width + 1), height: ceil(height))
+        }
         if measureCache.count > 4096 { measureCache.removeAll() }
         measureCache[key] = size
         return size
@@ -188,9 +235,12 @@ enum TextLayout {
         guard n.kind == .text, let style = n.textStyle else { return }
         let center = n.center
         let oldW = n.width, oldH = n.height
-        let size = measure(n.text ?? "", style: style, runs: n.textRuns, width: style.sizing == .fixedWidth ? CGFloat(n.width) : nil)
-        n.width = size.width
-        n.height = size.height
+        let size = measure(n.text ?? "", style: style, runs: n.textRuns, width: style.sizing.wraps ? CGFloat(n.width) : nil)
+        // A fixed-size box keeps both dimensions; the other modes follow the text.
+        if style.sizing != .fixedSize {
+            n.width = size.width
+            n.height = size.height
+        }
         // Keep the visual anchor stable for rotated text; for unrotated text keep the top-left
         // (or the alignment edge for auto-width text).
         if n.rotation != 0 {

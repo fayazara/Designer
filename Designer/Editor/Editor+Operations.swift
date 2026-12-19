@@ -142,7 +142,7 @@ extension Editor {
             n.setCenter(cornerOld - half)
         }
         if n.kind == .text {
-            n.textStyle?.sizing = .fixedWidth
+            if n.textStyle?.sizing != .fixedSize { n.textStyle?.sizing = .fixedWidth }
             TextLayout.fit(&n)
         }
     }
@@ -178,7 +178,7 @@ extension Editor {
                 n.pinSize(horizontal: abs(sx - 1) > 1e-9, vertical: abs(sy - 1) > 1e-9)
                 n.setCenter(nc)
                 if n.kind == .text {
-                    n.textStyle?.sizing = .fixedWidth
+                    if n.textStyle?.sizing != .fixedSize { n.textStyle?.sizing = .fixedWidth }
                     TextLayout.fit(&n)
                 }
                 doc.nodes[id] = n
@@ -260,6 +260,8 @@ extension Editor {
             if n.kind == .text, var style = n.textStyle {
                 style.fontSize *= k
                 style.letterSpacing *= k
+                style.paragraphSpacing = style.paragraphSpacing.map { $0 * k }
+                style.paragraphIndent = style.paragraphIndent.map { $0 * k }
                 n.textStyle = style
                 n.scaleTextRuns(by: k)
                 TextLayout.fit(&n)

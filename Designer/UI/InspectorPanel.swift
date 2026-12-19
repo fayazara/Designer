@@ -641,6 +641,7 @@ private struct LayerSection: View {
 private struct TypographySection: View {
     @Bindable var editor: Editor
     let nodes: [Node]
+    @State private var showDetails = false
 
     private func update(_ name: String, key: String = "", _ body: @escaping (inout TextStyle) -> Void) {
         editor.updateSelection(key: key, name: name) { n in
@@ -675,6 +676,7 @@ private struct TypographySection: View {
         let toggles = IconToggles(items: [
             (uniform(runs) { $0.italic } == true, "italic", "Italic (⌘I)", { editor.toggleTextProp(.italic, name: "Italic") }),
             (uniform(runs) { $0.underline } == true, "underline", "Underline (⌘U)", { editor.toggleTextProp(.underline, name: "Underline") }),
+            (uniform(runs) { $0.strikethrough } == true, "strikethrough", "Strikethrough (⇧⌘X)", { editor.toggleTextProp(.strikethrough, name: "Strikethrough") }),
         ])
 
         InspectorSection("Typography") {
@@ -719,8 +721,19 @@ private struct TypographySection: View {
                     IconSegments(options: [(TextAlign.left, "text.alignleft", "Align Left"), (.center, "text.aligncenter", "Align Center"), (.right, "text.alignright", "Align Right")],
                                  selection: align) { a in update("Text Alignment") { $0.align = a } }
                         .span(2)
-                    IconSegments(options: [(TextSizing.autoWidth, "arrow.left.and.right.text.vertical", "Auto Width"), (.fixedWidth, "text.justify.left", "Fixed Width")],
+                    HStack(spacing: DS.xs) {
+                        IconButton(symbol: "ellipsis", help: "Type details", isOn: showDetails) { showDetails.toggle() }
+                            .popover(isPresented: $showDetails, arrowEdge: .leading) {
+                                TextDetailsPopover(editor: editor, nodes: nodes, linked: linked != nil)
+                            }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                Columns {
+                    IconSegments(options: [(TextSizing.autoWidth, "arrow.left.and.right.text.vertical", "Auto Width"), (.fixedWidth, "text.justify.left", "Fixed Width"),
+                                           (.fixedSize, "rectangle.dashed", "Fixed Size")],
                                  selection: sizing) { s in update("Text Sizing") { $0.sizing = s } }
+                        .span(2)
                 }
             }
         }

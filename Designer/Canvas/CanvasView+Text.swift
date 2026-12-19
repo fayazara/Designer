@@ -34,7 +34,7 @@ extension CanvasView {
         tv.onCommit = { [weak self] in self?.endTextEditing() }
         tv.onToggle = { [weak self] in self?.toggleTextStyle($0) }
         textEdit = TextEditState()
-        tv.string = n.text ?? ""
+        tv.string = (n.textStyle ?? TextStyle()).currentCase.apply(n.text ?? "")
         addSubview(tv)
         textView = tv
         applyTextAttributes()
@@ -53,6 +53,18 @@ extension CanvasView {
         let base = TextLayout.attributes(style, color: n.baseTextColor.nsColor, scale: zoom)
         if let storage = tv.textStorage {
             let selected = tv.selectedRanges
+            // The overlay shows the case-transformed text (same length as the content), so typed
+            // characters stay as typed in the model while the editor shows them transformed.
+            let shown = style.currentCase.apply(n.text ?? "")
+            if storage.length == shown.utf16.count, storage.string != shown {
+                let old = storage.string as NSString, new = shown as NSString
+                var prefix = 0
+                while prefix < old.length && old.character(at: prefix) == new.character(at: prefix) { prefix += 1 }
+                var suffix = 0
+                while suffix < old.length - prefix && old.character(at: old.length - 1 - suffix) == new.character(at: new.length - 1 - suffix) { suffix += 1 }
+                let span = NSRange(location: prefix, length: old.length - prefix - suffix)
+                storage.replaceCharacters(in: span, with: new.substring(with: span))
+            }
             let full = TextLayout.attributed(n, scale: zoom)
             if full.length == storage.length {
                 storage.beginEditing()
@@ -64,6 +76,7 @@ extension CanvasView {
             tv.selectedRanges = selected
         }
         tv.defaultParagraphStyle = base[.paragraphStyle] as? NSParagraphStyle
+        tv.needsDisplay = true  // list markers are drawn by the view
         textEdit.signature = TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor, zoom: zoom)
         updateTypingAttributes()
     }
@@ -111,7 +124,7 @@ extension CanvasView {
             applyTextAttributes()
         }
         let style = n.textStyle ?? TextStyle()
-        let fixed = style.sizing == .fixedWidth
+        let fixed = style.sizing.wraps
         let w = CGFloat(n.width) * zoom + (fixed ? 0 : 8)
         let h = CGFloat(n.height) * zoom + 4
         let c = editor.camera.toScreen(n.center)
@@ -122,11 +135,12 @@ extension CanvasView {
         tv.frame = CGRect(origin: origin, size: CGSize(width: w, height: h))
         tv.textContainer?.containerSize = CGSize(width: fixed ? CGFloat(n.width) * zoom : 1_000_000, height: 1_000_000)
         tv.textContainer?.widthTracksTextView = false
+        tv.textContainerInset = NSSize(width: 0, height: TextLayout.verticalOffset(n) * zoom)
         if n.rotation != 0 { tv.frameCenterRotation = CGFloat(-n.rotation) }
     }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        textEdit.pending = (affectedCharRange, replacementString?.utf16.count ?? 0, textEdit.typing)
+        textEdit.pending = (affectedCharRange, replacementString?.utf16.count ?? 0, textEdit.typing, replacementString)
         return true
     }
 
@@ -139,12 +153,18 @@ extension CanvasView {
 
     func textDidChange(_ notification: Notification) {
         guard let tv = textView, let id = textEditingID else { return }
-        let text = tv.string
+        var text = tv.string
         let edit = textEdit.pending
         textEdit.pending = nil
         textEdit.signature = nil
         editor.updateInGesture(affecting: [id]) { doc in
             guard var n = doc.nodes[id] else { return }
+            // With a case transform the view holds transformed text: the model takes what was
+            // actually typed instead.
+            if n.textStyle?.currentCase != .original, let edit, let typed = edit.replacement {
+                let candidate = ((n.text ?? "") as NSString).replacingCharacters(in: edit.range, with: typed)
+                if candidate.utf16.count == text.utf16.count { text = candidate }
+            }
             // The exact edit when the text view told us, otherwise the smallest difference
             // (undo, programmatic changes). Runs follow the edit so styling survives typing.
             var (range, newLength) = (edit?.range ?? NSRange(), edit?.newLength ?? 0)
@@ -204,5 +224,5 @@ struct TextEditState {
     /// A style toggled at the caret, applied to the next characters typed.
     var typing: TextRunStyle?
     /// The change the text view announced and has not yet reported as done.
-    var pending: (range: NSRange, newLength: Int, typing: TextRunStyle?)?
+    var pending: (range: NSRange, newLength: Int, typing: TextRunStyle?, replacement: String?)?
 }

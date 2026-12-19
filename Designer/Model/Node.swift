@@ -224,9 +224,16 @@ nonisolated enum BlendMode: String, Codable, CaseIterable, Sendable {
 }
 
 nonisolated enum TextAlign: String, Codable, CaseIterable, Sendable { case left, center, right }
-nonisolated enum TextSizing: String, Codable, Sendable { case autoWidth, fixedWidth }
+/// Auto width, Fixed width (wraps, height follows the text) and Fixed size (both dimensions are
+/// the layer's own, so vertical alignment and truncation apply).
+nonisolated enum TextSizing: String, Codable, Sendable {
+    case autoWidth, fixedWidth, fixedSize
 
-nonisolated struct TextStyle: Codable, Equatable, Sendable {
+    /// Does the text wrap at the layer's width?
+    var wraps: Bool { self != .autoWidth }
+}
+
+nonisolated struct TextStyle: Codable, Equatable, Hashable, Sendable {
     var fontFamily = TextStyle.systemFamily
     var fontSize: Double = 16
     var weight: Int = 400
@@ -240,6 +247,15 @@ nonisolated struct TextStyle: Codable, Equatable, Sendable {
     var underline = false
     /// Optional so documents saved before strikethrough existed still decode.
     var strikethrough: Bool?
+    /// Type details (see TextTypography.swift). All optional so older documents decode unchanged.
+    var paragraphSpacing: Double?
+    var paragraphIndent: Double?
+    var textCase: TextCase?
+    var list: TextListKind?
+    var verticalAlign: TextVerticalAlign?
+    var truncate: Bool?
+    var maxLines: Int?
+    var openType: OpenTypeFeatures?
 
     static let systemFamily = "System"
 }

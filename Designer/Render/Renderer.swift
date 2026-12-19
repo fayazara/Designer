@@ -423,9 +423,10 @@ struct Renderer {
             applyShadow(s, of: n, in: ctx)
         }
         withAppKitContext(ctx) {
-            // NSString drawing compresses custom line heights with baseline offsets.
-            if style.lineHeight > 0 {
-                let layout = paths?.lineLayout(n) ?? TextLayout.LineLayout(TextLayout.attributed(n), width: width)
+            // NSString drawing compresses custom line heights with baseline offsets, and knows
+            // nothing of lists, truncation or vertical alignment.
+            if n.needsLineLayout {
+                let layout = paths?.lineLayout(n) ?? TextLayout.layout(n)
                 layout.draw()
                 return
             }

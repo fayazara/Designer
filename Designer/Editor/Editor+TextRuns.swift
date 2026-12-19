@@ -27,6 +27,7 @@ extension TextRunStyle {
         if let v = other.letterSpacing { letterSpacing = v }
         if let v = other.underline { underline = v }
         if let v = other.strikethrough { strikethrough = v }
+        if let v = other.list { list = v }
     }
 }
 

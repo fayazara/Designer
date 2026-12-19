@@ -28,7 +28,7 @@ nonisolated enum Masks {
     }
 
     private static func glyphPath(_ n: Node) -> CGPath {
-        let layout = TextLayout.LineLayout(TextLayout.attributed(n), width: TextLayout.layoutWidth(n))
+        let layout = TextLayout.layout(n)
         let manager = layout.manager
         let glyphs = manager.glyphRange(for: layout.container)
         let out = CGMutablePath()
@@ -42,7 +42,7 @@ nonisolated enum Masks {
                 guard let font = layout.storage.attribute(.font, at: character, effectiveRange: nil) as? NSFont,
                       let outline = CTFontCreatePathForGlyph(font, manager.cgGlyph(at: g), nil) else { continue }
                 // Font outlines are y-up; the page is y-down.
-                out.addPath(outline, transform: CGAffineTransform(translationX: box.minX + origin.x, y: box.minY + origin.y).scaledBy(x: 1, y: -1))
+                out.addPath(outline, transform: CGAffineTransform(translationX: box.minX + origin.x, y: box.minY + origin.y + layout.verticalOffset).scaledBy(x: 1, y: -1))
             }
             i = max(NSMaxRange(line), i + 1)
         }

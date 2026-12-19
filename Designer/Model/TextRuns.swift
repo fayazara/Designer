@@ -14,6 +14,8 @@ nonisolated struct TextRunStyle: Codable, Hashable, Sendable {
     var letterSpacing: Double?
     var underline: Bool?
     var strikethrough: Bool?
+    /// List kind of the paragraph this run starts (read from a paragraph's first character).
+    var list: TextListKind?
 
     var isEmpty: Bool { self == TextRunStyle() }
 }
@@ -28,7 +30,7 @@ nonisolated struct TextRun: Codable, Hashable, Sendable {
 /// One property edit, applicable to a run or to a node's defaults.
 nonisolated enum TextProp: Sendable {
     case family(String), weight(Int), size(Double), italic(Bool), color(RGBA)
-    case letterSpacing(Double), underline(Bool), strikethrough(Bool)
+    case letterSpacing(Double), underline(Bool), strikethrough(Bool), list(TextListKind)
 
     func set(on s: inout TextRunStyle) {
         switch self {
@@ -40,6 +42,7 @@ nonisolated enum TextProp: Sendable {
         case .letterSpacing(let v): s.letterSpacing = v
         case .underline(let v): s.underline = v
         case .strikethrough(let v): s.strikethrough = v
+        case .list(let v): s.list = v
         }
     }
 
@@ -53,6 +56,7 @@ nonisolated enum TextProp: Sendable {
         case .letterSpacing: s.letterSpacing = nil
         case .underline: s.underline = nil
         case .strikethrough: s.strikethrough = nil
+        case .list: s.list = nil
         }
     }
 }
@@ -67,6 +71,7 @@ nonisolated struct ResolvedRun: Hashable, Sendable {
     var letterSpacing: Double
     var underline: Bool
     var strikethrough: Bool
+    var list: TextListKind
 
     init(base: TextStyle, color: RGBA, run: TextRunStyle = TextRunStyle()) {
         fontFamily = run.fontFamily ?? base.fontFamily
@@ -77,6 +82,7 @@ nonisolated struct ResolvedRun: Hashable, Sendable {
         letterSpacing = run.letterSpacing ?? base.letterSpacing
         underline = run.underline ?? base.underline
         strikethrough = run.strikethrough ?? base.strikethrough ?? false
+        list = run.list ?? base.list ?? .none
     }
 
     /// The font-affecting subset as a `TextStyle`, for font lookup and measurement.
@@ -89,6 +95,7 @@ nonisolated struct ResolvedRun: Hashable, Sendable {
         s.letterSpacing = letterSpacing
         s.underline = underline
         s.strikethrough = strikethrough
+        s.list = list == .none ? nil : list
         return s
     }
 }
@@ -265,6 +272,7 @@ extension Node {
         case .letterSpacing(let v): style.letterSpacing = v
         case .underline(let v): style.underline = v
         case .strikethrough(let v): style.strikethrough = v
+        case .list(let v): style.list = v == .none ? nil : v
         case .color(let c):
             if let i = fills.firstIndex(where: { $0.isEnabled }) { fills[i].color = c } else { fills.insert(Paint(c), at: 0) }
         }
@@ -293,6 +301,7 @@ extension Node {
             if s.letterSpacing == base.letterSpacing { s.letterSpacing = nil }
             if s.underline == base.underline { s.underline = nil }
             if s.strikethrough == (base.strikethrough ?? false) { s.strikethrough = nil }
+            if s.list == (base.list ?? .none) { s.list = nil }
             list[i].style = s
         }
         textRuns = TextRuns.stored(list, length: textLength)

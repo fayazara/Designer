@@ -98,8 +98,8 @@ final class MetalShapes {
                 NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
                 let text = TextLayout.attributed(glyphs)
                 let width = TextLayout.layoutWidth(glyphs)
-                if (node.textStyle?.lineHeight ?? 0) > 0 {
-                    TextLayout.LineLayout(text, width: width).draw()
+                if node.needsLineLayout {
+                    TextLayout.layout(glyphs).draw()
                 } else {
                     text.draw(with: CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude),
                               options: [.usesLineFragmentOrigin, .usesFontLeading])

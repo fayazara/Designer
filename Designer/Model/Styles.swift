@@ -11,7 +11,8 @@ nonisolated struct ColorStyle: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// A named set of type properties, applied to a whole text layer: family, weight, size,
-/// line height and letter spacing. Alignment, sizing, italic and underline stay on the layer.
+/// line height, letter spacing, paragraph spacing and case. Alignment, sizing, lists, italic and
+/// underline stay on the layer.
 nonisolated struct TypeStyle: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var name: String
@@ -21,11 +22,15 @@ nonisolated struct TypeStyle: Codable, Equatable, Identifiable, Sendable {
     /// Line height as a multiple of the font size; 0 means automatic.
     var lineHeight: Double = 0
     var letterSpacing: Double = 0
+    /// Optional so styles saved before these existed still decode.
+    var paragraphSpacing: Double?
+    var textCase: TextCase?
 
     init(name: String, from style: TextStyle = TextStyle()) {
         self.name = name
         fontFamily = style.fontFamily; fontSize = style.fontSize; weight = style.weight
         lineHeight = style.lineHeight; letterSpacing = style.letterSpacing
+        paragraphSpacing = style.paragraphSpacing; textCase = style.textCase
     }
 
     /// `style` with this style's properties written over it.
@@ -33,6 +38,7 @@ nonisolated struct TypeStyle: Codable, Equatable, Identifiable, Sendable {
         var s = style ?? TextStyle()
         s.fontFamily = fontFamily; s.fontSize = fontSize; s.weight = weight
         s.lineHeight = lineHeight; s.letterSpacing = letterSpacing
+        s.paragraphSpacing = paragraphSpacing; s.textCase = textCase
         return s
     }
 

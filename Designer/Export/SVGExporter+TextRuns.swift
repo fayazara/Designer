@@ -29,12 +29,21 @@ extension SVGExporter {
         return attrs
     }
 
-    /// The `<tspan>` lines of a text layer that has runs.
+    /// The `<tspan>` lines of a text layer that has runs or Type-details options, preceded by the
+    /// list markers.
     static func runLines(_ n: Node, anchorX: CGFloat) -> String {
         let base = ResolvedRun(base: n.textStyle ?? TextStyle(), color: n.baseTextColor)
+        let advanced = n.needsLineLayout
+        let layout = TextLayout.styledLayout(n)
         var out = ""
-        for line in TextLayout.styledLines(n) {
-            out += "<tspan x=\"\(f(anchorX))\" y=\"\(f(line.baseline))\">"
+        for m in layout.markers {
+            var style = m.style
+            style.underline = false
+            style.strikethrough = false
+            out += "<tspan x=\"\(f(m.rightEdge))\" y=\"\(f(m.baseline))\" text-anchor=\"end\"\(runAttributes(style, base: base))>\(escape(m.text))</tspan>"
+        }
+        for line in layout.lines {
+            out += "<tspan x=\"\(f(advanced ? line.anchorX : anchorX))\" y=\"\(f(line.baseline))\">"
             for seg in line.segments {
                 let attrs = runAttributes(seg.style, base: base)
                 out += attrs.isEmpty ? escape(seg.text) : "<tspan\(attrs)>\(escape(seg.text))</tspan>"
@@ -45,31 +54,77 @@ extension SVGExporter {
     }
 }
 
+/// A laid-out line of a text layer for export: where to anchor it and what it says, split by run.
+struct StyledLine {
+    var baseline: CGFloat
+    /// Where the line's alignment edge sits (left edge, centre or right edge of the glyphs).
+    var anchorX: CGFloat
+    var segments: [(text: String, style: ResolvedRun)]
+}
+
+struct StyledMarker {
+    var text: String
+    var rightEdge: CGFloat
+    var baseline: CGFloat
+    var style: ResolvedRun
+}
+
 extension TextLayout {
-    /// Laid-out lines split by run, with baselines in node-local coordinates.
-    static func styledLines(_ n: Node) -> [(baseline: CGFloat, segments: [(text: String, style: ResolvedRun)])] {
-        let layout = LineLayout(attributed(n), width: layoutWidth(n))
+    /// Laid-out lines split by run, with baselines in node-local coordinates (vertical alignment
+    /// applied), truncated lines ending in an ellipsis, and the list markers.
+    static func styledLayout(_ n: Node) -> (lines: [StyledLine], markers: [StyledMarker]) {
+        let layout = TextLayout.layout(n)
         let manager = layout.manager
         let string = layout.storage.string as NSString
         let segments = n.textSegments()
-        var result: [(CGFloat, [(String, ResolvedRun)])] = []
+        let align = n.textStyle?.align ?? .left
+        let dy = layout.verticalOffset
+        var lines: [StyledLine] = []
         var index = 0
         while index < manager.numberOfGlyphs {
             var range = NSRange()
             let rect = manager.lineFragmentRect(forGlyphAt: index, effectiveRange: &range)
+            let used = manager.lineFragmentUsedRect(forGlyphAt: index, effectiveRange: nil)
             var chars = manager.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            let cut = manager.truncatedGlyphRange(inLineFragmentForGlyphAt: index)
+            let truncated = cut.location != NSNotFound
+            if truncated {
+                let end = manager.characterIndexForGlyph(at: cut.location)
+                chars.length = max(0, end - chars.location)
+            }
             while chars.length > 0, let c = Unicode.Scalar(string.character(at: NSMaxRange(chars) - 1)), CharacterSet.newlines.contains(c) {
                 chars.length -= 1
             }
-            let baseline = rect.minY + manager.location(forGlyphAt: range.location).y
-            var parts: [(String, ResolvedRun)] = []
+            let baseline = rect.minY + manager.location(forGlyphAt: range.location).y + dy
+            var parts: [(text: String, style: ResolvedRun)] = []
             for seg in segments {
                 let hit = NSIntersectionRange(seg.range, chars)
                 if hit.length > 0 { parts.append((string.substring(with: hit), seg.style)) }
             }
-            result.append((baseline, parts))
+            if truncated {
+                let style = parts.last?.style ?? segments.last?.style ?? ResolvedRun(base: n.textStyle ?? TextStyle(), color: n.baseTextColor)
+                if var last = parts.popLast() {
+                    // Don't leave a dangling space before the ellipsis.
+                    while last.text.last == " " { last.text.removeLast() }
+                    last.text += "\u{2026}"
+                    parts.append(last)
+                } else {
+                    parts.append(("\u{2026}", style))
+                }
+            }
+            let anchor = align == .left ? used.minX : align == .center ? used.midX : used.maxX
+            lines.append(StyledLine(baseline: baseline, anchorX: anchor, segments: parts))
             index = NSMaxRange(range)
         }
-        return result.map { (baseline: $0.0, segments: $0.1.map { (text: $0.0, style: $0.1) }) }
+        let markers = layout.markers.map { m in
+            StyledMarker(text: m.text, rightEdge: m.rightEdge, baseline: m.baseline + dy,
+                         style: (segments.first { NSLocationInRange(m.paragraph.location, $0.range) } ?? segments[0]).style)
+        }
+        return (lines, markers)
+    }
+
+    /// Laid-out lines split by run, with baselines in node-local coordinates.
+    static func styledLines(_ n: Node) -> [(baseline: CGFloat, segments: [(text: String, style: ResolvedRun)])] {
+        styledLayout(n).lines.map { (baseline: $0.baseline, segments: $0.segments) }
     }
 }

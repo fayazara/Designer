@@ -356,6 +356,13 @@ final class CanvasTextView: NSTextView {
 
     override func cancelOperation(_ sender: Any?) { onCommit?() }
 
+    /// List markers aren't part of the text, so the overlay paints them over its own glyphs.
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let manager = layoutManager, let storage = textStorage else { return }
+        TextLayout.drawMarkers(TextLayout.markers(manager: manager, storage: storage), origin: textContainerOrigin)
+    }
+
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36, event.modifierFlags.contains(.command) { onCommit?(); return }
         super.keyDown(with: event)
