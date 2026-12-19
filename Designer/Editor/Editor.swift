@@ -114,6 +114,8 @@ final class Editor {
 
     var zoomLevel: CGFloat = 1
     var editingTextID: UUID?
+    /// The selection inside the text being edited (UTF-16 units), for range-scoped styling.
+    var editingTextRange: NSRange?
     /// The vector being edited point by point (double-click a path, or Return).
     var editingPathID: UUID? {
         didSet {

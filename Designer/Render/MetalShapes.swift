@@ -21,7 +21,7 @@ final class MetalShapes {
         func matches(_ n: Node) -> Bool {
             node.kind == n.kind && node.width == n.width && node.height == n.height &&
             node.cornerRadius == n.cornerRadius && node.sides == n.sides && node.innerRadius == n.innerRadius && node.arc == n.arc &&
-            node.text == n.text && node.textStyle == n.textStyle
+            node.text == n.text && node.textStyle == n.textStyle && node.textRuns == n.textRuns
         }
     }
 
@@ -155,7 +155,7 @@ final class MetalShapes {
                 // A monochrome mask cannot represent color emoji, multi-paint text
                 // or the full range of font fallback. Keep those on AppKit.
                 if n.kind == .text {
-                    guard paints.first?.kind == .solid, paints.first?.color.a == 1,
+                    guard !n.hasColorRuns, paints.first?.kind == .solid, paints.first?.color.a == 1,
                           effects.count <= 1, effects.first?.isInner != true,
                           n.text?.unicodeScalars.allSatisfy({ $0.value < 0x2000 || $0.value == 0x2022 }) == true
                     else { return false }
@@ -170,7 +170,7 @@ final class MetalShapes {
                 let plainEllipse = n.kind == .ellipse && n.arc?.isFullEllipse ?? true
                 let primitive = (regular || n.kind == .rectangle || n.kind == .frame || plainEllipse) &&
                     n.cornerRadius == 0 && effects.isEmpty
-                let overhang = n.kind == .text ? (n.textStyle?.fontSize ?? 16) * scale : 0
+                let overhang = n.kind == .text ? n.maxFontSize * scale : 0
                 if !primitive && max(n.width, n.height) * scale < 64 && effects.isEmpty { return false }
                 let pad = primitive ? 0 : ceil((effects.map(\.blur).max() ?? 0) * 1.5 * scale + overhang) + 2
                 // Avoid creating a texture per tiny polygon, or a viewport-sized

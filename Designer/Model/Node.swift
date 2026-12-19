@@ -238,6 +238,8 @@ nonisolated struct TextStyle: Codable, Equatable, Sendable {
     var letterSpacing: Double = 0
     var sizing: TextSizing = .autoWidth
     var underline = false
+    /// Optional so documents saved before strikethrough existed still decode.
+    var strikethrough: Bool?
 
     static let systemFamily = "System"
 }
@@ -443,6 +445,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     /// documents still decode.
     var textStyleID: UUID?
     var effectStyleID: UUID?
+    /// Per-range overrides of `textStyle` (and the first fill's colour); see `TextRuns`.
+    var textRuns: [TextRun]?
 
     var imageRef: UUID?
     var lockAspect = false

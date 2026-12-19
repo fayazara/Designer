@@ -169,6 +169,7 @@ extension Editor {
             guard n.kind == .text else { return }
             n.textStyle = s.applied(to: n.textStyle)
             n.textStyleID = id
+            n.clearRunsCoveredByTextStyle()
             // A fixed-width text keeps its width; auto-width refits in `update`.
             if n.textStyle?.sizing == .autoWidth, n.layoutSizing?.horizontal == .fill { n.layoutSizing?.horizontal = .hug }
         }

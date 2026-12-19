@@ -158,6 +158,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var textView: CanvasTextView?
     var textEditingID: UUID?
     var textEditingIsNew = false
+    var textEdit = TextEditState()
     let textUndoManager = UndoManager()
 
     // Camera animation
@@ -342,6 +343,21 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
 final class CanvasTextView: NSTextView {
     var onCommit: (() -> Void)?
+    var onToggle: ((TextToggle) -> Void)?
+
+    /// Pastes drop the source's styling; runs only come from the inspector and shortcuts.
+    override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if let key = event.charactersIgnoringModifiers?.lowercased() {
+            let toggle: TextToggle? = flags == .command
+                ? (key == "b" ? .bold : key == "i" ? .italic : key == "u" ? .underline : nil)
+                : (flags == [.command, .shift] && key == "x" ? .strikethrough : nil)
+            if let toggle { onToggle?(toggle); return true }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func cancelOperation(_ sender: Any?) { onCommit?() }
 

@@ -354,12 +354,20 @@ enum SVGExporter {
             if color.a < 1 { attrs += " fill-opacity=\"\(f(color.a))\"" }
             if style.italic { attrs += " font-style=\"italic\"" }
             if style.letterSpacing != 0 { attrs += " letter-spacing=\"\(f(style.letterSpacing))\"" }
-            if style.underline { attrs += " text-decoration=\"underline\"" }
+            // With runs, decorations are written per run (see `runLines`).
+            if !n.hasTextRuns {
+                let lines = [style.underline ? "underline" : nil, style.strikethrough == true ? "line-through" : nil].compactMap { $0 }
+                if !lines.isEmpty { attrs += " text-decoration=\"\(lines.joined(separator: " "))\"" }
+            }
             if style.align != .left { attrs += " text-anchor=\"\(anchor)\"" }
             let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
             body += "\(p)<text\(commonAttrs(n))\(transformAttr(n))\(attrs)\(filter) xml:space=\"preserve\">"
-            for line in TextLayout.lines(n) {
-                body += "<tspan x=\"\(f(ax))\" y=\"\(f(line.baseline))\">\(escape(line.text))</tspan>"
+            if n.hasTextRuns {
+                body += SVGExporter.runLines(n, anchorX: ax)
+            } else {
+                for line in TextLayout.lines(n) {
+                    body += "<tspan x=\"\(f(ax))\" y=\"\(f(line.baseline))\">\(escape(line.text))</tspan>"
+                }
             }
             body += "</text>\n"
         }

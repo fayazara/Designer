@@ -169,7 +169,7 @@ extension DesignDocument {
                 if let s = styles.color(sid) { n.strokes[i].color = s.color } else { n.strokes[i].styleID = nil }
             }
             if let sid = n.textStyleID {
-                if let s = styles.text(sid), n.kind == .text { n.textStyle = s.applied(to: n.textStyle) } else { n.textStyleID = nil }
+                if let s = styles.text(sid), n.kind == .text { n.textStyle = s.applied(to: n.textStyle); n.clearRunsCoveredByTextStyle() } else { n.textStyleID = nil }
             }
             if let sid = n.effectStyleID {
                 if let s = styles.effect(sid) { s.apply(to: &n) } else { n.effectStyleID = nil }

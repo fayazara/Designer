@@ -105,7 +105,7 @@ final class PreviewPaths {
     private var text: [UUID: (Node, TextLayout.LineLayout)] = [:]
 
     func lineLayout(_ n: Node) -> TextLayout.LineLayout {
-        if let (source, layout) = text[n.id], source.text == n.text, source.textStyle == n.textStyle,
+        if let (source, layout) = text[n.id], source.text == n.text, source.textStyle == n.textStyle, source.textRuns == n.textRuns,
            source.width == n.width, source.fills == n.fills { return layout }
         let layout = TextLayout.LineLayout(TextLayout.attributed(n), width: TextLayout.layoutWidth(n))
         if text.count >= 256 { text.removeAll(keepingCapacity: true) }

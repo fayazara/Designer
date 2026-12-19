@@ -604,21 +604,29 @@ private struct TypographySection: View {
         }
     }
 
+    private func uniform<T: Equatable>(_ runs: [ResolvedRun], _ f: (ResolvedRun) -> T) -> T? {
+        guard let first = runs.first.map(f) else { return nil }
+        return runs.allSatisfy { f($0) == first } ? first : nil
+    }
+
     var body: some View {
         let style = { (f: (TextStyle) -> AnyHashable) in common(nodes) { f($0.textStyle ?? TextStyle()) } }
-        let family = style { $0.fontFamily } as? String
-        let weight = style { $0.weight } as? Int
-        let size = style { $0.fontSize } as? Double
+        // Properties that runs can override are read from the resolved runs under the selection
+        // (or highlighted range), so a range that varies reads "Mixed".
+        let runs = editor.resolvedTextRuns(for: nodes)
+        let family = uniform(runs) { $0.fontFamily }
+        let weight = uniform(runs) { $0.weight }
+        let size = uniform(runs) { $0.fontSize }
         let lineHeight = style { $0.lineHeight } as? Double
-        let spacing = style { $0.letterSpacing } as? Double
+        let spacing = uniform(runs) { $0.letterSpacing }
         let align = style { $0.align } as? TextAlign
         let sizing = style { $0.sizing } as? TextSizing
 
         let _ = editor.contentVersion
         let linked = common(nodes) { $0.textStyleID }.flatMap { $0 }.flatMap { editor.styles.text($0) }
         let toggles = IconToggles(items: [
-            (style { $0.italic } as? Bool == true, "italic", "Italic", { update("Italic") { $0.italic.toggle() } }),
-            (style { $0.underline } as? Bool == true, "underline", "Underline", { update("Underline") { $0.underline.toggle() } }),
+            (uniform(runs) { $0.italic } == true, "italic", "Italic (⌘I)", { editor.toggleTextProp(.italic, name: "Italic") }),
+            (uniform(runs) { $0.underline } == true, "underline", "Underline (⌘U)", { editor.toggleTextProp(.underline, name: "Underline") }),
         ])
 
         InspectorSection("Typography") {
@@ -637,14 +645,14 @@ private struct TypographySection: View {
                     Columns { toggles; Color.clear.span(2) }
                 } else {
                     Columns {
-                        FontFamilyMenu(family: family) { f in update("Font") { $0.fontFamily = f } }.span(3)
+                        FontFamilyMenu(family: family) { f in editor.setTextProp(.family(f), name: "Font") }.span(3)
                     }
                     Columns {
                         FieldMenu(title: weight.map { TextLayout.weightName($0) } ?? "Mixed", options: TextLayout.weights, selection: weight) { w in
-                            update("Font Weight") { $0.weight = w }
+                            editor.setTextProp(.weight(w), name: "Font Weight")
                         }
                         .span(2)
-                        NumberField(icon: "textformat.size", value: size, range: 1...2000) { v in update("Font Size", key: "fs") { $0.fontSize = v } }
+                        NumberField(icon: "textformat.size", value: size, range: 1...2000) { v in editor.setTextProp(.size(v), name: "Font Size", key: "fs") }
                             .help("Font size")
                     }
                     Columns {
@@ -653,7 +661,7 @@ private struct TypographySection: View {
                         }
                         .help("Line height (0 = auto)")
                         NumberField(icon: "character.cursor.ibeam", value: spacing, decimals: 2, range: -100...1000, step: 0.1) { v in
-                            update("Letter Spacing", key: "ls") { $0.letterSpacing = v }
+                            editor.setTextProp(.letterSpacing(v), name: "Letter Spacing", key: "ls")
                         }
                         .help("Letter spacing")
                         toggles
@@ -698,6 +706,21 @@ private struct FillSection: View {
     let nodes: [Node]
 
     var body: some View {
+        if let override = editor.textColorOverride(for: nodes) {
+            // A highlighted range, or text whose runs carry their own colours: one colour for
+            // what's under the selection, "Mixed" when it varies.
+            InspectorSection("Text Color") {
+                Columns {
+                    ColorField(color: override) { c in editor.setTextProp(.color(c), name: "Text Color", key: "textcolor") }
+                        .span(2)
+                }
+            }
+        } else {
+            layerFills
+        }
+    }
+
+    @ViewBuilder private var layerFills: some View {
         let fills = common(nodes) { $0.fills.map { Paint.Key($0) } } != nil ? nodes.first?.fills ?? [] : nil
         InspectorSection(nodes.allSatisfy({ $0.kind == .text }) ? "Text Color" : "Fill", isEmpty: fills?.isEmpty ?? false) {
             SectionAddButton(help: "Add Fill") {

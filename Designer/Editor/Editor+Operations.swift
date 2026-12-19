@@ -258,6 +258,7 @@ extension Editor {
                 style.fontSize *= k
                 style.letterSpacing *= k
                 n.textStyle = style
+                n.scaleTextRuns(by: k)
                 TextLayout.fit(&n)
             }
             if n.kind == .group { groups.append(id) }

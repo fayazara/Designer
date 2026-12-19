@@ -334,13 +334,13 @@ enum AutoLayoutEngine {
             let style = n.textStyle ?? TextStyle()
             let text = n.text ?? ""
             if axis == .horizontal {
-                return mode == .fixed ? n.width : TextLayout.measure(text, style: style, width: nil).width
+                return mode == .fixed ? n.width : TextLayout.measure(text, style: style, runs: n.textRuns, width: nil).width
             }
             // Height follows the width the text ends up with.
             let hugsWidth = modeOf(n, .horizontal, parent: parent) == .hug && style.sizing == .autoWidth
-            if hugsWidth { return TextLayout.measure(text, style: style, width: nil).height }
+            if hugsWidth { return TextLayout.measure(text, style: style, runs: n.textRuns, width: nil).height }
             let w = plan.width[n.id] ?? n.width
-            return TextLayout.measure(text, style: style, width: CGFloat(max(w, 1))).height
+            return TextLayout.measure(text, style: style, runs: n.textRuns, width: CGFloat(max(w, 1))).height
         }
 
         /// What a frame's in-flow children need along `axis`, padding included. An empty frame
