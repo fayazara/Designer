@@ -97,7 +97,7 @@ struct AgentTests {
             "type": "frame", "name": "REPRO", "x": 0, "y": 0, "width": 400, "height": 400, "children": [
                 ["type": "frame", "name": "A", "autoLayout": ["direction": "column", "gap": 10], "children": [
                     ["type": "text", "text": "AAAA", "fontSize": 15],
-                    ["type": "text", "text": "B", "fontSize": 22],
+                    ["type": "text", "name": "Second line", "text": "B", "fontSize": 22],
                 ]],
                 ["type": "frame", "name": "B", "width": 40, "height": 8, "autoLayout": ["direction": "row", "gap": 8], "children": [
                     ["type": "ellipse", "name": "dot1", "width": 7, "height": 7],

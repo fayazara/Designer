@@ -85,6 +85,44 @@ struct MetalPreviewTests {
         #expect(pixels[(60 * 256 + 38) * 4] == 0)
     }
 
+    @Test func frostedPanelTracksBackdropEditsAcrossTiles() throws {
+        let preview = try #require(MetalPreview())
+        var doc = DesignDocument()
+        let bounds = CGRect(x: 0, y: 0, width: 160, height: 160)
+        var stripe = Node(kind: .rectangle, name: "Stripe", rect: CGRect(x: 0, y: 0, width: 128, height: 160))
+        stripe.fills = [Paint(.black)]
+        doc.insert(stripe, parent: nil, pageIndex: 0)
+        var glass = Node(kind: .rectangle, name: "Glass", rect: bounds)
+        glass.fills = []
+        glass.backgroundBlur = Blur(radius: 20)
+        doc.insert(glass, parent: nil, pageIndex: 0)
+
+        // The stripe ends at the tile boundary. Both tiles must see the same soft edge.
+        let pixels = try render(preview, doc, scale: 4, side: 640)
+        let edge = (320 * 640 + 512) * 4
+        #expect((110...145).contains(Int(pixels[edge])))
+        #expect(abs(Int(pixels[edge]) - Int(pixels[edge - 4])) < 5)
+        doc.nodes[stripe.id]?.fills = [Paint(.white)]
+        preview.invalidate([bounds])
+        let edited = try render(preview, doc, scale: 4, side: 640)
+        #expect(edited[edge] > 250)
+    }
+
+    @Test func reversingPinchReusesTilesAndSettlesAtExactScale() throws {
+        let preview = try #require(MetalPreview())
+        var doc = DesignDocument()
+        let rect = Node(kind: .rectangle, name: "Panel", rect: CGRect(x: 0, y: 0, width: 256, height: 256))
+        doc.insert(rect, parent: nil, pageIndex: 0)
+        _ = try render(preview, doc)
+        _ = try render(preview, doc, scale: 3.1, settled: false)
+        #expect(preview.isAtScale(2))
+        let hits = preview.stats.hits
+        _ = try render(preview, doc, scale: 1.2, settled: false)
+        #expect(preview.stats.hits > hits)
+        _ = try render(preview, doc, scale: 1.2)
+        #expect(preview.isAtScale(1.2))
+    }
+
     @Test func navigationAndDamage() throws {
         let preview = try #require(MetalPreview())
         var doc = DesignDocument()

@@ -12,6 +12,7 @@ final class BackdropStop {
 
 /// What blur effects need from the surrounding render.
 struct BlurOptions {
+    var previewBackdrops: PreviewBackdrops?
     /// What lies under the page: the canvas colour on screen, the chosen background of a JPEG
     /// export, white in a PDF or SVG. Nil is transparent, as in a PNG without a background.
     /// A frosted layer's backdrop is built on it, so the layer replaces what it covers instead
@@ -35,6 +36,33 @@ struct EffectBitmap {
     let scale: CGFloat
     /// Pixels line up with the destination's, so drawing it back needs no resampling.
     let aligned: Bool
+}
+
+/// A uniform blur suppresses fine detail. Once its deviation reaches ten pixels,
+/// keep its sampling grid fixed in page space across tiles and zoom levels.
+/// Cache small panels only, and keep huge surfaces local to the visible tile.
+final class PreviewBackdrops {
+    private var panels: [UUID: EffectBitmap] = [:]
+    private var bytes = 0
+
+    func bitmap(for node: Node, blur: Blur, visible: CGRect, density: CGFloat,
+                render: (CGRect, CGFloat?) -> EffectBitmap?) -> EffectBitmap? {
+        guard !blur.isProgressive, blur.sigma * density >= 10 else { return render(visible, nil) }
+        if let cached = panels[node.id] { return cached }
+        let scale = 10 / blur.sigma
+        let bounds = node.aabb
+        let padded = bounds.insetBy(dx: -blur.reach, dy: -blur.reach)
+        guard padded.width * padded.height * scale * scale <= 512 * 512 else {
+            return render(visible, scale)
+        }
+        guard let bitmap = render(bounds, scale) else { return nil }
+        let cost = bitmap.ctx.bytesPerRow * bitmap.ctx.height
+        if bytes + cost <= 8 * 1024 * 1024 {
+            panels[node.id] = bitmap
+            bytes += cost
+        }
+        return bitmap
+    }
 }
 
 extension Renderer {
@@ -78,9 +106,16 @@ extension Renderer {
     func drawBackdropBlur(_ n: Node, _ b: Blur, in ctx: CGContext) {
         var visible = n.aabb
         if let cull { visible = visible.intersection(cull) }
-        guard blur.roots != nil, !visible.isNull, visible.width > 0, visible.height > 0,
-              let bitmap = blurredBackdrop(of: n, b, visible: visible, in: ctx),
-              let image = bitmap.ctx.makeImage() else { return }
+        guard blur.roots != nil, !visible.isNull, visible.width > 0, visible.height > 0 else { return }
+        let backdrop: EffectBitmap?
+        if let cache = blur.previewBackdrops {
+            backdrop = cache.bitmap(for: n, blur: b, visible: visible, density: shadowScale) { rect, scale in
+                blurredBackdrop(of: n, b, visible: rect, in: ctx, scale: scale)
+            }
+        } else {
+            backdrop = blurredBackdrop(of: n, b, visible: visible, in: ctx)
+        }
+        guard let bitmap = backdrop, let image = bitmap.ctx.makeImage() else { return }
 
         ctx.saveGState()
         var t = n.transform

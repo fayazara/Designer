@@ -66,6 +66,7 @@ final class MetalPreview {
     private let composite: MTLRenderPipelineState
     private let shapes: MetalShapes?
     private var cache: [PreviewTile: Entry] = [:]
+    private var backdrops = PreviewBackdrops()
     private var scale: CGFloat?
     private var generation = 0
     private var checkAssets = false
@@ -100,6 +101,7 @@ final class MetalPreview {
     }
 
     func invalidate(_ regions: [CGRect]? = nil) {
+        if regions?.isEmpty != true { backdrops = PreviewBackdrops() }
         guard let regions, regions.count < 128 else {
             checkAssets = true
             cache.removeAll()
@@ -190,7 +192,7 @@ final class MetalPreview {
         renderer.index = frame.index
         renderer.paths = frame.paths
         renderer.cull = key.padded
-        renderer.blur = BlurOptions(base: frame.background, roots: frame.document.pages[frame.page].rootIDs)
+        renderer.blur = BlurOptions(previewBackdrops: backdrops, base: frame.background, roots: frame.document.pages[frame.page].rootIDs)
         if let id = frame.hidden { renderer.hidden = [id] }
         // Whole page, so a mask outside this tile still clips what is inside it.
         renderer.drawPage(frame.page, in: ctx)
@@ -234,7 +236,15 @@ final class MetalPreview {
             checkAssets = false
         }
         let ratio = frame.pixelsPerPoint / (scale ?? frame.pixelsPerPoint)
-        if settled || scale == nil || ratio > 1.75 || ratio < 0.65 { scale = frame.pixelsPerPoint }
+        if settled || scale == nil {
+            scale = frame.pixelsPerPoint
+        } else if ratio > 2.5 || ratio < 0.8 {
+            // Step through reusable levels during a pinch. Drawing fewer tiles
+            // leaves time for input, and reversing direction reuses the same keys.
+            // CanvasSurface prepares the exact resolution once movement stops.
+            let step = floor(log2(ratio > 1 ? ratio / 1.25 : ratio))
+            scale = scale! * exp2(step)
+        }
         let keys = PreviewTile.covering(frame.bounds, scale: scale!)
         guard !keys.isEmpty else { return false }
         generation &+= 1
