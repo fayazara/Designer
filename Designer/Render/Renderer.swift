@@ -197,7 +197,7 @@ struct Renderer {
             drawImage(n, path: path, in: ctx)
             for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             drawShadows(n, path: path, inner: true, in: ctx)
-            for s in n.strokes where s.isEnabled { stroke(s, path: path, open: false, in: ctx) }
+            for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, in: ctx) }
         case .frame:
             drawShadows(n, path: path, inner: false, in: ctx)
             for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
@@ -216,7 +216,7 @@ struct Renderer {
             // A backdrop render ends inside the children: what paints over them is above the layer.
             if blur.stop?.reached != true {
                 drawShadows(n, path: path, inner: true, in: ctx)
-                for s in n.strokes where s.isEnabled { stroke(s, path: path, open: false, in: ctx) }
+                for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, in: ctx) }
             }
         default:
             let open = n.isPathBased && !(n.path?.closed ?? false)
@@ -226,7 +226,7 @@ struct Renderer {
                 for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             }
             if !open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
-            for s in n.strokes where s.isEnabled { stroke(s, path: path, open: open, in: ctx, pathBased: n.isPathBased) }
+            for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: open, in: ctx, pathBased: n.isPathBased) }
             if open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
             if n.isPathBased { drawMarkers(n, in: ctx) }
         }

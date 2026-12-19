@@ -228,6 +228,8 @@ private struct AlignSection: View {
 private struct LayoutSection: View {
     @Bindable var editor: Editor
     let nodes: [Node]
+    /// Whether the four corner fields are open; nil follows the selection (open when any layer has unequal corners).
+    @State private var independentCorners: Bool?
 
     var body: some View {
         let single = nodes.count == 1 ? nodes.first : nil
@@ -238,9 +240,23 @@ private struct LayoutSection: View {
         let rotationDisabled = single == nil || isGroup
         let locked = single?.lockAspect ?? false
 
+        let canSplitCorners = nodes.allSatisfy { $0.kind.supportsIndependentCorners }
+        let splitCorners = canSplitCorners && (independentCorners ?? nodes.contains { $0.hasIndependentCorners })
         InspectorSection(single.map { $0.kind.displayName } ?? "\(nodes.count) Layers") {
-            HeaderIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Scale (K)", isOn: editor.isScalePanelOpen) {
-                editor.isScalePanelOpen.toggle()
+            HStack(spacing: DS.xs) {
+                if canSplitCorners {
+                    HeaderIconButton(symbol: "rectangle.dashed", help: "Independent corners", isOn: splitCorners) {
+                        let open = !splitCorners
+                        independentCorners = open
+                        // Closing the fields gives every corner one radius again.
+                        if !open && nodes.contains(where: \.hasIndependentCorners) {
+                            editor.updateSelection(key: "", name: "Corner Radius") { $0.setCornerRadius($0.radii.maxValue) }
+                        }
+                    }
+                }
+                HeaderIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Scale (K)", isOn: editor.isScalePanelOpen) {
+                    editor.isScalePanelOpen.toggle()
+                }
             }
         } content: {
             VStack(spacing: DS.rowGap) {
@@ -262,8 +278,9 @@ private struct LayoutSection: View {
                 LayoutSizingRow(editor: editor, nodes: nodes)
                 Columns {
                     if nodes.allSatisfy({ $0.kind.supportsCornerRadius }) {
-                        NumberField(icon: "square.dashed", value: common(nodes) { $0.cornerRadius }, range: 0...10_000) { r in
-                            editor.updateSelection(key: "radius", name: "Corner Radius") { $0.cornerRadius = r }
+                        NumberField(icon: "square.dashed", value: common(nodes) { $0.hasIndependentCorners ? nil : $0.cornerRadius }.flatMap { $0 },
+                                    range: 0...10_000) { r in
+                            editor.updateSelection(key: "radius", name: "Corner Radius") { $0.setCornerRadius(r) }
                         }
                         .help("Corner radius (smooth corners)")
                     } else {
@@ -272,8 +289,38 @@ private struct LayoutSection: View {
                     CellButton(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", help: "Flip Horizontal (⇧H)") { editor.flip(.horizontal) }
                     CellButton(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", help: "Flip Vertical (⇧V)") { editor.flip(.vertical) }
                 }
+                if splitCorners { CornerFields(editor: editor, nodes: nodes) }
                 if nodes.allSatisfy({ $0.kind == .frame }) { FrameRow(editor: editor, nodes: nodes) }
             }
+        }
+        .onChange(of: editor.selection) { independentCorners = nil }
+    }
+}
+
+/// The four corner radii of rectangles, frames and images, clockwise from the top left.
+private struct CornerFields: View {
+    @Bindable var editor: Editor
+    let nodes: [Node]
+
+    private func field(_ label: String, _ help: String, _ key: String, _ get: @escaping (CornerRadii) -> Double,
+                       _ set: @escaping (inout CornerRadii, Double) -> Void) -> some View {
+        NumberField(label: label, value: common(nodes) { get($0.radii) }, range: 0...10_000) { v in
+            editor.updateSelection(key: "radius" + key, name: "Corner Radius") { n in
+                var r = n.radii
+                set(&r, v)
+                n.setCornerRadii(r)
+            }
+        }
+        .help(help)
+    }
+
+    var body: some View {
+        let _ = editor.contentVersion
+        Columns(count: 4) {
+            field("↖", "Top left radius", "TL", { $0.topLeft }) { $0.topLeft = $1 }
+            field("↗", "Top right radius", "TR", { $0.topRight }) { $0.topRight = $1 }
+            field("↘", "Bottom right radius", "BR", { $0.bottomRight }) { $0.bottomRight = $1 }
+            field("↙", "Bottom left radius", "BL", { $0.bottomLeft }) { $0.bottomLeft = $1 }
         }
     }
 }
@@ -951,6 +998,7 @@ private struct StrokeSection: View {
                     ForEach(Array(strokes.enumerated()).reversed(), id: \.element.id) { i, stroke in
                         StrokeRow(editor: editor, index: i, stroke: stroke, isPath: isPath)
                     }
+                    if nodes.allSatisfy({ $0.kind.supportsIndependentCorners }) { StrokeSidesRow(editor: editor, nodes: nodes) }
                 }
             }
         }
@@ -995,8 +1043,15 @@ private struct StrokeRow: View {
                            })
             }
             Columns {
-                NumberField(icon: "line.3.horizontal", value: stroke.width, range: 0...1000, step: 0.5) { w in update("Stroke Width", key: "w") { $0.width = w } }
-                    .help("Weight")
+                NumberField(icon: "line.3.horizontal", value: stroke.width, range: 0...1000, step: 0.5) { w in
+                    let i = index
+                    editor.updateSelection(key: "stroke\(i)w", name: "Stroke Width") { n in
+                        guard i < n.strokes.count else { return }
+                        // With per-side widths the weight sets every side that is on.
+                        if let sides = n.activeStrokeSides { n.setStrokeSides(sides.withActiveWidth(w)) } else { n.strokes[i].width = w }
+                    }
+                }
+                .help("Weight")
                 if !isPath {
                     FieldMenu(title: stroke.align.title, options: StrokeAlign.allCases.map { ($0, $0.title) }, selection: stroke.align) { a in
                         update("Stroke Position") { $0.align = a }
@@ -1022,6 +1077,59 @@ private struct StrokeRow: View {
             }
             .opacity(stroke.isEnabled ? 1 : 0.5)
         }
+    }
+}
+
+/// Which sides of a rectangle, frame or image carry the stroke, with a width for each when custom.
+private struct StrokeSidesRow: View {
+    @Bindable var editor: Editor
+    let nodes: [Node]
+    /// Custom stays open even while the four widths happen to be equal.
+    @State private var customOpen = false
+
+    private func sides(_ n: Node) -> StrokeSides { n.activeStrokeSides ?? StrokeSides(n.strokes.first?.width ?? 0) }
+
+    var body: some View {
+        let _ = editor.contentVersion
+        let current = common(nodes) { sides($0) }
+        let preset = current?.preset
+        let showFields = customOpen || preset == .custom || current == nil
+        VStack(spacing: DS.rowGap) {
+            Columns {
+                FieldMenu(title: customOpen ? "Custom" : preset?.title ?? "Mixed", icon: "rectangle.dashed",
+                          options: StrokeSides.Preset.allCases.map { ($0, $0.title) }, selection: customOpen ? .custom : preset) { p in
+                    customOpen = p == .custom
+                    editor.updateSelection(key: "", name: "Stroke Sides") { n in
+                        let s = sides(n)
+                        let w = s.maxValue > 0 ? s.maxValue : (n.strokes.first?.width ?? 0) > 0 ? n.strokes[0].width : 1
+                        n.setStrokeSides(p == .custom ? s : .preset(p, width: w))
+                    }
+                }
+                .help("Stroke sides")
+                .span(2)
+            }
+            if showFields {
+                Columns(count: 4) {
+                    field("T", "Top stroke width", "T", { $0.top }) { $0.top = $1 }
+                    field("R", "Right stroke width", "R", { $0.right }) { $0.right = $1 }
+                    field("B", "Bottom stroke width", "B", { $0.bottom }) { $0.bottom = $1 }
+                    field("L", "Left stroke width", "L", { $0.left }) { $0.left = $1 }
+                }
+            }
+        }
+        .onChange(of: editor.selection) { customOpen = false }
+    }
+
+    private func field(_ label: String, _ help: String, _ key: String, _ get: @escaping (StrokeSides) -> Double,
+                       _ set: @escaping (inout StrokeSides, Double) -> Void) -> some View {
+        NumberField(label: label, value: common(nodes) { get(sides($0)) }, range: 0...1000, step: 0.5) { v in
+            editor.updateSelection(key: "strokeSide" + key, name: "Stroke Width") { n in
+                var s = sides(n)
+                set(&s, v)
+                n.setStrokeSides(s)
+            }
+        }
+        .help(help)
     }
 }
 

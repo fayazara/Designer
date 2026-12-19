@@ -310,6 +310,7 @@ enum SVGExporter {
             let p = pad(indent)
             let open = n.isPathBased && !(n.path?.closed ?? false)
             for s in n.strokes where s.isEnabled && s.width > 0 {
+                if let sides = n.activeStrokeSides { sideStrokeElements(n, s, sides, indent: indent); continue }
                 var attrs = " stroke=\"\(s.color.svgColor)\""
                 if s.color.a < 1 { attrs += " stroke-opacity=\"\(f(s.color.a))\"" }
                 if s.dash > 0 { attrs += " stroke-dasharray=\"\(f(s.dash)) \(f(s.dash))\"" }
@@ -341,6 +342,26 @@ enum SVGExporter {
                     }
                 }
             }
+        }
+
+        /// A stroke with per-side widths: a filled outline (even-odd) when solid; when dashed, one
+        /// dashed line per side clipped to that outline.
+        mutating func sideStrokeElements(_ n: Node, _ s: Stroke, _ sides: StrokeSides, indent: Int) {
+            guard !sides.isZero else { return }
+            let p = pad(indent)
+            let region = d(SideStrokes.region(of: n, sides: sides, align: s.align))
+            let opacity = s.color.a < 1 ? " opacity=\"\(f(s.color.a))\"" : ""
+            guard s.dash > 0 else {
+                body += "\(p)<path d=\"\(region)\"\(transformAttr(n)) fill=\"\(s.color.svgColor)\"\(opacity.replacingOccurrences(of: "opacity", with: "fill-opacity")) fill-rule=\"evenodd\"/>\n"
+                return
+            }
+            let clip = uid("sc")
+            defs += "    <clipPath id=\"\(clip)\"><path d=\"\(region)\" clip-rule=\"evenodd\"/></clipPath>\n"
+            body += "\(p)<g\(transformAttr(n))><g clip-path=\"url(#\(clip))\">\n"
+            for band in SideStrokes.bands(of: n, sides: sides, align: s.align) {
+                body += "\(p)  <path d=\"\(d(band.line))\" stroke=\"\(s.color.svgColor)\"\(opacity.replacingOccurrences(of: "opacity", with: "stroke-opacity")) stroke-width=\"\(f(band.width))\" stroke-dasharray=\"\(f(s.dash)) \(f(s.dash))\"/>\n"
+            }
+            body += "\(p)</g></g>\n"
         }
 
         mutating func text(_ n: Node, indent: Int) {

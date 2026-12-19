@@ -7,9 +7,8 @@ nonisolated enum ShapeGeometry {
         let rect = n.localRect
         switch n.kind {
         case .rectangle, .frame, .image, .text, .group:
-            let r = min(CGFloat(n.cornerRadius), min(rect.width, rect.height) / 2)
-            if r > 0.01 && n.kind != .text && n.kind != .group {
-                return continuousRoundedRect(rect, radius: r)
+            if n.kind.supportsIndependentCorners, n.effectiveRadii.maxValue > 0.01 {
+                return roundedRect(rect, radii: n.radii)
             }
             return CGPath(rect: rect, transform: nil)
         case .ellipse:

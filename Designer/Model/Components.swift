@@ -191,7 +191,7 @@ enum Components {
             guard var n = doc.nodes[id], n.sourceID != nil || n.componentID != nil else { continue }
             var keys = Set(n.overrides ?? [])
             if n.fills != old.fills { keys.insert(.fills) }
-            if n.strokes != old.strokes { keys.insert(.strokes) }
+            if n.strokes != old.strokes || n.strokeSides != old.strokeSides { keys.insert(.strokes) }
             if n.shadows != old.shadows || n.layerBlur != old.layerBlur || n.backgroundBlur != old.backgroundBlur || n.effectStyleID != old.effectStyleID { keys.insert(.effects) }
             if n.sourceID != nil {
                 if n.text != old.text || n.textStyle != old.textStyle || n.textRuns != old.textRuns || n.textStyleID != old.textStyleID { keys.insert(.text) }
@@ -398,7 +398,7 @@ enum Components {
         for key in overrides ?? [] {
             switch key {
             case .fills: n.fills = old.fills
-            case .strokes: n.strokes = old.strokes
+            case .strokes: n.strokes = old.strokes; n.strokeSides = old.strokeSides
             case .text: n.text = old.text; n.textStyle = old.textStyle; n.textRuns = old.textRuns; n.textStyleID = old.textStyleID
             case .visible: n.isVisible = old.isVisible
             case .effects: n.shadows = old.shadows; n.layerBlur = old.layerBlur; n.backgroundBlur = old.backgroundBlur; n.effectStyleID = old.effectStyleID

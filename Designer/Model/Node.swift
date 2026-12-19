@@ -421,6 +421,12 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var layerBlur: Blur?
     var backgroundBlur: Blur?
     var cornerRadius: Double = 0
+    /// Independent corner radii of a rectangle, frame or image; nil when all four corners share
+    /// `cornerRadius`. Optional so older documents still decode.
+    var cornerRadii: CornerRadii?
+    /// Per-side stroke widths of a rectangle, frame or image; nil is one width on every side.
+    /// Optional so older documents still decode.
+    var strokeSides: StrokeSides?
     var clipsContent = true
 
     /// Polygon sides / star points.

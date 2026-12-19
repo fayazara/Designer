@@ -98,7 +98,7 @@ final class PreviewPaths {
         let path: CGPath
         func matches(_ n: Node) -> Bool {
             source.kind == n.kind && source.width == n.width && source.height == n.height &&
-            source.cornerRadius == n.cornerRadius && source.sides == n.sides &&
+            source.cornerRadius == n.cornerRadius && source.cornerRadii == n.cornerRadii && source.sides == n.sides &&
             source.innerRadius == n.innerRadius && source.arc == n.arc && source.path == n.path
         }
     }

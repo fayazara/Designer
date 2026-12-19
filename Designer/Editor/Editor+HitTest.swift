@@ -13,6 +13,12 @@ extension Editor {
         }
         switch n.kind {
         case .rectangle, .image, .text, .frame, .group:
+            // Rounded corners (each with its own radius) leave the corner tips empty.
+            if n.kind.supportsIndependentCorners, n.effectiveRadii.maxValue > 0.01 {
+                let path = previewPaths.path(n)
+                if path.contains(local) { return true }
+                return tol > 0 && path.copy(strokingWithWidth: tol * 2, lineCap: .round, lineJoin: .round, miterLimit: 10).contains(local)
+            }
             return n.localRect.insetBy(dx: -tol, dy: -tol).contains(local)
         case .ellipse, .polygon, .star:
             let path = previewPaths.path(n)

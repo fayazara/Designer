@@ -109,6 +109,7 @@ nonisolated enum BooleanGeometry {
         var x, y, width, height, rotation: Double
         var flipX, flipY: Bool
         var cornerRadius: Double
+        var cornerRadii: CornerRadii?
         var sides: Int
         var innerRadius: Double
         var arc: EllipseArc?
@@ -122,7 +123,7 @@ nonisolated enum BooleanGeometry {
             // The boolean's own bounds are derived from the result, so they never invalidate it.
             var k = Key(id: n.id, kind: n.kind, op: n.booleanOp, visible: n.isVisible,
                         x: n.x, y: n.y, width: n.width, height: n.height, rotation: n.rotation,
-                        flipX: n.flipX, flipY: n.flipY, cornerRadius: n.cornerRadius, sides: n.sides,
+                        flipX: n.flipX, flipY: n.flipY, cornerRadius: n.cornerRadius, cornerRadii: n.cornerRadii, sides: n.sides,
                         innerRadius: n.innerRadius, arc: n.arc, path: n.path, children: n.childIDs)
             if isRoot { k.x = 0; k.y = 0; k.width = 0; k.height = 0; k.visible = true }
             keys.append(k)
@@ -163,6 +164,19 @@ nonisolated enum BooleanGeometry {
     static func strokeOutline(of node: Node, path local: CGPath, stroke s: Stroke) -> CGPath {
         let w = CGFloat(s.width)
         guard w > 0 else { return CGPath(rect: .null, transform: nil) }
+        if let sides = node.activeStrokeSides {
+            guard !sides.isZero else { return CGPath(rect: .null, transform: nil) }
+            let region = SideStrokes.filledRegion(of: node, sides: sides, align: s.align)
+            guard s.dash > 0 else { return region.normalized() }
+            // Dashes: each side's band, dashed, within the region.
+            var dashed: CGPath?
+            for band in SideStrokes.bands(of: node, sides: sides, align: s.align) {
+                let line = band.line.copy(dashingWithPhase: 0, lengths: [CGFloat(s.dash), CGFloat(s.dash)])
+                let part = line.copy(strokingWithWidth: band.width, lineCap: .butt, lineJoin: .miter, miterLimit: 4)
+                dashed = dashed.map { $0.union(part) } ?? part
+            }
+            return (dashed ?? CGPath(rect: .null, transform: nil)).intersection(region).normalized()
+        }
         let pathBased = node.isPathBased
         let cap = s.resolvedCap(pathBased: pathBased).cg, join = s.resolvedJoin(pathBased: pathBased).cg
         let open = node.isPathBased && !(node.path?.closed ?? false)

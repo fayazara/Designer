@@ -140,19 +140,29 @@ extension Editor {
         guard var n = document.nodes[id] else { return }
         let v = VectorPath(cgPath: ShapeGeometry.path(for: n))
         guard !v.points.isEmpty else { return }
+        // Per-side strokes can't live on a path: they become their own outline layers.
+        let sideOutlines = n.activeStrokeSides != nil ? Self.strokeOutlineNodes(of: n, local: ShapeGeometry.path(for: n)) : []
         // Strokes drew with the old kind's default caps and joins; keep them explicitly.
-        n.strokes = Self.bakedStrokes(n)
+        n.strokes = sideOutlines.isEmpty && n.activeStrokeSides == nil ? Self.bakedStrokes(n) : []
+        n.strokeSides = nil
         n.kind = .path
         n.path = v
         n.cornerRadius = 0
+        n.cornerRadii = nil
         n.arc = nil
         Editor.normalizePath(&n)
         let result = n
+        let pi = pageIndex
         perform("Flatten") { doc in
             doc.nodes[id] = result
+            var index = (doc.siblings(of: id).firstIndex(of: id) ?? 0) + 1
+            for o in sideOutlines {
+                doc.insert(o, parent: result.parentID, pageIndex: pi, at: index)
+                index += 1
+            }
             doc.refreshAncestorGroups(of: id)
         }
-        selection = [id]
+        selection = Set([id] + sideOutlines.map(\.id))
     }
 
     private func mergeIntoPath(_ ids: [UUID]) {
@@ -210,20 +220,7 @@ extension Editor {
             for id in ids {
                 guard var n = doc.nodes[id] else { continue }
                 let local = n.isBoolean ? BooleanGeometry.localPath(for: n, in: doc) : ShapeGeometry.path(for: n)
-                var outlines: [Node] = []
-                for s in n.strokes where s.isEnabled && s.width > 0 {
-                    let outline = BooleanGeometry.strokeOutline(of: n, path: local, stroke: s)
-                    let v = VectorPath(cgPath: outline)
-                    guard !v.points.isEmpty else { continue }
-                    var o = Node(kind: .path, name: n.name + " stroke", rect: n.rect)
-                    o.rotation = n.rotation; o.flipX = n.flipX; o.flipY = n.flipY
-                    o.path = v
-                    o.fills = [Paint(s.color)]
-                    o.opacity = n.opacity
-                    o.blendMode = n.blendMode
-                    Editor.normalizePath(&o)
-                    outlines.append(o)
-                }
+                let outlines = Self.strokeOutlineNodes(of: n, local: local)
                 guard !outlines.isEmpty else { continue }
 
                 let keepsOriginal = n.hasVisibleFill || n.shadows.contains(where: \.isEnabled)
@@ -249,6 +246,26 @@ extension Editor {
         selection = Set(created)
     }
 
+    /// One filled vector layer per visible stroke of `n`, in the stroke's colour, in the same
+    /// place as `n` (the strokes' outlines, honouring per-side widths).
+    private static func strokeOutlineNodes(of n: Node, local: CGPath) -> [Node] {
+        var outlines: [Node] = []
+        for s in n.strokes where s.isEnabled && s.width > 0 {
+            let outline = BooleanGeometry.strokeOutline(of: n, path: local, stroke: s)
+            let v = VectorPath(cgPath: outline)
+            guard !v.points.isEmpty else { continue }
+            var o = Node(kind: .path, name: n.name + " stroke", rect: n.rect)
+            o.rotation = n.rotation; o.flipX = n.flipX; o.flipY = n.flipY
+            o.path = v
+            o.fills = [Paint(s.color)]
+            o.opacity = n.opacity
+            o.blendMode = n.blendMode
+            Editor.normalizePath(&o)
+            outlines.append(o)
+        }
+        return outlines
+    }
+
     // MARK: Helpers
 
     /// The layer a boolean or flatten result copies its look from: the bottom-most selected
@@ -272,7 +289,9 @@ extension Editor {
     /// rectangle becoming a vector, a vector becoming a boolean's outline) doesn't change
     /// their default look.
     private static func bakedStrokes(_ n: Node) -> [Stroke] {
-        n.strokes.map { s in
+        // Per-side widths can't follow the layer into a path.
+        if n.activeStrokeSides != nil { return [] }
+        return n.strokes.map { s in
             var copy = s
             copy.id = UUID()
             copy.cap = s.resolvedCap(pathBased: n.isPathBased)

@@ -20,7 +20,7 @@ final class MetalShapes {
         }
         func matches(_ n: Node) -> Bool {
             node.kind == n.kind && node.width == n.width && node.height == n.height &&
-            node.cornerRadius == n.cornerRadius && node.sides == n.sides && node.innerRadius == n.innerRadius && node.arc == n.arc &&
+            node.cornerRadius == n.cornerRadius && node.cornerRadii == n.cornerRadii && node.sides == n.sides && node.innerRadius == n.innerRadius && node.arc == n.arc &&
             node.text == n.text && node.textStyle == n.textStyle && node.textRuns == n.textRuns
         }
     }
@@ -183,7 +183,7 @@ final class MetalShapes {
                 let regular = (n.kind == .star || n.kind == .polygon) && (3...32).contains(n.sides)
                 let plainEllipse = n.kind == .ellipse && n.arc?.isFullEllipse ?? true
                 let primitive = (regular || n.kind == .image || n.kind == .rectangle || n.kind == .frame || plainEllipse) &&
-                    n.cornerRadius == 0 && effects.isEmpty
+                    n.cornerRadius == 0 && n.cornerRadii == nil && effects.isEmpty
                 let overhang = n.kind == .text ? n.maxFontSize * scale : 0
                 if !primitive && max(n.width, n.height) * scale < 64 && effects.isEmpty { return false }
                 let pad = primitive ? 0 : ceil((effects.map(\.blur).max() ?? 0) * 1.5 * scale + overhang) + 2
@@ -198,7 +198,7 @@ final class MetalShapes {
                     items.append(Item(node: n, fill: paints.first, effects: effects, padding: pad, clip: clip))
                 }
                 if n.kind == .frame && !n.childIDs.isEmpty {
-                    guard n.rotation == 0, n.cornerRadius == 0, effects.isEmpty else { return false }
+                    guard n.rotation == 0, n.cornerRadius == 0, n.cornerRadii == nil, effects.isEmpty else { return false }
                     let inner = n.aabb.intersection(clip)
                     if inner.isEmpty { continue }
                     guard collect(frame.index.candidates(n.childIDs, parent: id, in: inner), clip: inner) else { return false }
