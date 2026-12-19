@@ -320,12 +320,15 @@ extension Editor {
     func duplicateSelection() {
         let ids = topLevelSelection
         guard !ids.isEmpty else { return }
+        let repeatDelta = smartDuplicateDelta(for: ids)
         beginGesture()
         let copies = duplicateInGesture(ids)
         updateInGesture { doc in
             for id in copies {
                 guard let n = doc.nodes[id] else { continue }
-                if n.kind == .frame && n.parentID == nil {
+                if let d = repeatDelta {
+                    doc.translate(id, dx: d.x, dy: d.y)
+                } else if n.kind == .frame && n.parentID == nil {
                     // Root frames go beside the original, like Figma.
                     doc.translate(id, dx: n.aabb.width + 40, dy: 0)
                 } else {
@@ -334,6 +337,7 @@ extension Editor {
                 doc.refreshAncestorGroups(of: id)
             }
         }
+        recordSmartDuplicate(originals: ids, copies: copies)
         selection = Set(copies)
         endGesture("Duplicate")
     }

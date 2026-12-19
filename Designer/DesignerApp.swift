@@ -29,6 +29,47 @@ struct DesignerCommands: Commands {
         }
 
         CommandGroup(after: .pasteboard) {
+            Button("Paste in Place") { editor?.pasteInPlace() }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+            Button("Paste to Replace") { editor?.pasteToReplace() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(editor?.selection.isEmpty ?? true)
+            Button("Copy Properties") { editor?.copyProperties() }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(editor?.selection.isEmpty ?? true)
+            Button("Paste Properties") { editor?.pasteProperties() }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                .disabled(editor?.selection.isEmpty ?? true)
+            Divider()
+            Menu("Select") {
+                Button("Select Inverse") { editor?.selectInverse() }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("Select None") { editor?.selectNone() }
+                    .disabled(editor?.selection.isEmpty ?? true)
+                Divider()
+                Button("Select Same Fill") { editor?.selectSameFill() }
+                    .disabled(editor?.selection.isEmpty ?? true)
+                Button("Select Same Stroke") { editor?.selectSameStroke() }
+                    .disabled(editor?.selection.isEmpty ?? true)
+                Button("Select Same Effect") { editor?.selectSameEffect() }
+                    .disabled(editor?.selection.isEmpty ?? true)
+                Button("Select Same Font") { editor?.selectSameFont() }
+                    .disabled(editor?.selection.isEmpty ?? true)
+                Button("Select Same Instance") { editor?.selectSameInstance() }
+                    .disabled(!(editor?.canSelectSameInstance ?? false))
+                Button("Select All Matching Layers") { editor?.selectAllMatching() }
+                    .keyboardShortcut("a", modifiers: [.command, .option])
+                    .disabled(editor?.selection.isEmpty ?? true)
+                Divider()
+                // Return, ⇧Return and Tab are handled by the canvas: a plain-key menu shortcut would swallow typing.
+                Button("Select Children") { editor?.selectChildren() }
+                    .disabled(editor?.selection.isEmpty ?? true)
+                Button("Select Parent") { editor?.selectParent() }
+                    .disabled(editor?.selection.isEmpty ?? true)
+                Button("Select Next Sibling") { editor?.selectSibling(forward: true) }
+                Button("Select Previous Sibling") { editor?.selectSibling(forward: false) }
+            }
+            Divider()
             Button("Duplicate") { editor?.duplicateSelection() }
                 .keyboardShortcut("d", modifiers: .command)
             Button("Copy as PNG") { editor?.copyAsPNG() }

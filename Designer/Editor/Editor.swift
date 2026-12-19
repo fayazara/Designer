@@ -106,6 +106,8 @@ final class Editor {
     var selection: Set<UUID> = [] { didSet { if oldValue != selection { selectionChanged() } } }
     var tool: Tool = .move { didSet { if oldValue != tool { toolChanged(from: oldValue) } } }
     var lastShapeTool: Tool = .rectangle
+    /// The last ⌘D, so the next one repeats the same offset (see Editor+SmartDuplicate).
+    @ObservationIgnored var smartDuplicate: SmartDuplicate?
 
     /// Bumped when the layer tree changes (add, remove, reorder, rename, visibility…).
     private(set) var structureVersion = 0

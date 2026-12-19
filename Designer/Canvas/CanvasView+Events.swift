@@ -767,6 +767,11 @@ extension CanvasView {
             let parents = Set(editor.selection.compactMap { editor.document.nodes[$0]?.parentID })
             editor.selection = parents.isEmpty ? [] : parents
             return
+        case 48:  // tab
+            if editor.editingPathID == nil, !flags.contains(.command), !flags.contains(.option) {
+                editor.selectSibling(forward: !flags.contains(.shift))
+                return
+            }
         case 36, 76:  // return
             if flags.contains(.shift) { editor.selectParent(); return }
             if editor.selection.count == 1, let n = editor.selectedNodes.first {
@@ -939,6 +944,12 @@ extension CanvasView {
             add("Cut", "x") { [weak self] in self?.cut(nil) }
         }
         add("Paste", "v") { [weak self] in self?.editor.paste() }
+        add("Paste in Place", "v", [.command, .shift]) { [weak self] in self?.editor.pasteInPlace() }
+        if has {
+            add("Paste to Replace", "r", [.command, .shift]) { [weak self] in self?.editor.pasteToReplace() }
+            add("Copy Properties", "c", [.command, .option]) { [weak self] in self?.editor.copyProperties() }
+            add("Paste Properties", "v", [.command, .option]) { [weak self] in self?.editor.pasteProperties() }
+        }
         guard has else {
             menu.addItem(.separator())
             add("Select All", "a") { [weak self] in self?.editor.selectAll() }

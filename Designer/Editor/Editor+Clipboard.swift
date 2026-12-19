@@ -15,9 +15,10 @@ nonisolated struct ClipboardPayload: Codable {
 }
 
 extension Editor {
-    func copySelection() {
+    /// The selection as a clipboard payload (nodes, image assets and the styles they use).
+    func clipboardPayload() -> ClipboardPayload? {
         let ids = document.sortedByZ(topLevelSelection)
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else { return nil }
         var nodes: [Node] = []
         var assets: [String: Data] = [:]
         for id in ids {
@@ -28,7 +29,12 @@ extension Editor {
             }
         }
         let used = document.stylesUsed(by: nodes)
-        let payload = ClipboardPayload(nodes: nodes, roots: ids, assets: assets, styles: used.isEmpty ? nil : used)
+        return ClipboardPayload(nodes: nodes, roots: ids, assets: assets, styles: used.isEmpty ? nil : used)
+    }
+
+    func copySelection() {
+        let ids = document.sortedByZ(topLevelSelection)
+        guard let payload = clipboardPayload() else { return }
         let board = NSPasteboard.general
         board.clearContents()
         if let data = try? JSONEncoder().encode(payload) { board.setData(data, forType: .designerNodes) }
@@ -55,10 +61,10 @@ extension Editor {
         board.setString(svg, forType: .svg)
     }
 
-    func paste() {
+    func paste(mode: PasteMode = .normal) {
         let board = NSPasteboard.general
         if let data = board.data(forType: .designerNodes), let payload = try? JSONDecoder().decode(ClipboardPayload.self, from: data) {
-            pastePayload(payload)
+            pastePayload(payload, mode: mode)
             return
         }
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
@@ -98,65 +104,5 @@ extension Editor {
         let parent = frame(at: c)
         perform("Paste") { doc in doc.insert(n, parent: parent, pageIndex: pi) }
         selection = [n.id]
-    }
-
-    func pastePayload(_ payload: ClipboardPayload) {
-        // Fresh IDs for every pasted node.
-        var map: [UUID: UUID] = [:]
-        for n in payload.nodes { map[n.id] = UUID() }
-        var assetMap: [UUID: UUID] = [:]
-        var newAssets: [UUID: Data] = [:]
-        for (k, v) in payload.assets {
-            guard let old = UUID(uuidString: k) else { continue }
-            // Reuse an identical asset already in the document.
-            if document.assets[old] == v { assetMap[old] = old }
-            else if let same = document.assets.first(where: { $0.value.count == v.count && $0.value == v })?.key { assetMap[old] = same }
-            else { let new = UUID(); assetMap[old] = new; newAssets[new] = v }
-        }
-        var nodes: [UUID: Node] = [:]
-        for var n in payload.nodes {
-            n.id = map[n.id]!
-            n.parentID = n.parentID.flatMap { map[$0] }
-            n.childIDs = n.childIDs.compactMap { map[$0] }
-            n.remapAssets(assetMap)
-            nodes[n.id] = n
-        }
-        // Pasting a main component next to its original makes an instance; links to mains that
-        // travel with the paste follow the copies.
-        Components.adaptPaste(&nodes, payload: payload, idMap: map, in: document)
-        let roots = payload.roots.compactMap { map[$0] }
-        let rootBoxes = roots.compactMap { nodes[$0]?.aabb }
-        guard let box = CGRect.union(rootBoxes) else { return }
-
-        // Target: into a selected frame, otherwise the page. Keep the original position when it
-        // is on screen; otherwise drop the paste in the middle of the viewport.
-        var parent: UUID?
-        if selection.count == 1, let s = selection.first, let sn = document.nodes[s], sn.kind == .frame,
-           // Components don't paste into their own main (that would nest them in themselves).
-           !(Components.main(containing: s, in: document) != nil && payload.nodes.contains { $0.isMainComponent || $0.isInstance }) {
-            parent = s
-        }
-        var offset = CGPoint.zero
-        let visible = visiblePageRect
-        if let parent, let f = document.nodes[parent]?.aabb {
-            if !f.intersects(box) { offset = f.center - box.center }
-        } else if !visible.intersects(box) {
-            offset = visible.center - box.center
-        }
-        offset = offset.rounded
-        let pi = pageIndex
-        perform("Paste") { doc in
-            for (k, v) in newAssets { doc.assets[k] = v }
-            // Styles come along by id; one this document already has keeps its own value.
-            if let styles = payload.styles { doc.merge(styles: styles) }
-            for (_, n) in nodes { doc.nodes[n.id] = n }
-            for r in roots {
-                doc.insert(doc.nodes[r]!, parent: parent, pageIndex: pi)
-                doc.translate(r, dx: offset.x, dy: offset.y)
-                doc.refreshAncestorGroups(of: r)
-            }
-            doc.syncStyles()
-        }
-        selection = Set(roots)
     }
 }
