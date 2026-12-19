@@ -343,6 +343,8 @@ struct NumberField: View {
     var suffix = ""
     var range: ClosedRange<Double> = -1_000_000...1_000_000
     var step: Double = 1
+    /// Width reserved for the label or icon.
+    var labelWidth: CGFloat = 14
     var onChange: (Double) -> Void
 
     @State private var text = ""
@@ -362,7 +364,7 @@ struct NumberField: View {
                 }
             }
             .foregroundStyle(scrubStart != nil ? Color.accentColor : DS.tertiary)
-            .frame(width: 14)
+            .frame(width: labelWidth)
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle().inset(by: -4))
             .gesture(scrub)

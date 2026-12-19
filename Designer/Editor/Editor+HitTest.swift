@@ -36,10 +36,10 @@ extension Editor {
 
     /// Layers in a child list that a mask below them hides at `p`: clicks outside the mask
     /// pass through them.
-    private func maskedOut(_ ids: [UUID], at p: CGPoint) -> Set<UUID> {
+    private func maskedOut(_ ids: [UUID], at p: CGPoint, firstOnTop: Bool = false) -> Set<UUID> {
         var hidden = Set<UUID>()
         var outside = false
-        for id in ids {
+        for id in firstOnTop ? ids.reversed() : ids {
             guard let n = document.nodes[id] else { continue }
             if outside { hidden.insert(id) }
             if n.isActiveMask && !outside && !Masks.path(for: id, in: document).contains(p) { outside = true }
@@ -52,8 +52,10 @@ extension Editor {
         let doc = document
         let query = CGRect(origin: p, size: .zero).insetBy(dx: -tolerance, dy: -tolerance)
         func search(_ ids: [UUID], parent: UUID? = nil) -> [UUID]? {
-            let clipped = Masks.containsMask(ids, in: doc) ? maskedOut(ids, at: p) : []
-            for id in sceneIndex.candidates(ids, parent: parent, in: query).reversed() {
+            let firstOnTop = parent.flatMap { doc.nodes[$0]?.paintsFirstOnTop } == true
+            let clipped = Masks.containsMask(ids, in: doc) ? maskedOut(ids, at: p, firstOnTop: firstOnTop) : []
+            let candidates = sceneIndex.candidates(ids, parent: parent, in: query)
+            for id in firstOnTop ? candidates : candidates.reversed() {
                 guard let n = doc.nodes[id], n.isVisible, !n.isLocked, !clipped.contains(id) else { continue }
                 switch n.kind {
                 case .group where n.isBoolean:

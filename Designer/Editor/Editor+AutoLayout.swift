@@ -117,6 +117,34 @@ extension Editor {
         }
     }
 
+    // MARK: Min / max size
+
+    /// The selected layers that can carry min / max sizes.
+    var limitTargets: [UUID] {
+        selection.filter { id in
+            document.nodes[id].map { AutoLayoutEngine.supportsLimits($0, inFlow: AutoLayoutEngine.isInFlow(id, in: document)) } ?? false
+        }
+    }
+
+    /// Adds a min or max size starting at each layer's current size (Figma's "Add min width…").
+    func addSizeLimit(_ axis: Axis, maximum: Bool) {
+        update(limitTargets, key: "", name: maximum ? "Add Max Size" : "Add Min Size") { n in
+            var s = n.layoutSizing ?? LayoutSizing()
+            let v = n.ownSize(axis).rounded()
+            if maximum { s.setMaximum(axis, v) } else { s.setMinimum(axis, v) }
+            n.layoutSizing = s
+        }
+    }
+
+    /// Sets (or with nil removes) a min or max size.
+    func setSizeLimit(_ axis: Axis, maximum: Bool, _ value: Double?) {
+        update(limitTargets, key: value == nil ? "" : "limit\(axis)\(maximum)", name: value == nil ? "Remove Size Limit" : "Size Limit") { n in
+            var s = n.layoutSizing ?? LayoutSizing()
+            if maximum { s.setMaximum(axis, value) } else { s.setMinimum(axis, value) }
+            n.layoutSizing = s
+        }
+    }
+
     /// Absolute position: the layer ignores its parent's auto layout.
     func toggleAbsolutePosition() {
         let ids = selection.filter { document.nodes[$0]?.parentID.flatMap { document.nodes[$0]?.isAutoLayoutFrame } == true }
@@ -141,8 +169,12 @@ extension Editor {
         let local = page.applying(inverse)
         let flow = AutoLayoutEngine.flowChildren(of: f, in: document).filter { !excluded.contains($0) }
         let boxes = flow.map { CGRect(points: (document.nodes[$0]?.pageCorners ?? []).map { $0.applying(inverse) }) }
+        let wrapped = layout.wraps && !boxes.isEmpty
+        // Wrapped layouts insert within the row nearest the pointer; others along the single axis.
+        let rows = wrapped ? Self.rowRanges(of: boxes) : [boxes.startIndex..<boxes.endIndex]
+        let band = wrapped ? Self.row(at: local.y, in: rows, boxes: boxes) : rows[0]
         let pointer = horizontal ? local.x : local.y
-        let index = boxes.filter { (horizontal ? $0.midX : $0.midY) < pointer }.count
+        let index = band.lowerBound + boxes[band].filter { (horizontal ? $0.midX : $0.midY) < pointer }.count
 
         let siblings = f.childIDs.filter { !excluded.contains($0) }
         let insertion: Int
@@ -150,28 +182,60 @@ extension Editor {
         else if index < flow.count { insertion = siblings.firstIndex(of: flow[index]) ?? siblings.count }
         else { insertion = (siblings.firstIndex(of: flow[flow.count - 1]) ?? siblings.count - 1) + 1 }
 
-        // Along the stacking axis: halfway through the gap, or just outside the first / last item.
+        // Along the stacking axis: halfway through the gap, or just outside the first / last item
+        // of the row.
         let length = horizontal ? f.width : f.height
-        let half = max(layout.gap, 4) / 2
+        let half = max(abs(layout.gap), 4) / 2
         let near: (CGRect) -> Double = { horizontal ? $0.minX : $0.minY }
         let far: (CGRect) -> Double = { horizontal ? $0.maxX : $0.maxY }
         var p: Double
-        switch (index > 0 ? boxes[index - 1] : nil, index < boxes.count ? boxes[index] : nil) {
+        switch (index > band.lowerBound ? boxes[index - 1] : nil, index < band.upperBound ? boxes[index] : nil) {
         case let (prev?, next?): p = (far(prev) + near(next)) / 2
         case let (nil, next?): p = near(next) - half
         case let (prev?, nil): p = far(prev) + half
         default: p = length / 2
         }
         p = min(max(p, 1), max(length - 1, 1))
-        // Across it: the frame's inner box.
+        // Across it: the frame's inner box, or the height of the row being inserted into.
         let crossLength = horizontal ? f.height : f.width
         let padStart = horizontal ? layout.paddingTop : layout.paddingLeft
         let padEnd = horizontal ? layout.paddingBottom : layout.paddingRight
         var c0 = padStart, c1 = crossLength - padEnd
+        if wrapped, let rowBox = CGRect.union(Array(boxes[band])) { c0 = rowBox.minY; c1 = rowBox.maxY }
         if c1 - c0 < 8 { c0 = 0; c1 = crossLength }
         let a = horizontal ? CGPoint(x: p, y: c0) : CGPoint(x: c0, y: p)
         let b = horizontal ? CGPoint(x: p, y: c1) : CGPoint(x: c1, y: p)
         return AutoLayoutDrop(frame: fid, index: insertion, line: (a.applying(f.transform), b.applying(f.transform)))
+    }
+
+    /// Splits boxes (in flow order) into the rows of a wrapped layout: a box starts a new row
+    /// when it sits below everything in the current one.
+    static func rowRanges(of boxes: [CGRect]) -> [Range<Int>] {
+        guard !boxes.isEmpty else { return [] }
+        var rows: [Range<Int>] = []
+        var first = 0
+        var bottom = boxes[0].maxY
+        for i in boxes.indices.dropFirst() {
+            if boxes[i].minY >= bottom - 0.5 {
+                rows.append(first..<i)
+                first = i
+                bottom = boxes[i].maxY
+            } else {
+                bottom = max(bottom, boxes[i].maxY)
+            }
+        }
+        rows.append(first..<boxes.count)
+        return rows
+    }
+
+    /// The row a pointer at `y` is nearest to: rows own the gaps halfway to their neighbours.
+    static func row(at y: Double, in rows: [Range<Int>], boxes: [CGRect]) -> Range<Int> {
+        for (i, r) in rows.enumerated().dropLast() {
+            let bottom = boxes[r].map(\.maxY).max() ?? 0
+            let nextTop = boxes[rows[i + 1]].map(\.minY).min() ?? bottom
+            if y < (bottom + nextTop) / 2 { return r }
+        }
+        return rows[rows.count - 1]
     }
 
     /// Ends a layer drag: inserts into the indicated auto-layout frame, or reparents as usual,

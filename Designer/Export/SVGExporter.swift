@@ -335,10 +335,10 @@ enum SVGExporter {
                     let clip = uid("clip")
                     defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"\(transformAttr(n))/></clipPath>\n"
                     body += "\(pad(indent + 1))<g clip-path=\"url(#\(clip))\">\n"
-                    siblings(n.childIDs, indent: indent + 2, uniform: true)
+                    siblings(n.paintsFirstOnTop ? n.childIDs.reversed() : n.childIDs, indent: indent + 2, uniform: true)
                     body += "\(pad(indent + 1))</g>\n"
                 } else {
-                    siblings(n.childIDs, indent: indent + 1, uniform: true)
+                    siblings(n.paintsFirstOnTop ? n.childIDs.reversed() : n.childIDs, indent: indent + 1, uniform: true)
                 }
                 strokeElements(n, d: shape, indent: indent + 1)
                 body += "\(p)</g>\n"

@@ -98,11 +98,13 @@ struct Renderer {
     /// Draws a list of layers, applying any masks in it: each visible mask clips the layers
     /// above it (with the same parent) and is not painted itself. `uniform` means `ids` is
     /// one complete child list of `parent`, so it can be culled through the scene index.
-    func drawSiblings(_ ids: [UUID], parent: UUID?, uniform: Bool, in ctx: CGContext) {
+    func drawSiblings(_ ids: [UUID], parent: UUID?, uniform: Bool, firstOnTop: Bool = false, in ctx: CGContext) {
         guard Masks.containsMask(ids, in: doc) else {
-            for id in uniform ? visible(ids, parent: parent) : ids { draw(id, in: ctx) }
+            let shown = uniform ? visible(ids, parent: parent) : ids
+            for id in firstOnTop ? shown.reversed() : shown { draw(id, in: ctx) }
             return
         }
+        let ids = firstOnTop ? ids.reversed() : ids
         // A mask outside the culled area still clips what is inside it, so cull the layers
         // but never the masks.
         let shown: Set<UUID>? = uniform && cull != nil ? Set(visible(ids, parent: parent)) : nil
@@ -183,7 +185,7 @@ struct Renderer {
 
         // A boolean is drawn below as one shape; its children only define the outline.
         if n.kind == .group && !n.isBoolean {
-            drawSiblings(n.childIDs, parent: n.id, uniform: true, in: ctx)
+            drawSiblings(n.childIDs, parent: n.id, uniform: true, firstOnTop: n.paintsFirstOnTop, in: ctx)
             return
         }
 
@@ -214,7 +216,7 @@ struct Renderer {
                 ctx.clip()
                 ctx.concatenate(n.transform.inverted())
             }
-            drawSiblings(n.childIDs, parent: n.id, uniform: true, in: ctx)
+            drawSiblings(n.childIDs, parent: n.id, uniform: true, firstOnTop: n.paintsFirstOnTop, in: ctx)
             ctx.restoreGState()
             ctx.saveGState()
             ctx.concatenate(n.transform)

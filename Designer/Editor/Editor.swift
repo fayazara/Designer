@@ -572,13 +572,13 @@ final class Editor {
 
     /// Deepest visible, unlocked frame containing the point (excluding `excluding` and its subtree).
     func frame(at p: CGPoint, excluding: Set<UUID> = []) -> UUID? {
-        func search(_ ids: [UUID]) -> UUID? {
-            for id in ids.reversed() {
+        func search(_ ids: [UUID], firstOnTop: Bool = false) -> UUID? {
+            for id in firstOnTop ? ids : ids.reversed() {
                 guard let n = document.nodes[id], n.isVisible, !excluding.contains(id) else { continue }
                 if n.kind == .frame {
                     let local = p.applying(n.transform.inverted())
                     if n.localRect.contains(local) {
-                        return search(n.childIDs) ?? id
+                        return search(n.childIDs, firstOnTop: n.paintsFirstOnTop) ?? id
                     }
                 } else if n.kind == .group {
                     if let f = search(n.childIDs) { return f }
