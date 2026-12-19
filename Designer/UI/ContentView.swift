@@ -50,6 +50,7 @@ struct ContentView: View {
         }
         .onAppear { editor.undoManager = undoManager }
         .onChange(of: undoManager) { _, um in editor.undoManager = um }
+        .background(AgentWindowRegistrar(editor: editor))
     }
 }
 

@@ -498,6 +498,44 @@ final class Editor {
         changed(structure: true)
     }
 
+    // MARK: Agent batches
+
+    /// Several edits by an agent script that undo as one step. Edits inside the batch register no
+    /// undo of their own; ending it registers one, or puts the document back as it was.
+    struct AgentBatch { fileprivate let before: Snapshot }
+
+    func beginAgentBatch() -> AgentBatch {
+        commitTextEditing()
+        coalesce = nil
+        undoManager?.disableUndoRegistration()
+        return AgentBatch(before: snapshot())
+    }
+
+    /// Runs an edit that doesn't come from an event (an agent call) in an undo group of its own.
+    /// AppKit closes event-grouped undo only after the next user event, so without this the
+    /// document isn't marked edited, and isn't autosaved, until the user touches the app.
+    func inOwnUndoGroup<T>(_ body: () throws -> T) rethrows -> T {
+        guard let um = undoManager, um.groupsByEvent, um.groupingLevel == 0 else { return try body() }
+        um.groupsByEvent = false
+        um.beginUndoGrouping()
+        defer {
+            um.endUndoGrouping()
+            um.groupsByEvent = true
+        }
+        return try body()
+    }
+
+    func endAgentBatch(_ batch: AgentBatch, name: String, commit: Bool) {
+        undoManager?.enableUndoRegistration()
+        if commit {
+            inOwnUndoGroup { registerUndo(batch.before, name: name) }
+        } else {
+            document = batch.before.document
+            selection = batch.before.selection.filter { document.nodes[$0] != nil }
+            changed(structure: true)
+        }
+    }
+
     // MARK: Camera
 
     func fitInitialCamera(force: Bool = false) {

@@ -1,0 +1,92 @@
+import AppKit
+import SwiftUI
+
+/// Settings ▸ Agents: the switch for the local MCP server and the one-line setup for the agents
+/// people use most.
+struct AgentSettingsView: View {
+    @AppStorage(AgentPreferences.enabledKey) private var isEnabled = true
+    @State private var copied: Setup?
+    @State private var connections = 0
+
+    private enum Setup: String, CaseIterable, Identifiable {
+        case claudeCode = "Claude Code"
+        case codex = "Codex"
+        case json = "Other MCP clients"
+        var id: Self { self }
+    }
+
+    /// The relay is this very binary run with `--mcp`, so the command is right for whichever copy
+    /// of the app is showing it.
+    private var executablePath: String {
+        Bundle.main.executableURL?.path ?? "/Applications/Designer.app/Contents/MacOS/Designer"
+    }
+
+    private func command(for setup: Setup) -> String {
+        let quoted = "'\(executablePath.replacingOccurrences(of: "'", with: "'\\''"))'"
+        switch setup {
+        case .claudeCode: return "claude mcp add --scope user designer -- \(quoted) \(AgentSocket.relayArgument)"
+        case .codex: return "codex mcp add designer -- \(quoted) \(AgentSocket.relayArgument)"
+        case .json:
+            let config: JSONValue = ["mcpServers": ["designer": ["command": .string(executablePath), "args": [.string(AgentSocket.relayArgument)]]]]
+            return config.compactString
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Allow AI agents", isOn: $isEnabled)
+                    .onChange(of: isEnabled) { _, _ in AgentServer.shared.updateForPreference() }
+            } footer: {
+                Text(isEnabled
+                     ? (connections == 0 ? "No agents connected." : "\(connections) agent\(connections == 1 ? "" : "s") connected.")
+                     : "Agents can't read or change your documents.")
+                    .foregroundStyle(.secondary)
+            }
+
+            if isEnabled {
+                Section {
+                    ForEach(Setup.allCases) { setup in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(setup.rawValue)
+                                Spacer()
+                                Button(copied == setup ? "Copied" : "Copy") { copy(setup) }
+                                    .controlSize(.small)
+                            }
+                            Text(command(for: setup))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("Connect an agent")
+                } footer: {
+                    Text("Run the command once in a terminal. Agents work on your open documents over a private connection on this Mac, and open Designer in the background when they need it. Every change can be undone.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear { connections = AgentServer.shared.connectionCount }
+        .onReceive(NotificationCenter.default.publisher(for: .agentConnectionsChanged)) { _ in
+            connections = AgentServer.shared.connectionCount
+        }
+    }
+
+    private func copy(_ setup: Setup) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command(for: setup), forType: .string)
+        copied = setup
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if copied == setup { copied = nil }
+        }
+    }
+}

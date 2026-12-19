@@ -1,10 +1,21 @@
 import SwiftUI
 
+/// `Designer --mcp` is the agent relay and must never start the UI, so the choice is made
+/// before SwiftUI gets the process.
 @main
+enum DesignerMain {
+    static func main() {
+        if AgentRelay.isRequested { AgentRelay.run() }
+        DesignerApp.main()
+    }
+}
+
 struct DesignerApp: App {
     init() {
         // Open a fresh untitled document on launch instead of the Open panel.
         UserDefaults.standard.register(defaults: ["NSShowAppCentricOpenPanelInsteadOfUntitledFile": false])
+        DesignsFolder.install()
+        AgentServer.shared.updateForPreference()
     }
 
     var body: some Scene {
@@ -14,6 +25,10 @@ struct DesignerApp: App {
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands { DesignerCommands(); SearchCommands(); VersionHistoryCommands(); LibraryCommands() }
+
+        Settings {
+            AgentSettingsView()
+        }
     }
 }
 
@@ -21,6 +36,10 @@ struct DesignerCommands: Commands {
     @FocusedValue(\.editor) private var editor
 
     var body: some Commands {
+        CommandGroup(after: .saveItem) {
+            Button("Show Designs in Finder") { DesignsFolder.reveal() }
+        }
+
         CommandGroup(replacing: .importExport) {
             Button("Import…") { editor?.importFromPanel() }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
