@@ -72,8 +72,10 @@ extension CanvasView {
         case let .resizing(st):
             updateResize(st, page: page, shift: flags.contains(.shift), alt: flags.contains(.option), noSnap: flags.contains(.control),
                          constraints: !flags.contains(.command))
-        case let .rotating(st):
-            updateRotate(st, page: page, shift: flags.contains(.shift))
+        case var .rotating(st):
+            updateRotate(&st, page: page, shift: flags.contains(.shift))
+            gesture = .rotating(st)
+            updateCursor()
         case var .creating(st):
             updateCreate(&st, page: page, screen: screen, shift: flags.contains(.shift), alt: flags.contains(.option))
             gesture = .creating(st)
@@ -282,7 +284,7 @@ extension CanvasView {
         if let handle = handleHit(screen) {
             switch handle {
             case .resize: beginResize(handle, page: page)
-            case .rotate: beginRotate(page: page)
+            case let .rotate(x, y): beginRotate(page: page, cornerAngle: atan2(CGFloat(y), CGFloat(x)))
             }
             return
         }
@@ -544,7 +546,7 @@ extension CanvasView {
 
     // MARK: Rotate
 
-    private func beginRotate(page: CGPoint) {
+    private func beginRotate(page: CGPoint, cornerAngle: CGFloat) {
         guard let frame = selectionFrame() else { return }
         editor.beginGesture()
         let ids = editor.topLevelSelection
@@ -554,16 +556,18 @@ extension CanvasView {
             for d in editor.document.descendants(of: id) { originals[d] = editor.document.nodes[d] }
         }
         let a = atan2(page.y - frame.center.y, page.x - frame.center.x)
-        gesture = .rotating(.init(pivot: frame.center, startAngle: a, base: degrees(frame.rotation), ids: ids, originals: originals))
+        gesture = .rotating(.init(pivot: frame.center, startAngle: a, base: degrees(frame.rotation),
+                                  cornerAngle: cornerAngle, ids: ids, originals: originals))
     }
 
-    private func updateRotate(_ st: CanvasGesture.RotateState, page: CGPoint, shift: Bool) {
+    private func updateRotate(_ st: inout CanvasGesture.RotateState, page: CGPoint, shift: Bool) {
         let a = atan2(page.y - st.pivot.y, page.x - st.pivot.x)
         var delta = degrees(a - st.startAngle)
         if shift {
             let total = ((st.base + delta) / 15).rounded() * 15
             delta = total - st.base
         }
+        st.delta = delta
         rotationLabel = "\(formatNumber(normalizeDegrees(st.base + delta), decimals: 1))°"
         let originals = st.originals, pivot = st.pivot, ids = st.ids
         editor.updateInGesture(affecting: ids) { doc in
@@ -718,6 +722,10 @@ extension CanvasView {
 
     func updateCursor() {
         if case .panning = gesture { NSCursor.closedHand.set(); return }
+        if case let .rotating(st) = gesture {
+            Cursors.rotate(angle: st.cornerAngle + radians(st.base + st.delta)).set()
+            return
+        }
         if spaceHeld || editor.tool == .hand { NSCursor.openHand.set(); return }
         switch editor.tool {
         case .move:
@@ -1061,9 +1069,10 @@ enum Cursors {
     }
 
     static func rotate(angle: CGFloat) -> NSCursor {
-        let key = ((Int((angle / (.pi / 8)).rounded()) % 16) + 16) % 16
+        let degrees = angle * 180 / .pi
+        let key = ((Int(degrees.rounded()) % 360) + 360) % 360
         if let c = rotateCache[key] { return c }
-        let theta = CGFloat(key) * .pi / 8
+        let theta = CGFloat(key) * .pi / 180
         let image = NSImage(size: NSSize(width: 24, height: 24), flipped: true) { _ in
             let c = CGPoint(x: 12, y: 12)
             let path = NSBezierPath()

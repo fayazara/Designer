@@ -3,6 +3,7 @@ import AppKit
 struct PenDestination {
     let point: PathPoint
     let closes: Bool
+    var guides: [SnapGuide] = []
 }
 
 extension CanvasView {
@@ -25,11 +26,26 @@ extension CanvasView {
             return PenDestination(point: first, closes: true)
         }
         var p = camera.toPage(screen)
+        var guides: [SnapGuide] = []
         if flags.contains(.shift), let last = pen?.points.last {
             p = p.constrained45(from: last.p)
+        } else if !flags.contains(.control) {
+            (p, guides) = penSnapEngine().snapPoint(p, threshold: 6 / zoom)
         }
-        if editor.snapToPixels { p = p.rounded }
-        return PenDestination(point: PathPoint(p), closes: false)
+        if editor.snapToPixels && guides.isEmpty { p = p.rounded }
+        return PenDestination(point: PathPoint(p), closes: false, guides: guides)
+    }
+
+    /// Layers' edges and centres plus the anchors already placed, so new points line up with both.
+    func penSnapEngine() -> SnapEngine {
+        let cam = editor.camera, size = editor.viewportSize
+        let points = pen?.points.map(\.p) ?? []
+        let key = [cam.origin.x, cam.origin.y, cam.zoom, size.width, size.height] + points.flatMap { [$0.x, $0.y] }
+        if let cache = penSnapCache, cache.key == key { return cache.engine }
+        var engine = SnapEngine(editor: editor, excluding: [])
+        engine.addPoints(points)
+        penSnapCache = (key, engine)
+        return engine
     }
 
     func penDown(screen: CGPoint, flags: NSEvent.ModifierFlags, clickCount: Int) {
@@ -67,8 +83,14 @@ extension CanvasView {
         let index = closing ? 0 : count - 1
         guard var point = pen?.points[index] else { return }
         var end = page
+        guides = []
         if flags.contains(.shift) {
             end = end.constrained45(from: point.p)
+        } else if !flags.contains(.control),
+                  case let (snapped, g) = penSnapEngine().snapPoint(page, threshold: 6 / zoom), !g.isEmpty {
+            // Handles line up with layers and other anchors too.
+            end = snapped
+            guides = g
         } else if !flags.contains(.option) {
             // A small screen-space detent makes level tangents easy at any zoom.
             let d = (page - point.p) * zoom
@@ -140,6 +162,7 @@ extension CanvasView {
     func drawPen(_ ctx: CGContext) {
         let camera = editor.camera
         let target = penDestination
+        if let target, !target.closes { drawSnapGuides(ctx, target.guides) }
         guard let pen, let last = pen.points.last else {
             if let target { drawAnchor(camera.toScreen(target.point.p), in: ctx) }
             return

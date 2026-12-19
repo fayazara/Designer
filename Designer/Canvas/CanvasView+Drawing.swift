@@ -114,20 +114,7 @@ extension CanvasView {
 
         drawLayoutDrop(ctx)
 
-        // Snap guides
-        if !guides.isEmpty {
-            ctx.setStrokeColor(NSColor.systemPink.cgColor)
-            ctx.setLineWidth(1)
-            for g in guides {
-                let a = g.vertical ? CGPoint(x: g.position, y: g.start) : CGPoint(x: g.start, y: g.position)
-                let b = g.vertical ? CGPoint(x: g.position, y: g.end) : CGPoint(x: g.end, y: g.position)
-                let sa = editor.camera.toScreen(a), sb = editor.camera.toScreen(b)
-                ctx.move(to: CGPoint(x: round(sa.x) + 0.5, y: round(sa.y) + 0.5))
-                ctx.addLine(to: CGPoint(x: round(sb.x) + 0.5, y: round(sb.y) + 0.5))
-                ctx.strokePath()
-                for p in [sa, sb] { drawCross(at: p, ctx) }
-            }
-        }
+        drawSnapGuides(ctx, guides)
 
         if editor.tool == .pen { drawPen(ctx) }
 
@@ -204,6 +191,43 @@ extension CanvasView {
         ctx.setStrokeColor(accent)
         ctx.setLineWidth(1.25)
         ctx.strokeEllipse(in: r)
+    }
+
+    /// Alignment lines with a cross on every aligned point, and spacing indicators with their gap.
+    func drawSnapGuides(_ ctx: CGContext, _ guides: [SnapGuide]) {
+        guard !guides.isEmpty else { return }
+        let cam = editor.camera
+        ctx.saveGState()
+        ctx.setStrokeColor(NSColor.systemPink.cgColor)
+        ctx.setLineWidth(1 / backingScale)
+        var labels: [(CGPoint, String)] = []
+        for g in guides {
+            func screen(_ along: CGFloat) -> CGPoint {
+                let s = cam.toScreen(g.vertical ? CGPoint(x: g.position, y: along) : CGPoint(x: along, y: g.position))
+                return CGPoint(x: pixelAligned(s.x), y: pixelAligned(s.y))
+            }
+            let a = screen(g.start), b = screen(g.end)
+            ctx.move(to: a); ctx.addLine(to: b)
+            if let gap = g.gap {
+                // End caps across the measurement, like ⌥ measuring.
+                let cap: CGFloat = 3.5
+                for p in [a, b] {
+                    if g.vertical { ctx.move(to: CGPoint(x: p.x - cap, y: p.y)); ctx.addLine(to: CGPoint(x: p.x + cap, y: p.y)) }
+                    else { ctx.move(to: CGPoint(x: p.x, y: p.y - cap)); ctx.addLine(to: CGPoint(x: p.x, y: p.y + cap)) }
+                }
+                ctx.strokePath()
+                labels.append((CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), formatNumber(Double(gap))))
+            } else {
+                ctx.strokePath()
+                var seen: [CGFloat] = []
+                for m in g.marks.isEmpty ? [g.start, g.end] : g.marks where !seen.contains(where: { abs($0 - m) < 0.01 }) {
+                    seen.append(m)
+                    drawCross(at: screen(m), ctx)
+                }
+            }
+        }
+        ctx.restoreGState()
+        for (p, text) in labels { drawPinkPill(text, centered: true, at: p, ctx) }
     }
 
     private func drawCross(at p: CGPoint, _ ctx: CGContext) {

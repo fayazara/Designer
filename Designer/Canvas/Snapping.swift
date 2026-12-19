@@ -6,6 +6,10 @@ struct SnapGuide {
     var position: CGFloat
     var start: CGFloat
     var end: CGFloat
+    /// Where aligned corners, edge ends and centres sit along the line; drawn as small crosses.
+    var marks: [CGFloat] = []
+    /// Set for a spacing indicator: the gap it measures, drawn with end caps and a label.
+    var gap: CGFloat? = nil
 }
 
 /// Smart-guide snapping against the edges and centres of nearby layers. Candidate boxes are
@@ -18,6 +22,8 @@ struct SnapEngine {
     /// Column and row edges of frames with layout grids. Unlike ruler guides they only attract
     /// layers that overlap their frame.
     private(set) var gridTargets: [GridTarget] = []
+    /// Layers that share a parent with the moving ones, for equal-spacing snaps.
+    private(set) var siblings: [CGRect] = []
 
     struct GridTarget: Equatable {
         var frame: CGRect
@@ -50,7 +56,20 @@ struct SnapEngine {
             if !lines.xs.isEmpty || !lines.ys.isEmpty { gridTargets.append(GridTarget(frame: f.rect, xs: lines.xs, ys: lines.ys)) }
         }
         for g in editor.snappableGuides { if g.vertical { guideXs.append(g.position) } else { guideYs.append(g.position) } }
+        // Neighbours for spacing: the moving layers' siblings (or the page's top-level layers).
+        if let first = excluding.first(where: { doc.nodes[$0] != nil }) {
+            let parent = doc.nodes[first]?.parentID
+            let ids = parent.flatMap { doc.nodes[$0]?.childIDs } ?? editor.currentPage.rootIDs
+            siblings = ids.compactMap { id in
+                guard !excluded.contains(id), let n = doc.nodes[id], n.isVisible else { return nil }
+                let b = n.aabb
+                return b.intersects(visible) ? b : nil
+            }
+        }
     }
+
+    /// For tests: neighbours for equal-spacing snaps.
+    mutating func setSiblings(_ rects: [CGRect]) { siblings = rects }
 
     /// For tests: a frame's grid lines as snap targets.
     mutating func addGridTarget(_ target: GridTarget) { gridTargets.append(target) }
@@ -62,7 +81,8 @@ struct SnapEngine {
 
     /// Snaps a moving box. `xs`/`ys` choose which of the box's edges participate
     /// (0 = min, 1 = mid, 2 = max).
-    func snap(_ box: CGRect, threshold: CGFloat, xs: [Int] = [0, 1, 2], ys: [Int] = [0, 1, 2]) -> (dx: CGFloat, dy: CGFloat, guides: [SnapGuide]) {
+    func snap(_ box: CGRect, threshold: CGFloat, xs: [Int] = [0, 1, 2], ys: [Int] = [0, 1, 2],
+              spacing: Bool = true) -> (dx: CGFloat, dy: CGFloat, guides: [SnapGuide]) {
         func edges(_ r: CGRect, _ vertical: Bool) -> [CGFloat] { vertical ? [r.minX, r.midX, r.maxX] : [r.minY, r.midY, r.maxY] }
         let bx = edges(box, true), by = edges(box, false)
         var bestX: CGFloat?, bestY: CGFloat?
@@ -106,12 +126,98 @@ struct SnapEngine {
                 }
             }
         }
+        // Equal spacing wins only when it's strictly closer than an alignment snap.
+        var gapX: CGFloat?, gapY: CGFloat?
+        if spacing && box.width > 0 && box.height > 0 {
+            if !xs.isEmpty, let d = spacingSnap(box, horizontal: true, threshold: threshold),
+               bestX == nil || abs(d) < abs(bestX!) - 0.01 { bestX = d; gapX = d }
+            if !ys.isEmpty, let d = spacingSnap(box, horizontal: false, threshold: threshold),
+               bestY == nil || abs(d) < abs(bestY!) - 0.01 { bestY = d; gapY = d }
+        }
         let dx = bestX ?? 0, dy = bestY ?? 0
         let snapped = box.offsetBy(dx: dx, dy: dy)
         var guides: [SnapGuide] = []
-        if bestX != nil { guides += self.guides(for: snapped, vertical: true, which: xs) }
-        if bestY != nil { guides += self.guides(for: snapped, vertical: false, which: ys) }
+        if bestX != nil { guides += gapX != nil ? spacingGuides(for: snapped, horizontal: true)
+                                                 : self.guides(for: snapped, vertical: true, which: xs) }
+        if bestY != nil { guides += gapY != nil ? spacingGuides(for: snapped, horizontal: false)
+                                                 : self.guides(for: snapped, vertical: false, which: ys) }
         return (dx, dy, guides)
+    }
+
+    // MARK: Equal spacing
+
+    /// Siblings level with `box` across the axis being spaced (same row for horizontal spacing).
+    private func neighbours(of box: CGRect, horizontal: Bool) -> [CGRect] {
+        siblings.filter { b in
+            !b.contains(box) && !box.contains(b) && (horizontal
+                ? b.maxY > box.minY && b.minY < box.maxY
+                : b.maxX > box.minX && b.minX < box.maxX)
+        }
+    }
+
+    private func lo(_ r: CGRect, _ h: Bool) -> CGFloat { h ? r.minX : r.minY }
+    private func hi(_ r: CGRect, _ h: Bool) -> CGFloat { h ? r.maxX : r.maxY }
+
+    /// Gaps between neighbouring siblings that sit level with each other, each with its pair.
+    private func existingGaps(_ rects: [CGRect], horizontal h: Bool) -> [(a: CGRect, b: CGRect, gap: CGFloat)] {
+        let sorted = rects.sorted { lo($0, h) < lo($1, h) }
+        var out: [(CGRect, CGRect, CGFloat)] = []
+        for (i, a) in sorted.enumerated() {
+            // The nearest following rect that overlaps `a` across the axis and doesn't overlap along it.
+            let next = sorted[(i + 1)...].filter { b in
+                lo(b, h) >= hi(a, h) && (h ? b.maxY > a.minY && b.minY < a.maxY : b.maxX > a.minX && b.minX < a.maxX)
+            }.min { lo($0, h) < lo($1, h) }
+            if let b = next, lo(b, h) - hi(a, h) > 0.01 { out.append((a, b, lo(b, h) - hi(a, h))) }
+        }
+        return out
+    }
+
+    /// The offset that gives `box` equal spacing with its neighbours, if one is within `threshold`.
+    private func spacingSnap(_ box: CGRect, horizontal h: Bool, threshold: CGFloat) -> CGFloat? {
+        let ns = neighbours(of: box, horizontal: h)
+        guard !ns.isEmpty else { return nil }
+        let before = ns.filter { hi($0, h) <= lo(box, h) + threshold }.max { hi($0, h) < hi($1, h) }
+        let after = ns.filter { lo($0, h) >= hi(box, h) - threshold }.min { lo($0, h) < lo($1, h) }
+        let size = h ? box.width : box.height
+        var best: CGFloat?
+        func consider(_ d: CGFloat) {
+            if abs(d) < threshold, best == nil || abs(d) < abs(best!) { best = d }
+        }
+        // Centred between the two nearest neighbours.
+        if let a = before, let b = after, lo(b, h) - hi(a, h) > size {
+            consider((hi(a, h) + lo(b, h) - size) / 2 - lo(box, h))
+        }
+        // Repeating a gap that already exists between siblings in this row.
+        let gaps = existingGaps(ns, horizontal: h)
+        for g in gaps {
+            if let a = before { consider(hi(a, h) + g.gap - lo(box, h)) }
+            if let b = after { consider(lo(b, h) - g.gap - hi(box, h)) }
+        }
+        return best
+    }
+
+    /// Spacing indicators for a box that has snapped to an equal gap: its own gaps to the nearest
+    /// neighbours, plus every sibling gap of the same size in the row.
+    private func spacingGuides(for box: CGRect, horizontal h: Bool) -> [SnapGuide] {
+        let ns = neighbours(of: box, horizontal: h)
+        let before = ns.filter { hi($0, h) <= lo(box, h) + 0.5 }.max { hi($0, h) < hi($1, h) }
+        let after = ns.filter { lo($0, h) >= hi(box, h) - 0.5 }.min { lo($0, h) < lo($1, h) }
+        var own: [(CGRect, CGRect, CGFloat)] = []
+        if let a = before { own.append((a, box, lo(box, h) - hi(a, h))) }
+        if let b = after { own.append((box, b, lo(b, h) - hi(box, h))) }
+        var all = own
+        for g in existingGaps(ns, horizontal: h) where own.contains(where: { abs($0.2 - g.gap) < 0.5 }) {
+            // Skip the pair the box now sits between: it's been split into the box's own gaps.
+            if let a = before, let b = after, g.a == a, g.b == b { continue }
+            all.append((g.a, g.b, g.gap))
+        }
+        var guides: [SnapGuide] = []
+        for (a, b, gap) in all where gap > 0.01 && own.contains(where: { abs($0.2 - gap) < 0.5 }) {
+            // Measure across the middle of the overlap between the pair.
+            let o0 = max(h ? a.minY : a.minX, h ? b.minY : b.minX), o1 = min(h ? a.maxY : a.maxX, h ? b.maxY : b.maxX)
+            guides.append(SnapGuide(vertical: !h, position: (o0 + o1) / 2, start: hi(a, h), end: lo(b, h), gap: gap))
+        }
+        return guides
     }
 
     func snapPoint(_ p: CGPoint, threshold: CGFloat) -> (CGPoint, [SnapGuide]) {
@@ -127,12 +233,19 @@ struct SnapEngine {
             var lo = vertical ? box.minY : box.minX
             var hi = vertical ? box.maxY : box.maxX
             var matched = false
+            // Points along the line: ends of an aligned edge, or the middle for a centre.
+            func marks(_ r: CGRect, edge: Int) -> [CGFloat] {
+                let a = vertical ? r.minY : r.minX, m = vertical ? r.midY : r.midX, z = vertical ? r.maxY : r.maxX
+                return edge == 1 ? [m] : (a == z ? [a] : [a, z])
+            }
+            var points = marks(box, edge: i)
             for b in boxes {
                 let e = vertical ? [b.minX, b.midX, b.maxX] : [b.minY, b.midY, b.maxY]
-                if e.contains(where: { abs($0 - v) < 0.5 }) {
+                if let j = e.firstIndex(where: { abs($0 - v) < 0.5 }) {
                     matched = true
                     lo = min(lo, vertical ? b.minY : b.minX)
                     hi = max(hi, vertical ? b.maxY : b.maxX)
+                    points += marks(b, edge: j)
                 }
             }
             for t in gridTargets where t.attracts(box, slack: 0.5) {
@@ -142,7 +255,7 @@ struct SnapEngine {
                     hi = max(hi, vertical ? t.frame.maxY : t.frame.maxX)
                 }
             }
-            if matched { result.append(SnapGuide(vertical: vertical, position: v, start: lo, end: hi)) }
+            if matched { result.append(SnapGuide(vertical: vertical, position: v, start: lo, end: hi, marks: points)) }
         }
         return result
     }

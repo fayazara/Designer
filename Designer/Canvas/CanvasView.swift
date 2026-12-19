@@ -81,6 +81,9 @@ enum CanvasGesture {
         var pivot: CGPoint
         var startAngle: CGFloat
         var base: Double
+        /// Direction of the grabbed corner in the frame's unrotated space.
+        var cornerAngle: CGFloat
+        var delta: Double = 0
         var ids: [UUID]
         var originals: [UUID: Node]
     }
@@ -141,6 +144,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         didSet {
             let count = pen?.points.count ?? 0
             if editor.penPointCount != count { editor.penPointCount = count }
+            if pen == nil { penSnapCache = nil }
         }
     }
     var guides: [SnapGuide] = []
@@ -149,6 +153,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var marqueeRect: CGRect?
     var pencilPoints: [CGPoint] = []
     var penPointer: CGPoint?
+    /// Snap targets for the pen: layers plus the anchors placed so far. Rebuilt when either changes.
+    var penSnapCache: (key: [CGFloat], engine: SnapEngine)?
     var penFlags: NSEvent.ModifierFlags = []
     var pathHover: PathHover?
     var pathControlHover: PathControl?
