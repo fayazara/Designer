@@ -198,7 +198,10 @@ final class Editor {
     }
 
     init(document: DesignDocument = DesignDocument()) {
-        self.document = document
+        // Bring instances in line with their mains (and detach orphans) once, on open.
+        var opened = document
+        Components.sync(&opened)
+        self.document = opened
         currentPageID = document.pages[0].id
     }
 
@@ -251,12 +254,18 @@ final class Editor {
         page.rootIDs = []
         perform("Duplicate Page") { doc in
             doc.pages.insert(page, at: i + 1)
+            var idMap: [UUID: UUID] = [:]
+            var cloned: [UUID] = []
             for r in roots {
                 guard let clone = doc.cloneSubtree(r) else { continue }
                 for n in clone.nodes { doc.nodes[n.id] = n }
                 doc.nodes[clone.root]?.parentID = nil
                 doc.pages[i + 1].rootIDs.append(clone.root)
+                idMap.merge(clone.idMap) { a, _ in a }
+                cloned += clone.nodes.map(\.id)
             }
+            // Copied instances follow their copied mains, so the new page stands on its own.
+            Components.remapLinks(in: &doc, nodes: cloned, map: idMap)
         }
         selectPage(page.id)
     }
@@ -319,11 +328,33 @@ final class Editor {
     /// One undoable step.
     func perform(_ name: String, structure: Bool = true, _ body: (inout DesignDocument) -> Void) {
         let before = snapshot()
+        let mirrored = Components.mirroredLayers(nil, in: document)
         body(&document)
+        let comp = componentPass(ids: nil, mirrored: mirrored)
         relayout(nil)
         coalesce = nil
         registerUndo(before, name: name)
-        changed(structure: structure)
+        changed(structure: structure || comp.structural)
+    }
+
+    /// After an edit: notes what an instance's layers now override, then rewrites the instances
+    /// of every main component the edit touched (all of them when `ids` is nil).
+    private func componentPass(ids: [UUID]?, mirrored: [UUID: Node]) -> Components.SyncResult {
+        if !mirrored.isEmpty { Components.recordOverrides(in: &document, before: mirrored) }
+        var mains: Set<UUID>?
+        if let ids {
+            var set = Set<UUID>()
+            for id in ids { if let m = Components.main(containing: id, in: document) { set.insert(m) } }
+            guard !set.isEmpty else { return Components.SyncResult() }
+            mains = set
+        }
+        return Components.sync(&document, mains: mains)
+    }
+
+    /// The ids to re-lay out: the edited ones plus every layer of the instances that were rewritten.
+    private func layoutIDs(_ ids: [UUID]?, _ comp: Components.SyncResult) -> [UUID]? {
+        guard let ids else { return nil }
+        return comp.touched.isEmpty ? ids : ids + comp.touched.flatMap { [$0] + document.descendants(of: $0) }
     }
 
     /// Re-runs auto layout for what `ids` touched (nil: every auto-layout frame). Every edit
@@ -345,6 +376,7 @@ final class Editor {
     /// used by colour wells, sliders and scrubbing.
     func performCoalesced(key: String, name: String, structure: Bool = false, affecting ids: [UUID]? = nil, _ body: (inout DesignDocument) -> Void) {
         let old = footprints(layoutScope(ids))
+        let mirrored = Components.mirroredLayers(ids ?? [], in: document)
         let now = Date()
         if let c = coalesce, c.key == key, now.timeIntervalSince(c.time) < 1.0 {
             body(&document)
@@ -353,9 +385,11 @@ final class Editor {
             body(&document)
             registerUndo(before, name: name)
         }
-        relayout(ids)
+        let comp = componentPass(ids: ids, mirrored: mirrored)
+        relayout(layoutIDs(ids, comp))
         coalesce = (key, now)
-        changed(structure: structure, affected: layoutScope(ids), before: old)
+        if comp.touched.isEmpty { changed(structure: structure || comp.structural, affected: layoutScope(ids), before: old) }
+        else { changed(structure: structure || comp.structural) }
     }
 
     func beginGesture() {
@@ -368,9 +402,12 @@ final class Editor {
     /// Mutates without registering undo; must be bracketed by begin/endGesture.
     func updateInGesture(structure: Bool = false, affecting ids: [UUID]? = nil, _ body: (inout DesignDocument) -> Void) {
         let old = footprints(layoutScope(ids))
+        let mirrored = Components.mirroredLayers(ids ?? [], in: document)
         body(&document)
-        relayout(ids)
-        changed(structure: structure, affected: layoutScope(ids), before: old)
+        let comp = componentPass(ids: ids, mirrored: mirrored)
+        relayout(layoutIDs(ids, comp))
+        if comp.touched.isEmpty { changed(structure: structure || comp.structural, affected: layoutScope(ids), before: old) }
+        else { changed(structure: structure || comp.structural) }
     }
 
     func endGesture(_ name: String, structure: Bool = true) {

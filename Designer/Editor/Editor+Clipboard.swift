@@ -124,6 +124,9 @@ extension Editor {
             n.remapAssets(assetMap)
             nodes[n.id] = n
         }
+        // Pasting a main component next to its original makes an instance; links to mains that
+        // travel with the paste follow the copies.
+        Components.adaptPaste(&nodes, payload: payload, idMap: map, in: document)
         let roots = payload.roots.compactMap { map[$0] }
         let rootBoxes = roots.compactMap { nodes[$0]?.aabb }
         guard let box = CGRect.union(rootBoxes) else { return }
@@ -131,7 +134,9 @@ extension Editor {
         // Target: into a selected frame, otherwise the page. Keep the original position when it
         // is on screen; otherwise drop the paste in the middle of the viewport.
         var parent: UUID?
-        if selection.count == 1, let s = selection.first, let sn = document.nodes[s], sn.kind == .frame {
+        if selection.count == 1, let s = selection.first, let sn = document.nodes[s], sn.kind == .frame,
+           // Components don't paste into their own main (that would nest them in themselves).
+           !(Components.main(containing: s, in: document) != nil && payload.nodes.contains { $0.isMainComponent || $0.isInstance }) {
             parent = s
         }
         var offset = CGPoint.zero

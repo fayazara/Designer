@@ -232,12 +232,14 @@ nonisolated struct DesignDocument: Codable, Sendable {
     }
 
     /// A deep copy of the subtree with fresh IDs. Returns the new root and all copied nodes.
-    func cloneSubtree(_ id: UUID) -> (root: UUID, nodes: [Node])? {
+    func cloneSubtree(_ id: UUID) -> (root: UUID, nodes: [Node], idMap: [UUID: UUID])? {
         guard nodes[id] != nil else { return nil }
         var out: [Node] = []
+        var idMap: [UUID: UUID] = [:]
         func copy(_ i: UUID, parent: UUID?) -> UUID {
             var n = nodes[i]!
             n.id = UUID()
+            idMap[i] = n.id
             n.parentID = parent
             let oldChildren = n.childIDs
             n.childIDs = []
@@ -247,6 +249,6 @@ nonisolated struct DesignDocument: Codable, Sendable {
             return n.id
         }
         let root = copy(id, parent: nodes[id]?.parentID)
-        return (root, out)
+        return (root, out, idMap)
     }
 }

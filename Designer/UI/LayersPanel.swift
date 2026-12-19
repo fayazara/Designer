@@ -18,6 +18,7 @@ struct LayerRowModel: Identifiable, Equatable {
     var isMask = false
     var isMasked = false
     var layoutDirection: LayoutDirection?
+    var component: ComponentRole = .none
 }
 
 extension Editor {
@@ -38,7 +39,8 @@ extension Editor {
                                           isExpanded: open, isVisible: n.isVisible && !parentHidden, isLocked: n.isLocked,
                                           isSelected: isSel, inSelectedParent: parentSelected,
                                           isMask: n.isMask == true, isMasked: masked.contains(id),
-                                          layoutDirection: n.autoLayout?.direction))
+                                          layoutDirection: n.autoLayout?.direction,
+                                          component: n.isMainComponent ? .main : n.isInstance ? .instance : .none))
                 if open { walk(n.childIDs, depth: depth + 1, parentSelected: parentSelected || isSel, parentHidden: parentHidden || !n.isVisible) }
             }
         }
@@ -55,6 +57,7 @@ struct LayersPanel: View {
         VStack(spacing: 0) {
             PagesSection(editor: editor, expanded: $pagesExpanded)
             Rectangle().fill(DS.hairline).frame(height: 0.5).padding(.horizontal, DS.lg)
+            ComponentsListSection(editor: editor)
             HStack {
                 Text("Layers").font(DS.sectionFont).foregroundStyle(DS.secondary)
                 Spacer()
@@ -248,8 +251,8 @@ private struct LayerRow: View {
                 }
             }
             // Auto-layout frames show their stacking direction instead of the plain frame icon.
-            Image(icon: row.isMask ? "square.on.circle" : row.layoutDirection == nil ? row.symbol : "rectangle.split.3x1")
-                .rotationEffect(.degrees(row.layoutDirection == .vertical && !row.isMask ? 90 : 0))
+            Image(icon: row.component == .main ? "diamond.fill" : row.component == .instance ? "diamond" : row.isMask ? "square.on.circle" : row.layoutDirection == nil ? row.symbol : "rectangle.split.3x1")
+                .rotationEffect(.degrees(row.layoutDirection == .vertical && !row.isMask && row.component == .none ? 90 : 0))
                 .font(.system(size: 11, weight: row.kind == .frame ? .semibold : .medium))
                 .foregroundStyle(selected ? Color.white.opacity(0.9) : row.isVisible ? DS.secondary : DS.tertiary)
                 .frame(width: 16)
@@ -358,6 +361,12 @@ private struct LayerRow: View {
         Button("Bring to Front") { editor.selection = [row.id]; editor.arrange(.front) }
         Button("Send to Back") { editor.selection = [row.id]; editor.arrange(.back) }
         Divider()
+        if row.component == .instance {
+            Button("Go to Main Component") { editor.selection = [row.id]; editor.goToMainComponent() }
+            Button("Reset All Overrides") { editor.selection = [row.id]; editor.resetAllOverrides() }
+            Button("Detach Instance") { editor.selection = [row.id]; editor.detachInstance() }
+            Divider()
+        }
         Button("Zoom to Layer") { editor.selection = [row.id]; editor.zoomToSelection() }
         Button("Delete", role: .destructive) { editor.selection = [row.id]; editor.deleteSelection() }
     }

@@ -28,6 +28,7 @@ struct InspectorPanel: View {
                         PathPointSection(editor: editor)
                     }
                     AlignSection(editor: editor, count: nodes.count)
+                    ComponentSection(editor: editor, nodes: nodes)
                     LayoutSection(editor: editor, nodes: nodes)
                     if editor.selectionHasConstraints { ConstraintsSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .frame }) { AutoLayoutSection(editor: editor, nodes: nodes) }

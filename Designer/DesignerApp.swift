@@ -48,6 +48,21 @@ struct DesignerCommands: Commands {
                 .keyboardShortcut("m", modifiers: [.control, .command])
                 .disabled(editor?.selection.isEmpty ?? true)
             Divider()
+            Menu("Component") {
+                Button("Create Component") { editor?.createComponent() }
+                    .keyboardShortcut("k", modifiers: [.option, .command])
+                    .disabled(!(editor?.canCreateComponent ?? false))
+                Button("Create Instance") { editor?.createInstancesOfSelection() }
+                    .disabled(editor?.selectedMainComponents.isEmpty ?? true)
+                Button("Go to Main Component") { editor?.goToMainComponent() }
+                    .disabled(!(editor?.canDetachInstance ?? false))
+                Button("Reset All Overrides") { editor?.resetAllOverrides() }
+                    .disabled(!(editor?.canDetachInstance ?? false))
+                Button("Detach Instance") { editor?.detachInstance() }
+                    .keyboardShortcut("b", modifiers: [.option, .command])
+                    .disabled(!(editor?.canDetachInstance ?? false))
+            }
+            Divider()
             Menu("Boolean") {
                 Button("Union") { editor?.applyBoolean(.union) }
                     .keyboardShortcut("u", modifiers: [.option, .shift])

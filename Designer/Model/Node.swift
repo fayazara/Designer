@@ -466,6 +466,15 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     /// How this node follows its parent frame when the frame is resized; nil is Left / Top.
     var constraints: NodeConstraints?
 
+    /// Components (see Components.swift). A main component is a frame flagged `isComponent`; an
+    /// instance is a frame with `componentID` whose layers mirror the main's and carry
+    /// `sourceID`s pointing at the main's layers. All optional so older documents decode.
+    var isComponent: Bool?
+    var componentID: UUID?
+    var sourceID: UUID?
+    var overrides: [OverrideKey]?
+    var syncedMainSize: CGSize?
+
     init(kind: NodeKind, name: String, rect: CGRect) {
         self.kind = kind
         self.name = name

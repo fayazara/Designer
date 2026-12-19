@@ -79,7 +79,8 @@ extension Editor {
         guard let chain = hitChain(at: p, tolerance: 4 / camera.zoom) else { return nil }
         if deep { return chain.last }
         var i = 0
-        if chain.count > 1, document.nodes[chain[0]]?.kind == .frame { i = 1 }
+        // Main components and instances are selected as a whole; plain root frames are transparent.
+        if chain.count > 1, document.nodes[chain[0]]?.kind == .frame, document.nodes[chain[0]]?.isComponentLike != true { i = 1 }
         var entered = Set<UUID>()
         for s in selection {
             entered.insert(s)
@@ -103,7 +104,7 @@ extension Editor {
 
     func isRootFrame(_ id: UUID) -> Bool {
         guard let n = document.nodes[id] else { return false }
-        return n.kind == .frame && n.parentID == nil
+        return n.kind == .frame && n.parentID == nil && !n.isComponentLike
     }
 
     /// Normalises a path node so its bounds hug the path again without moving it on the page.

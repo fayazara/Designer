@@ -183,7 +183,8 @@ extension Editor {
                 }
                 doc.nodes[id] = n
             }
-            for c in n.childIDs { apply(c) }
+            // An instance's layers follow its main, not its size.
+            if !n.isInstance { for c in n.childIDs { apply(c) } }
         }
         for id in ids { apply(id) }
         for g in groups.reversed() { doc.fitGroup(g) }
@@ -263,7 +264,7 @@ extension Editor {
             }
             if n.kind == .group { groups.append(id) }
             doc.nodes[id] = n
-            for child in n.childIDs { apply(child) }
+            if !n.isInstance { for child in n.childIDs { apply(child) } }
         }
         for id in ids { apply(id) }
         for g in groups.reversed() { doc.fitGroup(g) }
@@ -286,8 +287,14 @@ extension Editor {
     func deleteSelection() {
         let ids = topLevelSelection
         guard !ids.isEmpty else { return }
-        perform("Delete") { doc in for id in ids { doc.delete(id) } }
-        selection = []
+        // Layers of an instance mirror the main, so deleting one hides it instead.
+        let mirrored = Set(ids.filter { document.nodes[$0]?.isInstanceLayer == true })
+        perform(mirrored.isEmpty ? "Delete" : "Delete (Hide in Instance)") { doc in
+            for id in ids {
+                if mirrored.contains(id) { doc.nodes[id]?.isVisible = false } else { doc.delete(id) }
+            }
+        }
+        selection = mirrored
     }
 
     /// Copies the given nodes in place, each directly above its original. Returns the new IDs.
@@ -301,6 +308,8 @@ extension Editor {
                 let parent = doc.nodes[id]?.parentID
                 let index = (doc.siblings(of: id).firstIndex(of: id) ?? 0) + 1
                 for n in clone.nodes { doc.nodes[n.id] = n }
+                // Duplicating a main component makes an instance of it.
+                Components.instantiateClonedMains(original: id, clone: clone.root, in: &doc)
                 doc.insert(doc.nodes[clone.root]!, parent: parent, pageIndex: pi, at: index)
                 newIDs.append(clone.root)
             }
@@ -332,7 +341,7 @@ extension Editor {
     func groupSelection() { wrapSelection(kind: .group) }
     func frameSelection() { wrapSelection(kind: .frame) }
 
-    private func wrapSelection(kind: NodeKind) {
+    func wrapSelection(kind: NodeKind, component: Bool = false) {
         let ids = document.sortedByZ(topLevelSelection)
         guard let first = ids.last, let box = CGRect.union(ids.compactMap { document.nodes[$0]?.aabb }) else { return }
         // Parent the wrapper where the top-most selected node lives.
@@ -340,8 +349,12 @@ extension Editor {
         let pi = pageIndex
         var wrapper = kind == .group ? Node(kind: .group, name: nextName(for: .group), rect: box) : makeNode(.frame, rect: box.integral)
         if kind == .frame { wrapper.fills = [] }
+        if component {
+            wrapper.isComponent = true
+            wrapper.name = nextComponentName()
+        }
         let wrapperID = wrapper.id
-        perform(kind == .group ? "Group" : "Frame Selection") { doc in
+        perform(component ? "Create Component" : kind == .group ? "Group" : "Frame Selection") { doc in
             let index = doc.siblings(of: first).firstIndex(of: first).map { $0 + 1 }
             doc.insert(wrapper, parent: parent, pageIndex: pi, at: index)
             for id in ids { doc.move(id, toParent: wrapperID, pageIndex: pi, at: nil) }

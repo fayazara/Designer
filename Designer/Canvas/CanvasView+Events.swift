@@ -959,6 +959,12 @@ extension CanvasView {
         menu.addItem(.separator())
         add("Group Selection", "g") { [weak self] in self?.editor.groupSelection() }
         add("Frame Selection", "g", [.command, .option]) { [weak self] in self?.editor.frameSelection() }
+        if editor.canCreateComponent { add("Create Component", "k", [.command, .option]) { [weak self] in self?.editor.createComponent() } }
+        if editor.canDetachInstance {
+            add("Go to Main Component") { [weak self] in self?.editor.goToMainComponent() }
+            add("Reset All Overrides") { [weak self] in self?.editor.resetAllOverrides() }
+            add("Detach Instance", "b", [.command, .option]) { [weak self] in self?.editor.detachInstance() }
+        }
         add("Add Auto Layout", "a", .shift) { [weak self] in self?.editor.addAutoLayout() }
         if editor.selectedNodes.contains(where: { $0.isAutoLayoutFrame }) {
             add("Remove Auto Layout", "a", [.shift, .option]) { [weak self] in self?.editor.removeAutoLayout() }

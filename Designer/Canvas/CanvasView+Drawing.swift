@@ -228,7 +228,8 @@ extension CanvasView {
 
     func frameTitleRect(_ n: Node) -> CGRect {
         let r = editor.camera.toScreen(n.aabb)
-        let width = min(max(r.width, 20), (n.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).width + 4)
+        let icon: CGFloat = n.isComponentLike ? 13 : 0
+        let width = min(max(r.width, 20), (n.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).width + 4 + icon)
         return CGRect(x: r.minX, y: r.minY - 18, width: width, height: 16)
     }
 
@@ -243,7 +244,20 @@ extension CanvasView {
             let para = NSMutableParagraphStyle()
             para.lineBreakMode = .byTruncatingTail
             let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: color, .paragraphStyle: para]
-            (n.name as NSString).draw(with: CGRect(x: rect.minX, y: rect.minY, width: max(rect.width, 20), height: 14), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+            var textX = rect.minX
+            if n.isComponentLike {
+                // A small diamond: filled for a main component, outlined for an instance.
+                let d = CGPath(rect: CGRect(x: -3, y: -3, width: 6, height: 6), transform: nil)
+                ctx.saveGState()
+                ctx.translateBy(x: rect.minX + 4, y: rect.minY + 7)
+                ctx.rotate(by: .pi / 4)
+                ctx.addPath(d)
+                if n.isMainComponent { ctx.setFillColor(color.cgColor); ctx.fillPath() }
+                else { ctx.setStrokeColor(color.cgColor); ctx.setLineWidth(1); ctx.strokePath() }
+                ctx.restoreGState()
+                textX += 13
+            }
+            (n.name as NSString).draw(with: CGRect(x: textX, y: rect.minY, width: max(rect.width - (textX - rect.minX), 20), height: 14), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
         }
     }
 }
