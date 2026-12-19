@@ -332,9 +332,29 @@ final class Editor {
         body(&document)
         let comp = componentPass(ids: nil, mirrored: mirrored)
         relayout(nil)
+        discardUnusedAssets()
         coalesce = nil
         registerUndo(before, name: name)
         changed(structure: structure || comp.structural)
+    }
+
+    // Run only at discrete edits, never on each drag or camera frame. The
+    // pre-edit snapshot keeps original bytes alive for Undo, not decoded pixels.
+    private func discardUnusedAssets() {
+        guard !document.assets.isEmpty else { return }
+        var unused = Set(document.assets.keys)
+        for node in document.nodes.values {
+            if let ref = node.imageRef { unused.remove(ref) }
+            // A fill switched to solid can still be switched back to its image.
+            for fill in node.fills {
+                if let ref = fill.imageRef { unused.remove(ref) }
+            }
+            if unused.isEmpty { return }
+        }
+        for ref in unused {
+            document.assets.removeValue(forKey: ref)
+            ImageCache.remove(ref)
+        }
     }
 
     /// After an edit: notes what an instance's layers now override, then rewrites the instances
@@ -439,6 +459,7 @@ final class Editor {
         commitTextEditing()
         let current = snapshot()
         registerUndo(current, name: name)
+        for ref in document.assets.keys where snap.document.assets[ref] == nil { ImageCache.remove(ref) }
         document = snap.document
         if document.pageIndex(of: snap.pageID) != nil { currentPageID = snap.pageID }
         selection = snap.selection.filter { document.nodes[$0] != nil }

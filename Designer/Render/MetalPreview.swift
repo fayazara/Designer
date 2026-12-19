@@ -68,6 +68,7 @@ final class MetalPreview {
     private var cache: [PreviewTile: Entry] = [:]
     private var scale: CGFloat?
     private var generation = 0
+    private var checkAssets = false
     private var background: RGBA?
     private var page: UUID?
     private var hidden: UUID?
@@ -100,6 +101,7 @@ final class MetalPreview {
 
     func invalidate(_ regions: [CGRect]? = nil) {
         guard let regions, regions.count < 128 else {
+            checkAssets = true
             cache.removeAll()
             byteCount = 0
             return
@@ -112,7 +114,7 @@ final class MetalPreview {
     // Prepare the next resolution a tile at a time while the previous level
     // remains visible. Swap only once the full viewport is ready.
     func prepareResolution(_ frame: PreviewFrame) -> Bool {
-        guard scale != frame.pixelsPerPoint else { return false }
+        guard !frame.document.pages[frame.page].rootIDs.isEmpty, scale != frame.pixelsPerPoint else { return false }
         let keys = PreviewTile.covering(frame.bounds, scale: frame.pixelsPerPoint)
         guard keys.count * 2 * 1024 * 1024 < budget,
               let key = keys.first(where: { cache[$0] == nil }) else { return false }
@@ -210,6 +212,27 @@ final class MetalPreview {
             background = frame.background
             hidden = frame.hidden
         }
+        // A blank page only needs a clear pass. Drop the previous page's
+        // textures and skip building a viewport (and idle margin) of solid tiles.
+        if frame.document.pages[frame.page].rootIDs.isEmpty {
+            purge()
+            frame.paths.purge()
+            scale = frame.pixelsPerPoint
+            let pass = MTLRenderPassDescriptor()
+            let bg = frame.background
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(bg.r, bg.g, bg.b, bg.a)
+            pass.colorAttachments[0].storeAction = .store
+            guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return false }
+            encoder.endEncoding()
+            stats.submissions += 1
+            return true
+        }
+        if checkAssets {
+            shapes?.photos.discardMissing(in: frame.document)
+            checkAssets = false
+        }
         let ratio = frame.pixelsPerPoint / (scale ?? frame.pixelsPerPoint)
         if settled || scale == nil || ratio > 1.75 || ratio < 0.65 { scale = frame.pixelsPerPoint }
         let keys = PreviewTile.covering(frame.bounds, scale: scale!)
@@ -244,7 +267,8 @@ final class MetalPreview {
 
     /// One speculative tile per idle callback. Never evict visible content to prefetch.
     func prefetch(_ frame: PreviewFrame) -> Bool {
-        guard scale == frame.pixelsPerPoint, byteCount + 2 * 1024 * 1024 <= budget else { return false }
+        guard !frame.document.pages[frame.page].rootIDs.isEmpty,
+              scale == frame.pixelsPerPoint, byteCount + 2 * 1024 * 1024 <= budget else { return false }
         let margin = CGFloat(PreviewTile.side) / frame.pixelsPerPoint
         let keys = PreviewTile.covering(frame.bounds.insetBy(dx: -margin, dy: -margin), scale: frame.pixelsPerPoint)
         guard let key = keys.first(where: { cache[$0] == nil }) else { return false }

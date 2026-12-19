@@ -64,7 +64,10 @@ final class CanvasSurface {
 
     func purge() {
         idle?.cancel()
-        overlay.canvas?.editor.previewPaths.purge()
+        if let editor = overlay.canvas?.editor {
+            editor.previewPaths.purge()
+            for ref in editor.document.assets.keys { ImageCache.remove(ref) }
+        }
         preview?.purge()
         dirty = true
     }

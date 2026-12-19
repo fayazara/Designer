@@ -123,3 +123,25 @@ struct RenderingTests {
         #expect(size.height == 90)
     }
 }
+
+extension RenderingTests {
+    @Test(arguments: [ExportFormat.png, .jpg, .heic, .tiff])
+    func largeRasterDataSurvivesTemporaryFileRemoval(_ format: ExportFormat) throws {
+        var doc = DesignDocument()
+        var rect = Node(kind: .rectangle, name: "Large", rect: CGRect(x: 0, y: 0, width: 640, height: 512))
+        rect.fills = [Paint(RGBA(1, 0, 0, 0.5))]
+        doc.insert(rect, parent: nil, pageIndex: 0)
+        let data = try #require(Exporter.data(ids: [rect.id], document: doc, format: format, scale: 2))
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 1280 && image.height == 1024)
+        if format == .png {
+            let props = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            let dpi = try #require(props[kCGImagePropertyDPIWidth] as? Double)
+            #expect(abs(dpi - 144) < 0.1)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let pixel = try #require(bitmap.colorAt(x: 640, y: 512))
+            #expect(abs(pixel.alphaComponent - 0.5) < 0.01)
+        }
+    }
+}

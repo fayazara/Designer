@@ -40,6 +40,18 @@ final class MetalPhotos {
         bytes = 0
     }
 
+    func discardMissing(in document: DesignDocument) {
+        for id in photos.keys where document.assets[id] == nil {
+            if let photo = photos.removeValue(forKey: id) { bytes -= photo.texture.allocatedSize }
+        }
+        for id in pending.keys where document.assets[id] == nil {
+            workers.removeValue(forKey: id)?.cancel()
+            pending.removeValue(forKey: id)
+        }
+        failed = failed.filter { document.assets[$0] != nil }
+        startNext()
+    }
+
     enum Lookup {
         case ready(Photo), loading, fallback
     }

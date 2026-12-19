@@ -115,7 +115,11 @@ struct MetalPreviewTests {
 
     @Test func evictionAndNegativeCoordinates() throws {
         let preview = try #require(MetalPreview(budget: 3 * 1024 * 1024))
-        let pixels = try render(preview, DesignDocument(), origin: CGPoint(x: -240.5, y: -25), side: 640)
+        var doc = DesignDocument()
+        var rect = Node(kind: .rectangle, name: "White", rect: CGRect(x: -512, y: -512, width: 1536, height: 1536))
+        rect.fills = [Paint(.white)]
+        doc.insert(rect, parent: nil, pageIndex: 0)
+        let pixels = try render(preview, doc, origin: CGPoint(x: -240.5, y: -25), side: 640)
         #expect(pixels.allSatisfy { $0 == 255 })
         #expect(preview.stats.evictions > 0)
         #expect(preview.byteCount <= preview.budget)
@@ -160,6 +164,17 @@ extension MetalPreviewTests {
         preview.invalidate()
         _ = try render(preview, doc)
         #expect(preview.stats.rasterized == 1)
+
+        doc.delete(node.id)
+        doc.assets.removeAll()
+        preview.invalidate()
+        let blank = try render(preview, doc, side: 640)
+        #expect(blank.allSatisfy { $0 == 255 })
+        #expect(preview.byteCount == 0)
+        let frame = PreviewFrame(document: doc, page: 0, index: SceneIndex(doc, page: 0), paths: PreviewPaths(),
+                                 hidden: nil, background: .white, origin: .zero, pixelsPerPoint: 1,
+                                 viewport: CGSize(width: 640, height: 640))
+        #expect(!preview.prefetch(frame))
     }
 }
 

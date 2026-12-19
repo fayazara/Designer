@@ -1,38 +1,50 @@
 import AppKit
 import CoreGraphics
 
-/// Decoded images keyed by asset ID — decoding happens once, drawing reuses the NSImage.
+/// AppKit and Quartz share one evictable entry per asset. Charge by decoded
+/// dimensions, since a small compressed file can hold a very large bitmap.
 enum ImageCache {
-    private static var cache: [UUID: NSImage] = [:]
-    private static var pictures: [UUID: Picture] = [:]
-    private static var pictureBytes = 0
-
-    /// A decoded bitmap and its size in points, for image fills.
     struct Picture {
         let image: CGImage
         let size: CGSize
     }
 
-    /// Image-fill bitmaps are decoded once per asset and dropped together if they pile up.
+    private final class Entry {
+        let source: NSImage
+        var picture: Picture?
+        init(_ source: NSImage) { self.source = source }
+    }
+
+    private static let cache: NSCache<NSUUID, Entry> = {
+        let cache = NSCache<NSUUID, Entry>()
+        cache.totalCostLimit = 192 * 1024 * 1024
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static func remove(_ ref: UUID) { cache.removeObject(forKey: ref as NSUUID) }
+
+    private static func entry(_ ref: UUID?, in doc: DesignDocument) -> Entry? {
+        guard let ref, let data = doc.assets[ref] else { return nil }
+        if let hit = cache.object(forKey: ref as NSUUID) { return hit }
+        guard let image = NSImage(data: data) else { return nil }
+        let entry = Entry(image)
+        let pixels = image.representations.map { max(0, $0.pixelsWide) * max(0, $0.pixelsHigh) }.max() ?? 0
+        cache.setObject(entry, forKey: ref as NSUUID, cost: max(data.count, pixels * 4))
+        return entry
+    }
+
     static func picture(_ ref: UUID?, in doc: DesignDocument) -> Picture? {
-        guard let ref else { return nil }
-        if let hit = pictures[ref] { return hit }
-        guard let source = image(ref, in: doc),
-              let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let picture = Picture(image: cg, size: source.size)
-        let bytes = cg.bytesPerRow * cg.height
-        if pictureBytes + bytes > 384 * 1024 * 1024 { pictures.removeAll(); pictureBytes = 0 }
-        pictures[ref] = picture
-        pictureBytes += bytes
+        guard let entry = entry(ref, in: doc) else { return nil }
+        if let picture = entry.picture { return picture }
+        guard let cg = entry.source.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let picture = Picture(image: cg, size: entry.source.size)
+        entry.picture = picture
         return picture
     }
 
     static func image(_ ref: UUID?, in doc: DesignDocument) -> NSImage? {
-        guard let ref else { return nil }
-        if let img = cache[ref] { return img }
-        guard let data = doc.assets[ref], let img = NSImage(data: data) else { return nil }
-        cache[ref] = img
-        return img
+        entry(ref, in: doc)?.source
     }
 }
 

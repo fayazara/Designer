@@ -56,3 +56,11 @@ display previews and sharper versions at 0.8 pixels per point. Compare these
 with the synchronous full-resolution frame. The placeholder timing measures
 how soon the canvas can respond, independently of when the photos appear.
 The navigation numbers still use the original full-resolution path.
+
+To measure memory in isolation, run the optional benchmark with
+`--filter exportMemory`. It places a generated 4096 × 3072 JPEG, encodes a
+3× PNG, deletes the photo with undo enabled, then repeats undo, export and
+redo six times. It reports process physical footprint at checkpoints, including
+framework and allocator caches. These are samples, not peak values or the
+footprint of a running app window. Check for sustained growth across cycles
+and verify that an empty page holds zero tile bytes.

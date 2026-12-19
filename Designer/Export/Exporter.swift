@@ -34,6 +34,11 @@ enum Exporter {
     }
 
     static func data(ids: [UUID], document doc: DesignDocument, format: ExportFormat, scale: CGFloat) -> Data? {
+        // Drain temporary AppKit and encoder objects between files in a batch.
+        autoreleasepool { encode(ids: ids, document: doc, format: format, scale: scale) }
+    }
+
+    private static func encode(ids: [UUID], document doc: DesignDocument, format: ExportFormat, scale: CGFloat) -> Data? {
         switch format {
         case .svg:
             return SVGExporter.svg(ids: ids, document: doc).data(using: .utf8)
@@ -43,15 +48,29 @@ enum Exporter {
             let bg: RGBA? = (format == .jpg) ? .white : nil
             guard let image = image(ids: ids, document: doc, scale: scale, background: bg) else { return nil }
             let type: UTType = format == .png ? .png : format == .jpg ? .jpeg : format == .heic ? .heic : .tiff
-            let out = NSMutableData()
-            guard let dest = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else { return nil }
             var props: [CFString: Any] = [:]
             if format == .jpg || format == .heic { props[kCGImageDestinationLossyCompressionQuality] = 0.92 }
             // Record the pixel density so 2× exports open at the right size.
             props[kCGImagePropertyDPIWidth] = 72 * scale
             props[kCGImagePropertyDPIHeight] = 72 * scale
-            CGImageDestinationAddImage(dest, image, props as CFDictionary)
-            guard CGImageDestinationFinalize(dest) else { return nil }
+            func write(_ destination: CGImageDestination?) -> Bool {
+                guard let destination else { return false }
+                CGImageDestinationAddImage(destination, image, props as CFDictionary)
+                return CGImageDestinationFinalize(destination)
+            }
+
+            // Large in-memory ImageIO destinations can leave substantial allocations
+            // behind after each export. Map the finished file and unlink it immediately.
+            let identifier = type.identifier as CFString
+            if image.width * image.height >= 1_048_576 {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: url) }
+                if write(CGImageDestinationCreateWithURL(url as CFURL, identifier, 1, nil)),
+                   let result = try? Data(contentsOf: url, options: .mappedIfSafe) { return result }
+            }
+            // Small images and systems without writable temporary storage.
+            let out = NSMutableData()
+            guard write(CGImageDestinationCreateWithData(out, identifier, 1, nil)) else { return nil }
             return out as Data
         }
     }

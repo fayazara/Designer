@@ -141,3 +141,90 @@ extension PreviewBenchmark {
         print(zoomPreview.stats)
     }
 }
+
+extension PreviewBenchmark {
+    /// Run in isolation. Process footprint includes allocator and framework caches,
+    /// so report measurements instead of asserting a machine-specific threshold.
+    @Test func exportMemory() async throws {
+        _ = NSApplication.shared
+        let editor = Editor()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let preview = try #require(MetalPreview())
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2048, height: 1536, mipmapped: false)
+        desc.usage = .renderTarget
+        let target = try #require(preview.device.makeTexture(descriptor: desc))
+        preview.onPhotoReady = { [weak preview] region in preview?.invalidate([region]) }
+        editor.onDamage = { [weak preview] in preview?.invalidate($0) }
+        func draw() throws {
+            let frame = PreviewFrame(document: editor.document, page: 0, index: editor.sceneIndex, paths: editor.previewPaths,
+                hidden: nil, background: .white, origin: .zero, pixelsPerPoint: 1.5, viewport: CGSize(width: 2048, height: 1536))
+            let command = try #require(preview.queue.makeCommandBuffer())
+            try #require(preview.encode(frame, into: target, command: command, settled: true))
+            command.commit()
+            command.waitUntilCompleted()
+            try #require(command.status == .completed)
+        }
+        func report(_ phase: String) {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+            let status = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            if status == KERN_SUCCESS {
+                print("\(phase): footprint \(info.phys_footprint / 1_048_576) MiB, tiles \(preview.byteCount / 1_048_576) MiB, assets \(editor.document.assets.count)")
+            }
+        }
+        try autoreleasepool { try draw() }
+        report("Empty")
+        try autoreleasepool {
+            let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4096, pixelsHigh: 3072,
+                bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 24))
+            arc4random_buf(try #require(rep.bitmapData), rep.bytesPerRow * rep.pixelsHigh)
+            let data = try #require(rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9]))
+            undo.beginUndoGrouping()
+            editor.insertImage(data: data, at: CGPoint(x: 600, y: 450))
+            undo.endUndoGrouping()
+            try draw()
+        }
+        for _ in 0..<500 where preview.photoUploads < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+            try autoreleasepool { try draw() }
+        }
+        try #require(preview.photoUploads == 2)
+        report("Placed")
+        try autoreleasepool {
+            let output = try #require(Exporter.data(ids: editor.currentPage.rootIDs, document: editor.document, format: .png, scale: 3))
+            #expect(!output.isEmpty)
+            report("Export encoded")
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        report("After export")
+        try autoreleasepool {
+            undo.beginUndoGrouping()
+            editor.deleteSelection()
+            undo.endUndoGrouping()
+            try draw()
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        report("Deleted with undo")
+        #expect(editor.document.assets.isEmpty)
+        #expect(preview.byteCount == 0)
+        for cycle in 1...6 {
+            undo.undo()
+            try #require(editor.document.assets.count == 1 && editor.currentPage.rootIDs.count == 1)
+            try autoreleasepool {
+                let output = try #require(Exporter.data(ids: editor.currentPage.rootIDs, document: editor.document, format: .png, scale: 3))
+                #expect(!output.isEmpty)
+                undo.redo()
+                try draw()
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            report("Deleted after re-export \(cycle)")
+        }
+    }
+}

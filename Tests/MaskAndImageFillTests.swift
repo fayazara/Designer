@@ -381,3 +381,43 @@ struct MaskAndImageFillTests {
     }
 }
 
+
+extension MaskAndImageFillTests {
+    @Test func deletedPhotosKeepUndoButReleaseDecodedImages() throws {
+        let data = try picture()
+        var doc = DesignDocument()
+        let ref = doc.addAsset(data)
+        var photo = node(.image, 0, 0, 20, 10, nil)
+        photo.imageRef = ref
+        doc.insert(photo, parent: nil, pageIndex: 0)
+        var shape = node(.rectangle, 0, 0, 20, 10, nil)
+        shape.fills = [.image(ref)]
+        doc.pages.append(Page(name: "Other"))
+        doc.insert(shape, parent: nil, pageIndex: 1)
+        let editor = Editor(document: doc)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        weak var source: NSImage?
+        try autoreleasepool {
+            source = try #require(ImageCache.image(ref, in: editor.document))
+            _ = try #require(ImageCache.picture(ref, in: editor.document))
+        }
+        editor.selection = [photo.id]
+        undo.beginUndoGrouping()
+        editor.deleteSelection()
+        undo.endUndoGrouping()
+        #expect(editor.document.assets[ref] == data)
+        #expect(source != nil)
+        undo.beginUndoGrouping()
+        editor.deletePage(doc.pages[1].id)
+        undo.endUndoGrouping()
+        #expect(editor.document.assets.isEmpty)
+        #expect(source == nil)
+        undo.undo()
+        #expect(editor.document.assets[ref] == data)
+        #expect(ImageCache.picture(ref, in: editor.document) != nil)
+        undo.redo()
+        #expect(editor.document.assets.isEmpty)
+    }
+}
