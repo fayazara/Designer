@@ -37,6 +37,7 @@ extension CanvasView {
     func drawInteraction(in ctx: CGContext) {
         if editor.showPixelGrid && zoom >= 8 { drawPixelGrid(ctx) }
         drawLayoutGrids(ctx)
+        drawComponentSetOutlines(ctx)
         drawGuideLines(ctx)
         drawOverlays(ctx)
         drawMeasurement(ctx)

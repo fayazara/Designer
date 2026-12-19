@@ -59,7 +59,7 @@ struct VariantTests {
         #expect(f.doc.nodes[f.a]!.isMainComponent && f.doc.nodes[f.b]!.isMainComponent)
         #expect(f.doc.nodes[f.a]!.name == "Property 1=Default")
         #expect(f.doc.nodes[f.b]!.name == "Property 1=Variant2")
-        #expect(set.strokes.first?.dash ?? 0 > 0)
+        #expect(set.strokes.isEmpty, "the dashed outline is canvas chrome, not a stroke that would export")
         // The set hugs its variants.
         let u = f.doc.nodes[f.a]!.rect.union(f.doc.nodes[f.b]!.rect)
         #expect(set.rect == u.insetBy(dx: -Components.setPadding, dy: -Components.setPadding))

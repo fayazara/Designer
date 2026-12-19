@@ -34,15 +34,39 @@ extension Editor {
     /// Visible frames on the current page that carry visible grids.
     func gridFrames() -> [Node] {
         guard showLayoutGrids else { return [] }
-        var result: [Node] = []
+        return overlayFrames().grids.compactMap { document.nodes[$0] }
+    }
+
+    /// Visible component sets on the current page (their dashed outline is canvas chrome).
+    func componentSetFrames() -> [Node] {
+        overlayFrames().sets.compactMap { document.nodes[$0] }
+    }
+
+    /// One walk of the page per document change, shared by every overlay and by snapping,
+    /// instead of a full walk on each redraw.
+    private func overlayFrames() -> OverlayFrames {
+        if let c = overlayFramesCache, c.version == contentVersion, c.page == currentPageID { return c }
+        var grids: [UUID] = [], sets: [UUID] = []
         func walk(_ ids: [UUID]) {
             for id in ids {
                 guard let n = document.nodes[id], n.isVisible else { continue }
-                if n.kind == .frame, !n.visibleLayoutGrids.isEmpty { result.append(n) }
+                if n.kind == .frame {
+                    if !n.visibleLayoutGrids.isEmpty { grids.append(id) }
+                    if n.isVariantSet { sets.append(id) }
+                }
                 if n.kind.isContainer { walk(n.childIDs) }
             }
         }
         walk(currentPage.rootIDs)
-        return result
+        let c = OverlayFrames(version: contentVersion, page: currentPageID, grids: grids, sets: sets)
+        overlayFramesCache = c
+        return c
     }
+}
+
+struct OverlayFrames {
+    var version: Int
+    var page: UUID
+    var grids: [UUID]
+    var sets: [UUID]
 }

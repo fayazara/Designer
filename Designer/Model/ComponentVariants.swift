@@ -241,13 +241,8 @@ extension Components {
         let parent = doc.nodes[top]?.parentID
         let firstName = doc.nodes[ids[0]]?.name ?? "Component"
         var wrapper = Node(kind: .frame, name: parseVariantName(firstName) == nil ? firstName : "Component Set", rect: box.insetBy(dx: -setPadding, dy: -setPadding).integral)
+        // No fill or stroke: the dashed outline is drawn by the canvas, so it never exports.
         wrapper.fills = []
-        var edge = Stroke()
-        edge.color = RGBA(0.59, 0.36, 0.98, 0.65)
-        edge.width = 1
-        edge.dash = 5
-        edge.align = .inside
-        wrapper.strokes = [edge]
         wrapper.cornerRadius = 4
         wrapper.clipsContent = false
         wrapper.isComponentSet = true

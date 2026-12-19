@@ -83,3 +83,21 @@ extension CanvasView {
         }
     }
 }
+
+extension CanvasView {
+    /// Figma's dashed purple outline around component sets: canvas chrome, never content.
+    func drawComponentSetOutlines(_ ctx: CGContext) {
+        let view = editor.visiblePageRect
+        let sets = editor.componentSetFrames().filter { $0.aabb.intersects(view) }
+        guard !sets.isEmpty else { return }
+        ctx.saveGState()
+        ctx.setStrokeColor(NSColor(srgbRed: 0.59, green: 0.36, blue: 0.98, alpha: 0.75).cgColor)
+        ctx.setLineWidth(1)
+        ctx.setLineDash(phase: 0, lengths: [4, 3])
+        for set in sets {
+            ctx.addPath(screenPath(for: set))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+}
