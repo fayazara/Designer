@@ -18,7 +18,7 @@ enum Hugeicons {
         "star": "huge.star",
         "line.diagonal": "huge.slash",
         "arrow.up.right": "huge.arrow-up-right-01",
-        "pencil.tip": "huge.pen-tool-02",
+        "pencil.tip": "huge.pen-tool-02-up",
         "scribble": "huge.pencil",
         "textformat": "huge.text",
         "photo": "huge.image-02",
