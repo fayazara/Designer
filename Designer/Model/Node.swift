@@ -518,6 +518,13 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var boundProps: [String: UUID]?
     var swapID: UUID?
 
+    /// Prototyping (see Prototype.swift): what this layer does when the prototype is played, the
+    /// flow a top-level frame starts, and whether a frame's overflowing content scrolls. All
+    /// optional so older documents decode.
+    var interactions: [Interaction]?
+    var flowStart: String?
+    var overflowScroll: OverflowScrolling?
+
     init(kind: NodeKind, name: String, rect: CGRect) {
         self.kind = kind
         self.name = name

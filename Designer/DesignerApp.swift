@@ -192,6 +192,13 @@ struct DesignerCommands: Commands {
             }
             .pickerStyle(.menu)
             Divider()
+            Button("Present") { editor?.present() }
+                .keyboardShortcut(.return, modifiers: [.command, .option])
+            Picker("Inspector Mode", selection: Binding(get: { editor?.inspectorMode ?? .design }, set: { editor?.inspectorMode = $0 })) {
+                ForEach(InspectorMode.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Divider()
             Button("Next Frame") { editor?.stepFrame(forward: true) }
                 .disabled(editor?.frameStepOrder.isEmpty ?? true)
             Button("Previous Frame") { editor?.stepFrame(forward: false) }

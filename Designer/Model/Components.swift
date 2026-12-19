@@ -98,11 +98,14 @@ enum Components {
                 n.name = displayName(ofMain: mainID, in: doc)
                 n.syncedMainSize = CGSize(width: m.width, height: m.height)
                 n.exports = []
+                n.interactions = nil
+                n.flowStart = nil
             } else {
                 // Components nested in a component become plain mirrored layers of the instance.
                 n.componentID = nil
                 n.sourceID = src
                 n.syncedMainSize = nil
+                n.interactions = nil
             }
             let kids = n.childIDs
             n.childIDs = []
@@ -322,6 +325,9 @@ enum Components {
         r.isComponent = nil
         r.clearVariantMeta()
         r.boundProps = root.boundProps  // an instance nested in a main can bind a property
+        // Interactions belong to the instance itself; the main's are looked up through the link.
+        r.interactions = root.interactions
+        r.flowStart = root.flowStart
         r.componentID = mainID
         r.sourceID = nil
         r.overrides = root.overrides
@@ -428,6 +434,8 @@ enum Components {
         n.syncedMainSize = nil
         n.clearVariantMeta()
         n.exports = []
+        n.interactions = nil
+        n.flowStart = nil
         let kids = n.childIDs
         n.childIDs = []
         doc.nodes[n.id] = n
@@ -478,6 +486,7 @@ enum Components {
         n.clearVariantMeta()
         n.exports = old.exports
         n.isLocked = old.isLocked
+        n.interactions = old.interactions
         apply(overrides: old.overrides, from: old, to: &n)
 
         let mr = ctx.mainRoot

@@ -106,6 +106,11 @@ final class Editor {
     var selection: Set<UUID> = [] { didSet { if oldValue != selection { selectionChanged() } } }
     /// The gradient fill whose handles are showing on the canvas (see Editor+Gradient).
     var gradientEdit: GradientEditState?
+    /// Design or Prototype tab of the inspector; Prototype shows interaction arrows on the canvas.
+    var inspectorMode: InspectorMode = .design { didSet { if oldValue != inspectorMode { selectedConnection = nil; invalidateCanvas() } } }
+    /// The interaction arrow picked in Prototype mode.
+    var selectedConnection: ConnectionRef? { didSet { if oldValue != selectedConnection { invalidateCanvas() } } }
+    @ObservationIgnored let prototype = PrototypeRuntime()
     var tool: Tool = .move { didSet { if oldValue != tool { toolChanged(from: oldValue) } } }
     var lastShapeTool: Tool = .rectangle
     /// The last ⌘D, so the next one repeats the same offset (see Editor+SmartDuplicate).
@@ -330,6 +335,7 @@ final class Editor {
         if let editing = editingPathID, !selection.contains(editing) { editingPathID = nil }
         selectedPathPoints = []
         if gradientEdit.map({ selection != [$0.nodeID] }) == true { gradientEdit = nil }
+        if let c = selectedConnection, !selection.contains(c.node) { selectedConnection = nil }
         if selection.isEmpty { isScalePanelOpen = false }
         scaleBase = selectionBounds
         invalidateCanvas()

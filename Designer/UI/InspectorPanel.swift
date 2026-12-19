@@ -13,7 +13,10 @@ struct InspectorPanel: View {
         let nodes = editor.selectedNodes
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if nodes.isEmpty {
+                InspectorModePicker(editor: editor)
+                if editor.inspectorMode == .prototype {
+                    PrototypeInspector(editor: editor, nodes: nodes)
+                } else if nodes.isEmpty {
                     if editor.tool == .frame {
                         FramePresetsSection(editor: editor)
                     }

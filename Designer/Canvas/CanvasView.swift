@@ -155,6 +155,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var rotationLabel: String?
     var lastMouseEvent: NSEvent?
     var rulers = RulerState()
+    /// An interaction arrow being dragged in Prototype mode (CanvasView+Prototype).
+    var protoDrag: PrototypeDrag?
 
     // Text editing
     var textView: CanvasTextView?

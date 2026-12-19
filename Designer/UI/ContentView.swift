@@ -170,6 +170,12 @@ private struct WindowToolbar: ToolbarContent {
 
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
+                editor.present()
+            } label: {
+                Label("Present", icon: "play.fill")
+            }
+            .help("Present (⌥⌘↩)")
+            Button {
                 editor.isExportSheetPresented = true
             } label: {
                 Label("Export", icon: "square.and.arrow.up")

@@ -41,6 +41,7 @@ extension CanvasView {
         drawComponentSetOutlines(ctx)
         drawGuideLines(ctx)
         drawOverlays(ctx)
+        drawPrototypeOverlay(ctx)
         drawMeasurement(ctx)
         drawRulers(ctx)
     }
@@ -84,7 +85,7 @@ extension CanvasView {
         }
 
         // Selection
-        if !editor.selection.isEmpty, editor.tool == .move || editor.tool == .hand {
+        if !editor.selection.isEmpty, editor.tool == .move || editor.tool == .hand, !editor.isPrototyping {
             if let id = editor.editingPathID, let n = doc.nodes[id] {
                 drawPathEditing(n, ctx)
             } else if textEditingID != nil {

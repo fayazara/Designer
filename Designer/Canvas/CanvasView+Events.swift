@@ -22,6 +22,7 @@ extension CanvasView {
             return
         }
         if beginGuideInteraction(screen: screen) { return }
+        if editor.isPrototyping, editor.tool == .move, prototypeMouseDown(event, screen: screen, page: page) { return }
 
         switch editor.tool {
         case .move:
@@ -48,6 +49,7 @@ extension CanvasView {
         let page = editor.camera.toPage(screen)
         let flags = event.modifierFlags
         if rulers.drag != nil { updateGuideDrag(screen: screen); return }
+        if protoDrag != nil { prototypeMouseDragged(page: page); return }
         autoscrollIfNeeded(event)
 
         switch gesture {
@@ -103,6 +105,7 @@ extension CanvasView {
             updateCursor()
             return
         }
+        if protoDrag != nil { prototypeMouseUp(event); return }
         let page = pagePoint(event)
         switch gesture {
         case .panning:
@@ -754,6 +757,7 @@ extension CanvasView {
             if !event.isARepeat { spaceHeld = true; needsDisplay = true; updateCursor() }
             return
         }
+        if editor.isPrototyping, flags.isDisjoint(with: [.command, .option, .control]), prototypeKeyDown(event) { return }
 
         if pen != nil {
             switch code {

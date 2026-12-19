@@ -8,6 +8,8 @@ nonisolated struct Page: Codable, Identifiable, Equatable, Sendable {
     var background = RGBA(hex: "F5F5F5")!
     /// Ruler guides; optional so older documents (which have none) still decode.
     var guides: [Guide]?
+    /// Background of the Present window; nil uses the default. Optional so older documents decode.
+    var presentationBackground: RGBA?
 }
 
 /// The whole file: pages, a flat node table and shared image assets.
