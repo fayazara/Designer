@@ -436,6 +436,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     /// Layer blur and background blur, at most one of each. Optional so older documents still decode.
     var layerBlur: Blur?
     var backgroundBlur: Blur?
+    /// Noise and texture (see SurfaceEffects.swift). Nil when neither is set.
+    var surfaceEffects: SurfaceEffects?
     var cornerRadius: Double = 0
     /// Independent corner radii of a rectangle, frame or image; nil when all four corners share
     /// `cornerRadius`. Optional so older documents still decode.
@@ -573,6 +575,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
         }
         // A layer blur smears everything painted so far outward.
         if let blur = activeLayerBlur { outset += blur.reach }
+        // A texture that isn't clipped to the shape roughens the edge outward.
+        if let texture = activeTexture { outset += texture.reach }
         return outset
     }
 }

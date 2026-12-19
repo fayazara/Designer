@@ -46,9 +46,9 @@ extension Editor {
     func selectSameStroke() { selectSimilar { $0.hasVisibleStroke && $0.strokes.sameLook(as: $1.strokes) } }
     func selectSameEffect() {
         selectSimilar { a, b in
-            (!a.shadows.isEmpty || a.layerBlur != nil || a.backgroundBlur != nil)
+            (!a.shadows.isEmpty || a.layerBlur != nil || a.backgroundBlur != nil || a.surfaceEffects != nil)
                 && a.shadows.sameLook(as: b.shadows) && a.layerBlur == b.layerBlur
-                && a.backgroundBlur == b.backgroundBlur && a.effectStyleID == b.effectStyleID
+                && a.backgroundBlur == b.backgroundBlur && a.surfaceEffects == b.surfaceEffects && a.effectStyleID == b.effectStyleID
         }
     }
     func selectSameFont() {

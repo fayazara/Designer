@@ -423,6 +423,8 @@ private struct EffectStyleRow: View {
         if !style.shadows.isEmpty { parts.append("\(style.shadows.count) shadow\(style.shadows.count == 1 ? "" : "s")") }
         if style.layerBlur != nil { parts.append("blur") }
         if style.backgroundBlur != nil { parts.append("bg blur") }
+        if style.surface?.noise != nil { parts.append("noise") }
+        if style.surface?.texture != nil { parts.append("texture") }
         return parts.joined(separator: ", ")
     }
 
@@ -516,12 +518,26 @@ private struct EffectStyleEditor: View {
                 }
                 if let blur = s.layerBlur { blurRow("Layer Blur", blur, background: false) }
                 if let blur = s.backgroundBlur { blurRow("Background Blur", blur, background: true) }
+                if let noise = s.surface?.noise {
+                    NoiseEffectRow(noise: noise, update: { name, key, body in
+                        edit(key: key.isEmpty ? "" : "noise\(key)") { st in st.surface.edit { if $0.noise != nil { body(&$0.noise!) } } }
+                    }, remove: { edit { $0.surface.edit { $0.noise = nil } } })
+                }
+                if let texture = s.surface?.texture {
+                    TextureEffectRow(texture: texture, update: { name, key, body in
+                        edit(key: key.isEmpty ? "" : "texture\(key)") { st in st.surface.edit { if $0.texture != nil { body(&$0.texture!) } } }
+                    }, remove: { edit { $0.surface.edit { $0.texture = nil } } })
+                }
                 Menu {
                     Button("Drop Shadow") { edit { $0.shadows.append(Shadow()) } }
                     Button("Inner Shadow") { edit { $0.shadows.append(Shadow(x: 0, y: 2, blur: 4, isInner: true)) } }
                     Divider()
                     Button("Layer Blur") { edit { $0.layerBlur = Blur() } }.disabled(s.layerBlur != nil)
                     Button("Background Blur") { edit { $0.backgroundBlur = Blur() } }.disabled(s.backgroundBlur != nil)
+                    Button("Progressive Blur") { edit { $0.layerBlur = Blur(radius: 0, ramp: BlurRamp()) } }.disabled(s.layerBlur != nil)
+                    Divider()
+                    Button("Noise") { edit { $0.surface.edit { $0.noise = NoiseEffect() } } }.disabled(s.surface?.noise != nil)
+                    Button("Texture") { edit { $0.surface.edit { $0.texture = TextureEffect() } } }.disabled(s.surface?.texture != nil)
                 } label: {
                     MenuFieldLabel(title: "Add effect", icon: "plus")
                 }

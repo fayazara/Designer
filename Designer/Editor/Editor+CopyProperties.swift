@@ -13,6 +13,7 @@ nonisolated struct PropertiesPayload: Codable {
     var shadows: [Shadow]
     var layerBlur: Blur?
     var backgroundBlur: Blur?
+    var surfaceEffects: SurfaceEffects?
     var opacity: Double
     var blendMode: BlendMode
     var cornerRadius: Double?
@@ -34,7 +35,7 @@ extension Editor {
         let used = document.stylesUsed(by: [n])
         return PropertiesPayload(
             kind: n.kind, fills: n.fills, strokes: n.strokes, shadows: n.shadows,
-            layerBlur: n.layerBlur, backgroundBlur: n.backgroundBlur, opacity: n.opacity, blendMode: n.blendMode,
+            layerBlur: n.layerBlur, backgroundBlur: n.backgroundBlur, surfaceEffects: n.surfaceEffects, opacity: n.opacity, blendMode: n.blendMode,
             cornerRadius: n.kind.supportsCornerRadius ? n.cornerRadius : nil,
             cornerRadii: n.kind.supportsIndependentCorners ? n.cornerRadii : nil,
             strokeSides: n.kind.supportsIndependentCorners ? n.strokeSides : nil,
@@ -72,6 +73,7 @@ extension Editor {
                 n.shadows = payload.shadows.map { var s = $0; s.id = UUID(); return s }
                 n.layerBlur = payload.layerBlur
                 n.backgroundBlur = payload.backgroundBlur
+                n.surfaceEffects = payload.surfaceEffects
                 n.effectStyleID = payload.effectStyleID
                 n.opacity = payload.opacity
                 n.blendMode = payload.blendMode

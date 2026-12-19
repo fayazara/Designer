@@ -1182,7 +1182,8 @@ private struct EffectsSection: View {
         let layerBlur = nodes.first?.layerBlur, backgroundBlur = nodes.first?.backgroundBlur
         let _ = editor.contentVersion
         let linked = common(nodes) { $0.effectStyleID }.flatMap { $0 }.flatMap { editor.styles.effect($0) }
-        let hasEffects = !shadows.isEmpty || layerBlur != nil || backgroundBlur != nil
+        let surface = nodes.first?.surfaceEffects
+        let hasEffects = !shadows.isEmpty || layerBlur != nil || backgroundBlur != nil || surface != nil
         InspectorSection("Effects", isEmpty: !hasEffects && linked == nil) {
             HStack(spacing: DS.xs) {
                 StylesButton(config: editor.effectStylePicker(selected: linked?.id, canCreate: hasEffects && linked == nil))
@@ -1196,6 +1197,15 @@ private struct EffectsSection: View {
                             .disabled(layerBlur != nil)
                         Button("Background Blur") { editor.updateSelection(key: "", name: "Add Background Blur") { $0.backgroundBlur = Blur() } }
                             .disabled(backgroundBlur != nil || nodes.first?.supportsBackgroundBlur == false)
+                        Button("Progressive Blur") {
+                            editor.updateSelection(key: "", name: "Add Progressive Blur") { $0.layerBlur = Blur(radius: 0, ramp: BlurRamp()) }
+                        }
+                        .disabled(layerBlur != nil)
+                        Divider()
+                        Button("Noise") { editor.updateSelection(key: "", name: "Add Noise") { $0.surfaceEffects.edit { $0.noise = NoiseEffect() } } }
+                            .disabled(surface?.noise != nil || nodes.first?.supportsNoise == false)
+                        Button("Texture") { editor.updateSelection(key: "", name: "Add Texture") { $0.surfaceEffects.edit { $0.texture = TextureEffect() } } }
+                            .disabled(surface?.texture != nil)
                     } label: {
                         CircleIcon()
                     }
@@ -1210,7 +1220,7 @@ private struct EffectsSection: View {
                 LinkedStyleField(name: linked.name, preview: .effect(linked), config: editor.effectStylePicker(selected: linked.id, canCreate: false)) {
                     editor.detachEffectStyle()
                 }
-            } else if !shadows.isEmpty || layerBlur != nil || backgroundBlur != nil {
+            } else if hasEffects {
                 VStack(spacing: DS.lg) {
                     ForEach(Array(shadows.enumerated()), id: \.element.id) { i, shadow in
                         ShadowRow(editor: editor, index: i, shadow: shadow)
@@ -1221,6 +1231,20 @@ private struct EffectsSection: View {
                     }
                     if let backgroundBlur {
                         BlurRow(editor: editor, background: true, blur: backgroundBlur, other: layerBlur != nil, canSwitch: true)
+                    }
+                    if let noise = surface?.noise {
+                        NoiseEffectRow(noise: noise, update: { name, key, body in
+                            editor.updateSelection(key: key.isEmpty ? "" : "noise\(key)", name: name) { n in n.surfaceEffects.edit { if $0.noise != nil { body(&$0.noise!) } } }
+                        }, remove: {
+                            editor.updateSelection(key: "", name: "Remove Noise") { $0.surfaceEffects.edit { $0.noise = nil } }
+                        })
+                    }
+                    if let texture = surface?.texture {
+                        TextureEffectRow(texture: texture, update: { name, key, body in
+                            editor.updateSelection(key: key.isEmpty ? "" : "texture\(key)", name: name) { n in n.surfaceEffects.edit { if $0.texture != nil { body(&$0.texture!) } } }
+                        }, remove: {
+                            editor.updateSelection(key: "", name: "Remove Texture") { $0.surfaceEffects.edit { $0.texture = nil } }
+                        })
                     }
                 }
             }
@@ -1305,7 +1329,7 @@ private struct BlurRow: View {
             : [(false, "Layer Blur"), (true, "Background Blur")]
         VStack(spacing: DS.rowGap) {
             Columns {
-                FieldMenu(title: title, icon: "drop", options: options, selection: background) { switchType(to: $0) }
+                FieldMenu(title: blur.isProgressive ? "Progressive \(title)" : title, icon: "drop", options: options, selection: background) { switchType(to: $0) }
                     .span(2)
                 rowActions(isEnabled: blur.isEnabled, kind: "Blur",
                            toggle: { update("Toggle Blur") { $0.isEnabled.toggle() } },
@@ -1316,11 +1340,7 @@ private struct BlurRow: View {
                                }
                            })
             }
-            Columns {
-                NumberField(label: "B", value: blur.radius, range: 0...500) { v in update("Blur", key: "r") { $0.radius = v } }
-                    .help("Blur")
-                    .opacity(blur.isEnabled ? 1 : 0.5)
-            }
+            BlurAmountRows(blur: blur, isEnabled: blur.isEnabled) { name, key, body in update(name, key: key, body) }
         }
     }
 }

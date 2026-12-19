@@ -193,15 +193,88 @@ enum SVGExporter {
         mutating func node(_ id: UUID, indent: Int) {
             guard let n = doc.nodes[id], n.isVisible else { return }
             backdrop(n, indent: indent)
-            guard let blur = n.activeLayerBlur else { content(id, indent: indent); return }
+            if let blur = n.activeLayerBlur, blur.isProgressive { progressiveBlurImage(n, blur, indent: indent); return }
+            guard let blur = n.activeLayerBlur else { textured(n, indent: indent); return }
             let filter = uid("lb")
             let bounds = doc.visualBounds(id).insetBy(dx: -2, dy: -2)
             defs += "    <filter id=\"\(filter)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\"><feGaussianBlur stdDeviation=\"\(f(blur.sigma))\"/></filter>\n"
             let blend = n.blendMode != .normal ? " style=\"mix-blend-mode:\(n.blendMode.css)\"" : ""
             body += "\(pad(indent))<g filter=\"url(#\(filter))\"\(blend)>\n"
             blendMovedOut = n.blendMode != .normal
-            content(id, indent: indent + 1)
+            textured(n, indent: indent + 1)
             body += "\(pad(indent))</g>\n"
+        }
+
+        /// Texture is a displacement filter over the layer's group: `feTurbulence` is the grain and
+        /// `feDisplacementMap` moves the pixels, clipped to the shape when the effect asks.
+        /// Turbulence is statistically like the canvas's cached grain, not pixel-identical.
+        mutating func textured(_ n: Node, indent: Int) {
+            guard let t = n.activeTexture else { content(n.id, indent: indent); return }
+            let filter = uid("tx")
+            let r = CGFloat(t.radius) + 2
+            let bounds = doc.visualBounds(n.id).insetBy(dx: -r, dy: -r)
+            defs += "    <filter id=\"\(filter)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\">"
+            defs += "<feTurbulence type=\"fractalNoise\" baseFrequency=\"\(f(1 / max(t.size, 0.05)))\" numOctaves=\"1\" seed=\"\(abs(t.seed) % 100_000)\" result=\"grain\"/>"
+            defs += "<feDisplacementMap in=\"SourceGraphic\" in2=\"grain\" scale=\"\(f(t.radius * 2))\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter>\n"
+            var depth = indent
+            if t.clipToShape, n.kind != .group, n.kind != .text {
+                let clip = uid("txc")
+                let shape = d(n.isBoolean ? BooleanGeometry.localPath(for: n, in: doc) : ShapeGeometry.path(for: n))
+                defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"\(transformAttr(n))/></clipPath>\n"
+                body += "\(pad(depth))<g clip-path=\"url(#\(clip))\">\n"
+                depth += 1
+            }
+            body += "\(pad(depth))<g filter=\"url(#\(filter))\">\n"
+            content(n.id, indent: depth + 1)
+            body += "\(pad(depth))</g>\n"
+            if depth > indent { body += "\(pad(indent))</g>\n" }
+        }
+
+        /// A progressive blur has no SVG filter, so the layer is rendered, blurred along its ramp,
+        /// and embedded as a bitmap at twice the page's resolution.
+        mutating func progressiveBlurImage(_ n: Node, _ b: Blur, indent: Int) {
+            var renderer = Renderer(document: doc, shadowScale: 2)
+            renderer.blur = BlurOptions(base: nil, resolution: 2, vector: false, roots: roots)
+            let region = doc.visualBounds(n.id).insetBy(dx: -2, dy: -2)
+            guard let bitmap = renderer.effectBitmap(covering: region, in: nil, scale: 2) else { return }
+            var flat = n
+            flat.blendMode = .normal
+            renderer.drawLayerBlurred(flat, b, in: bitmap.ctx)
+            guard let image = bitmap.ctx.makeImage(), let png = Self.png(image, cropping: region, in: bitmap) else { return }
+            let r = png.rect
+            let blend = n.blendMode != .normal ? " style=\"mix-blend-mode:\(n.blendMode.css)\"" : ""
+            body += "\(pad(indent))<image x=\"\(f(r.minX))\" y=\"\(f(r.minY))\" width=\"\(f(r.width))\" height=\"\(f(r.height))\" preserveAspectRatio=\"none\"\(blend) href=\"data:image/png;base64,\(png.data.base64EncodedString())\"/>\n"
+        }
+
+        /// Noise as a filter: `feTurbulence` thresholded into grains by a colour matrix, kept
+        /// inside the shape by compositing with its alpha. Statistically like the canvas's grain,
+        /// not pixel-identical.
+        mutating func noiseOverlay(_ n: Node, indent: Int) {
+            guard let e = n.activeNoise else { return }
+            let id = uid("nz")
+            let threshold = 0.8 - 0.6 * min(max(e.density, 0), 1)
+            let gain = 6.0
+            func alpha(_ channel: Int, _ scale: Double) -> String {
+                var row = [0.0, 0, 0, 0]
+                row[channel] = gain * scale
+                return row.map { f($0) }.joined(separator: " ") + " \(f(-gain * scale * threshold))"
+            }
+            var filter = "    <filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"-1\" y=\"-1\" width=\"\(f(n.width + 2))\" height=\"\(f(n.height + 2))\" color-interpolation-filters=\"sRGB\">"
+            filter += "<feTurbulence type=\"fractalNoise\" baseFrequency=\"\(f(1 / max(e.size, 0.05)))\" numOctaves=\"1\" seed=\"\(abs(e.seed) % 100_000)\" result=\"grain\"/>"
+            let c = e.color, c2 = e.secondColor
+            switch e.kind {
+            case .mono:
+                filter += "<feColorMatrix type=\"matrix\" values=\"0 0 0 0 \(f(c.r))  0 0 0 0 \(f(c.g))  0 0 0 0 \(f(c.b))  \(alpha(0, c.a))\"/>"
+            case .duo:
+                filter += "<feComponentTransfer result=\"pick\"><feFuncG type=\"discrete\" tableValues=\"0 1\"/></feComponentTransfer>"
+                filter += "<feColorMatrix type=\"matrix\" values=\"0 \(f(c2.r - c.r)) 0 0 \(f(c.r))  0 \(f(c2.g - c.g)) 0 0 \(f(c.g))  0 \(f(c2.b - c.b)) 0 0 \(f(c.b))  \(alpha(0, (c.a + c2.a) / 2))\"/>"
+            case .multicolor:
+                filter += "<feColorMatrix type=\"matrix\" values=\"1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  \(alpha(2, 1))\"/>"
+            }
+            filter += "<feComposite operator=\"in\" in2=\"SourceAlpha\"/></filter>\n"
+            defs += filter
+            let shape = d(ShapeGeometry.path(for: n))
+            body += "\(pad(indent))<path d=\"\(shape)\"\(transformAttr(n)) fill=\"#000\" opacity=\"\(f(n.opacity * min(max(e.opacity, 0), 1)))\" filter=\"url(#\(id))\"/>\n"
         }
 
         /// SVG has no backdrop filter outside CSS, which viewers ignore. A frosted layer instead
@@ -257,6 +330,7 @@ enum SVGExporter {
                 body += "\(p)<g\(commonAttrs(n))>\n"
                 let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
                 shapeElements(n, d: shape, indent: indent + 1, filter: filter, strokes: false)
+                noiseOverlay(n, indent: indent + 1)
                 if n.clipsContent && !n.childIDs.isEmpty {
                     let clip = uid("clip")
                     defs += "    <clipPath id=\"\(clip)\"><path d=\"\(shape)\"\(transformAttr(n))/></clipPath>\n"
@@ -272,6 +346,7 @@ enum SVGExporter {
                 text(n, indent: indent)
             case .image:
                 image(n, indent: indent)
+                noiseOverlay(n, indent: indent)
             default:
                 let shape = d(ShapeGeometry.path(for: n))
                 let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
@@ -279,6 +354,7 @@ enum SVGExporter {
                 body += "\(p)<g\(commonAttrs(n))\(transformAttr(n))\(filter)>\n"
                 shapeElements(localNode(n), d: shape, indent: indent + 1, filter: "", strokes: true)
                 body += "\(p)</g>\n"
+                noiseOverlay(n, indent: indent)
             }
         }
 

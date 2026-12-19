@@ -9,12 +9,20 @@ nonisolated struct Blur: Codable, Equatable, Sendable {
     /// `Shadow.blur` is interpreted, so a blur and a shadow of the same value spread equally.
     var radius: Double = 4
     var isEnabled = true
+    /// A progressive blur: `radius` at the ramp's start point, `endRadius` at its end point.
+    /// Nil is a uniform blur. Optional so older documents still decode.
+    var ramp: BlurRamp?
+
+    /// The larger of the two ends of a progressive blur.
+    var maxRadius: Double { max(radius, ramp?.endRadius ?? 0) }
+    var isProgressive: Bool { ramp != nil }
+    func scaled(by k: Double) -> Blur { var b = self; b.radius *= k; b.ramp = ramp?.scaled(by: k); return b }
 
     /// Standard deviation in page units.
     var sigma: CGFloat { CGFloat(radius) / 2 }
     /// How far the blur reaches past the shape: three standard deviations.
-    var reach: CGFloat { CGFloat(radius) * 1.5 }
-    var isActive: Bool { isEnabled && radius > 0 }
+    var reach: CGFloat { CGFloat(maxRadius) * 1.5 }
+    var isActive: Bool { isEnabled && maxRadius > 0 }
 }
 
 extension Node {
@@ -45,6 +53,6 @@ extension DesignDocument {
     /// the content of a blurred container or the backdrop of a frosted layer, so damage
     /// regions are grown by it.
     nonisolated var blurReach: CGFloat {
-        nodes.values.reduce(0) { max($0, $1.activeLayerBlur?.reach ?? 0, $1.activeBackgroundBlur?.reach ?? 0) }
+        nodes.values.reduce(0) { max($0, $1.activeLayerBlur?.reach ?? 0, $1.activeBackgroundBlur?.reach ?? 0, $1.activeTexture?.reach ?? 0) }
     }
 }

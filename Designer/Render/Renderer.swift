@@ -160,6 +160,7 @@ struct Renderer {
 
         if let b = n.activeBackgroundBlur { drawBackdropBlur(n, b, in: ctx) }
         if let b = n.activeLayerBlur { drawLayerBlurred(n, b, in: ctx); return }
+        if let t = n.activeTexture { drawTextured(n, t, in: ctx); return }
 
         ctx.saveGState()
         defer { ctx.restoreGState() }
@@ -171,6 +172,8 @@ struct Renderer {
 
         ctx.setAlpha(CGFloat(n.opacity))
         if n.blendMode != .normal { ctx.setBlendMode(n.blendMode.cgBlendMode) }
+        let noise = n.activeNoise
+        let noiseAlpha: CGFloat = needsLayer ? 1 : CGFloat(n.opacity)
         if needsLayer {
             ctx.beginTransparencyLayer(in: doc.visualBounds(id).insetBy(dx: -2, dy: -2), auxiliaryInfo: nil)
             ctx.setAlpha(1)
@@ -198,9 +201,11 @@ struct Renderer {
             for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             drawShadows(n, path: path, inner: true, in: ctx)
             for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, in: ctx) }
+            if let noise { drawNoise(noise, path: path, alpha: noiseAlpha, in: ctx) }
         case .frame:
             drawShadows(n, path: path, inner: false, in: ctx)
             for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
+            if let noise { drawNoise(noise, path: path, alpha: noiseAlpha, in: ctx) }
             ctx.restoreGState()
             ctx.saveGState()
             if n.clipsContent {
@@ -229,6 +234,7 @@ struct Renderer {
             for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: open, in: ctx, pathBased: n.isPathBased) }
             if open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
             if n.isPathBased { drawMarkers(n, in: ctx) }
+            if let noise, !open || n.kind == .path { drawNoise(noise, path: path, alpha: noiseAlpha, in: ctx) }
         }
         ctx.restoreGState()
     }

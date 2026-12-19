@@ -253,8 +253,9 @@ extension Editor {
                 n.shadows[i].y *= k
                 n.shadows[i].blur *= k
             }
-            n.layerBlur?.radius *= k
-            n.backgroundBlur?.radius *= k
+            n.layerBlur = n.layerBlur?.scaled(by: k)
+            n.backgroundBlur = n.backgroundBlur?.scaled(by: k)
+            n.surfaceEffects = n.surfaceEffects?.scaled(by: k)
             // Scaled values no longer match a shared style, so the layer lets go of it.
             if k != 1 { n.effectStyleID = nil; n.textStyleID = nil }
             if n.kind == .text, var style = n.textStyle {

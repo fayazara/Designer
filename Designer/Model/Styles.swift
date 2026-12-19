@@ -53,14 +53,16 @@ nonisolated struct EffectStyle: Codable, Equatable, Identifiable, Sendable {
     var shadows: [Shadow] = []
     var layerBlur: Blur?
     var backgroundBlur: Blur?
+    /// Noise and texture. Optional so styles saved before they existed still decode.
+    var surface: SurfaceEffects?
 
-    init(name: String, shadows: [Shadow] = [], layerBlur: Blur? = nil, backgroundBlur: Blur? = nil) {
+    init(name: String, shadows: [Shadow] = [], layerBlur: Blur? = nil, backgroundBlur: Blur? = nil, surface: SurfaceEffects? = nil) {
         self.name = name
-        self.shadows = shadows; self.layerBlur = layerBlur; self.backgroundBlur = backgroundBlur
+        self.shadows = shadows; self.layerBlur = layerBlur; self.backgroundBlur = backgroundBlur; self.surface = surface
     }
 
     init(name: String, from node: Node) {
-        self.init(name: name, shadows: node.shadows, layerBlur: node.layerBlur, backgroundBlur: node.backgroundBlur)
+        self.init(name: name, shadows: node.shadows, layerBlur: node.layerBlur, backgroundBlur: node.backgroundBlur, surface: node.surfaceEffects)
     }
 
     /// Writes the effects onto `node`. A background blur needs a shape to frost, so layers
@@ -69,12 +71,14 @@ nonisolated struct EffectStyle: Codable, Equatable, Identifiable, Sendable {
         node.shadows = shadows
         node.layerBlur = layerBlur
         node.backgroundBlur = node.supportsBackgroundBlur ? backgroundBlur : nil
+        node.surfaceEffects = surface
     }
 
     func matches(_ node: Node) -> Bool {
         var probe = node
         apply(to: &probe)
         return probe.shadows == node.shadows && probe.layerBlur == node.layerBlur && probe.backgroundBlur == node.backgroundBlur
+            && probe.surfaceEffects == node.surfaceEffects
     }
 }
 

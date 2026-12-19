@@ -199,7 +199,7 @@ enum Components {
             var keys = Set(n.overrides ?? [])
             if n.fills != old.fills { keys.insert(.fills) }
             if n.strokes != old.strokes || n.strokeSides != old.strokeSides { keys.insert(.strokes) }
-            if n.shadows != old.shadows || n.layerBlur != old.layerBlur || n.backgroundBlur != old.backgroundBlur || n.effectStyleID != old.effectStyleID { keys.insert(.effects) }
+            if n.shadows != old.shadows || n.layerBlur != old.layerBlur || n.backgroundBlur != old.backgroundBlur || n.surfaceEffects != old.surfaceEffects || n.effectStyleID != old.effectStyleID { keys.insert(.effects) }
             if n.sourceID != nil {
                 // Changing a value back to the main's is no override at all.
                 let src = n.sourceID.flatMap { doc.nodes[$0] }
@@ -443,7 +443,7 @@ enum Components {
             case .strokes: n.strokes = old.strokes; n.strokeSides = old.strokeSides
             case .text: n.text = old.text; n.textStyle = old.textStyle; n.textRuns = old.textRuns; n.textStyleID = old.textStyleID
             case .visible: n.isVisible = old.isVisible
-            case .effects: n.shadows = old.shadows; n.layerBlur = old.layerBlur; n.backgroundBlur = old.backgroundBlur; n.effectStyleID = old.effectStyleID
+            case .effects: n.shadows = old.shadows; n.layerBlur = old.layerBlur; n.backgroundBlur = old.backgroundBlur; n.surfaceEffects = old.surfaceEffects; n.effectStyleID = old.effectStyleID
             case .component: n.swapID = old.swapID
             }
         }

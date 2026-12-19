@@ -62,7 +62,7 @@ extension Renderer {
         layer.shadowScale = bitmap.scale
         layer.cull = bitmap.rect
         layer.draw(plain, in: bitmap.ctx)
-        Self.gaussianBlur(bitmap.ctx, sigma: b.sigma * bitmap.scale)
+        Self.blur(bitmap, b, for: n)
 
         guard let image = bitmap.ctx.makeImage() else { return }
         ctx.saveGState()
@@ -122,7 +122,7 @@ extension Renderer {
         below.cull = bitmap.rect
         below.blur.stop = BackdropStop(n.id)
         below.drawSiblings(roots, parent: nil, uniform: false, in: bitmap.ctx)
-        Self.gaussianBlur(bitmap.ctx, sigma: b.sigma * bitmap.scale)
+        Self.blur(bitmap, b, for: n)
         return bitmap
     }
 
