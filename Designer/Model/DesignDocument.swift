@@ -18,12 +18,15 @@ nonisolated struct DesignDocument: Codable, Sendable {
     var assets: [UUID: Data] = [:]
     /// Shared colour, text and effect styles. Absent from older files.
     var styles = StyleLibrary()
+    /// Stable identity that keys this document's version history (Application Support). Files
+    /// saved before it existed get one on open, which the next save writes.
+    var documentID = UUID()
 
     init() {
         pages = [Page(name: "Page 1")]
     }
 
-    private enum CodingKeys: String, CodingKey { case version, pages, nodes, assets, styles }
+    private enum CodingKeys: String, CodingKey { case version, pages, nodes, assets, styles, id }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -34,6 +37,7 @@ nonisolated struct DesignDocument: Codable, Sendable {
         let raw = try c.decodeIfPresent([String: Data].self, forKey: .assets) ?? [:]
         assets = Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
         styles = try c.decodeIfPresent(StyleLibrary.self, forKey: .styles) ?? StyleLibrary()
+        documentID = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         if pages.isEmpty { pages = [Page(name: "Page 1")] }
     }
 
@@ -50,6 +54,7 @@ nonisolated struct DesignDocument: Codable, Sendable {
         let raw = Dictionary(uniqueKeysWithValues: assets.filter { used.contains($0.key) }.map { ($0.key.uuidString, $0.value) })
         try c.encode(raw, forKey: .assets)
         if !styles.isEmpty { try c.encode(styles, forKey: .styles) }
+        try c.encode(documentID, forKey: .id)
     }
 
     private func appendSubtree(_ id: UUID, into list: inout [Node]) {

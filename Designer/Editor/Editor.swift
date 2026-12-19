@@ -108,6 +108,8 @@ final class Editor {
     var lastShapeTool: Tool = .rectangle
     /// The last ⌘D, so the next one repeats the same offset (see Editor+SmartDuplicate).
     @ObservationIgnored var smartDuplicate: SmartDuplicate?
+    /// Checkpoints, named versions and restore (see VersionHistory).
+    @ObservationIgnored lazy var versionHistory = VersionHistory(editor: self)
     /// Frames that draw canvas overlays (layout grids, component set outlines), cached per edit.
     @ObservationIgnored var overlayFramesCache: OverlayFrames?
 

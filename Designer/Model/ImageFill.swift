@@ -82,7 +82,7 @@ extension Paint {
 
 extension Node {
     /// Every asset this layer refers to: its picture and any image fills.
-    var assetRefs: [UUID] { (imageRef.map { [$0] } ?? []) + fills.compactMap { $0.kind == .image ? $0.imageRef : nil } }
+    nonisolated var assetRefs: [UUID] { (imageRef.map { [$0] } ?? []) + fills.compactMap { $0.kind == .image ? $0.imageRef : nil } }
 
     mutating func remapAssets(_ map: [UUID: UUID]) {
         if let ref = imageRef { imageRef = map[ref] ?? ref }
