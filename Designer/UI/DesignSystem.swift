@@ -673,6 +673,43 @@ struct IconSegments<Value: Hashable>: View {
     }
 }
 
+/// `IconSegments` with words instead of icons, e.g. the Design / Prototype switch.
+struct TextSegments<Value: Hashable>: View {
+    var options: [(Value, String)]
+    var selection: Value?
+    var onSelect: (Value) -> Void
+    @Namespace private var ns
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.0) { option in
+                let on = option.0 == selection
+                Button { onSelect(option.0) } label: {
+                    Text(option.1)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(on ? Color.primary : DS.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: DS.fieldHeight - 4)
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: DS.fieldRadius - 2, style: .continuous)
+                                    .fill(Color(nsColor: .controlBackgroundColor))
+                                    .shadow(color: .black.opacity(0.10), radius: 1.5, y: 0.5)
+                                    .matchedGeometryEffect(id: "thumb", in: ns)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous).fill(DS.fieldFill))
+        .animation(.spring(duration: 0.25, bounce: 0.15), value: selection)
+    }
+}
+
 /// Independent on/off icon toggles sharing one tray, e.g. italic + underline.
 struct IconToggles: View {
     var items: [(isOn: Bool, symbol: String, help: String, action: () -> Void)]
