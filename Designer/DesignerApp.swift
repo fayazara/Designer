@@ -38,7 +38,10 @@ struct DesignerApp: App {
         .commands { DesignerCommands(); SearchCommands(); VersionHistoryCommands(); LibraryCommands() }
 
         Settings {
-            AgentSettingsView()
+            TabView {
+                Tab("Agents", systemImage: "sparkles") { AgentSettingsView() }
+                Tab("Updates", systemImage: "arrow.triangle.2.circlepath") { UpdateSettingsView() }
+            }
         }
     }
 }
@@ -47,6 +50,10 @@ struct DesignerCommands: Commands {
     @FocusedValue(\.editor) private var editor
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            CheckForUpdatesButton()
+        }
+
         CommandGroup(after: .saveItem) {
             Button("Show Designs in Finder") { DesignsFolder.reveal() }
         }
@@ -248,6 +255,7 @@ final class DesignerAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        UpdaterManager.shared.start()
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
             MainActor.assumeIsolated {
                 guard let window = note.object as? NSWindow,

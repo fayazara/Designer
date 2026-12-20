@@ -1,1 +1,15 @@
 /.build/
+
+# macOS
+.DS_Store
+
+# Xcode per-user state
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+
+# Build output
+DerivedData/
+build/
+.swiftpm/
+*.xcresult

@@ -8,6 +8,14 @@
 	<true/>
 	<key>com.apple.security.files.downloads.read-write</key>
 	<true/>
+	<!-- Sparkle: fetch the appcast and updates, and reach its installer from inside the sandbox. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spks</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spki</string>
+	</array>
 	<!-- Designs live in ~/Documents/Designer (see DesignsFolder.swift). Fine for direct
 	     distribution; the Mac App Store doesn't accept this exception. -->
 	<key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
