@@ -82,13 +82,13 @@ struct FigmaImportTests {
     }
 
     /// A document with one page (id 1) holding `nodes`.
-    static func build(_ nodes: [KiwiValue], blobs: [Data] = []) throws -> FigmaImporter.Result {
+    static func build(_ nodes: [KiwiValue], blobs: [Data] = [], images: [String: Data] = [:]) throws -> FigmaImporter.Result {
         let doc = obj(["guid": guid(0), "type": .enumCase("DOCUMENT"), "name": .string("Document")])
         let page = obj(["guid": guid(1), "type": .enumCase("CANVAS"), "name": .string("Cover"),
                         "parentIndex": obj(["guid": guid(0), "position": .string("!")])])
         let message = obj(["nodeChanges": .array([doc, page] + nodes),
                            "blobs": .array(blobs.map { obj(["bytes": .bytes($0)]) })])
-        let builder = FigmaBuilder(file: FigFile(message: message))
+        let builder = FigmaBuilder(file: FigFile(message: message, images: images))
         try builder.run()
         return builder.result()
     }
@@ -122,6 +122,28 @@ struct FigmaImportTests {
         let expected = CGRect(x: 0, y: 0, width: 80, height: 40).corners.map { $0.applying(world) }
         #expect(card.flipX)
         #expect(zip(card.pageCorners, expected).allSatisfy { Self.close($0, $1, 1e-6) }, "\(card.pageCorners) vs \(expected)")
+    }
+
+    @Test func isometricArtworkAndEditableTextKeepTheirLocalAxes() throws {
+        let angle = 25.5 * Double.pi / 180
+        let tilt = CGAffineTransform(a: cos(angle), b: sin(angle), c: sin(0.0082), d: cos(0.0082), tx: 20, ty: 30)
+        let mirror = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 100, ty: 0)
+        var result = try Self.build([
+            Self.node(2, "GROUP", parent: 1, transform: tilt),
+            Self.node(3, "ROUNDED_RECTANGLE", parent: 2, name: "Artwork"),
+            Self.node(4, "TEXT", parent: 2, name: "Label", transform: mirror, [
+                "textData": Self.obj(["characters": .string("1400 x 900px")]), "textAutoResize": .enumCase("NONE"),
+            ]),
+        ])
+        FigmaImporter.finish(&result)
+        for (name, world) in [("Artwork", tilt), ("Label", mirror.concatenating(tilt))] {
+            let original = try #require(Self.named(result, name))
+            let node = try JSONDecoder().decode(Node.self, from: JSONEncoder().encode(original))
+            let expected = CGRect(x: 0, y: 0, width: 100, height: 50).corners.map { $0.applying(world) }
+            #expect(zip(node.pageCorners, expected).allSatisfy { Self.close($0, $1) })
+            #expect(node.kind == (name == "Label" ? .text : .rectangle))
+            #expect(Self.close(node.aabb.origin, CGRect(points: expected).origin))
+        }
     }
 
     @Test func linearGradientHandlesFollowThePaintTransform() throws {
@@ -257,7 +279,7 @@ struct FigmaImportTests {
         #expect(!saved.matches(label))
     }
 
-    @Test func bakedTransformMovesGradientAlongWithVector() throws {
+    @Test func skewedTransformMovesGradientAlongWithVector() throws {
         let t = CGAffineTransform(a: 0, b: 1, c: -1, d: 0.1, tx: 100, ty: 20)
         let stop = Self.obj(["position": Self.num(0), "color": Self.solid(1, 0, 0)["color"]!])
         let paint = Self.obj(["type": .enumCase("GRADIENT_LINEAR"), "transform": Self.matrix(.identity), "stops": .array([stop])])

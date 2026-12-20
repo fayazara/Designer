@@ -316,7 +316,7 @@ enum Components {
         r.childIDs = root.childIDs
         r.name = root.name
         r.x = root.x; r.y = root.y; r.width = root.width; r.height = root.height
-        r.rotation = root.rotation; r.flipX = root.flipX; r.flipY = root.flipY
+        r.rotation = root.rotation; r.axisTilt = root.axisTilt; r.flipX = root.flipX; r.flipY = root.flipY
         r.opacity = root.opacity; r.blendMode = root.blendMode
         r.isVisible = root.isVisible; r.isLocked = root.isLocked
         r.exports = root.exports
@@ -469,7 +469,7 @@ enum Components {
         if old.hasOverride(.component), let y = old.swapID, let ym = doc.nodes[y], ym.isMainComponent, y != ctx.mainRoot.id, !containsItself(id, main: y, in: doc) {
             var l = ym
             l.name = m.name
-            l.rotation = m.rotation; l.flipX = m.flipX; l.flipY = m.flipY
+            l.rotation = m.rotation; l.axisTilt = m.axisTilt; l.flipX = m.flipX; l.flipY = m.flipY
             l.opacity = m.opacity; l.blendMode = m.blendMode; l.isVisible = m.isVisible
             l.constraints = m.constraints; l.layoutSizing = m.layoutSizing
             l.x = m.center.x - ym.width / 2; l.y = m.center.y - ym.height / 2
@@ -490,7 +490,7 @@ enum Components {
         apply(overrides: old.overrides, from: old, to: &n)
 
         let mr = ctx.mainRoot
-        let plain = mr.rotation == 0 && inst.rotation == 0 && !mr.flipX && !mr.flipY && !inst.flipX && !inst.flipY
+        let plain = mr.axisTilt == nil && inst.axisTilt == nil && mr.rotation == 0 && inst.rotation == 0 && !mr.flipX && !mr.flipY && !inst.flipX && !inst.flipY
         let center: CGPoint
         if plain {
             center = CGPoint(x: m.center.x - mr.x + inst.x, y: m.center.y - mr.y + inst.y)

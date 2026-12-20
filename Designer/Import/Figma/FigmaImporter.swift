@@ -415,21 +415,21 @@ nonisolated final class FigmaBuilder {
         let type = f.type
         if type == "INSTANCE" && !f.isExpanded { f = expand(f, inherited: [], derived: [], depth: 0) }
 
-        let baseKind: NodeKind
+        let kind: NodeKind
         switch type {
         case "FRAME", "SYMBOL", "INSTANCE", "COMPONENT_SET", "SECTION":
             let looksLikeGroup = type == "FRAME" && f["resizeToFit"]?.bool == true && (f["stackMode"]?.string ?? "NONE") == "NONE"
                 && !(f["fillPaints"]?.array ?? []).contains { $0["visible"]?.bool != false }
                 && (f["strokePaints"]?.array ?? []).isEmpty
-            baseKind = looksLikeGroup ? .group : .frame
-        case "GROUP", "BOOLEAN_OPERATION": baseKind = .group
-        case "RECTANGLE", "ROUNDED_RECTANGLE": baseKind = .rectangle
-        case "ELLIPSE": baseKind = .ellipse
-        case "REGULAR_POLYGON": baseKind = .polygon
-        case "STAR": baseKind = .star
-        case "LINE": baseKind = .line
-        case "VECTOR": baseKind = .path
-        case "TEXT": baseKind = .text
+            kind = looksLikeGroup ? .group : .frame
+        case "GROUP", "BOOLEAN_OPERATION": kind = .group
+        case "RECTANGLE", "ROUNDED_RECTANGLE": kind = .rectangle
+        case "ELLIPSE": kind = .ellipse
+        case "REGULAR_POLYGON": kind = .polygon
+        case "STAR": kind = .star
+        case "LINE": kind = .line
+        case "VECTOR": kind = .path
+        case "TEXT": kind = .text
         default:
             if !Self.silentTypes.contains(type) {
                 skipped[type.lowercased().replacingOccurrences(of: "_", with: " "), default: 0] += 1
@@ -441,13 +441,6 @@ nonisolated final class FigmaBuilder {
         let world = local.concatenating(parentWorld)
         let size = f.size
         let place = FigPlacement(size: size, world: world)
-        // A sheared shape can't stay a native shape: it becomes a vector of Figma's outline.
-        var kind = baseKind
-        var useOutline = false
-        if place.isSkewed, [.rectangle, .ellipse, .polygon, .star].contains(kind), f["fillGeometry"]?.array.isEmpty == false {
-            kind = .path
-            useOutline = true
-        }
         var n = Node(kind: kind, name: f.name, rect: place.rect)
         n.parentID = parent
         n.rotation = place.rotation
@@ -463,7 +456,8 @@ nonisolated final class FigmaBuilder {
         if f["proportionsConstrained"]?.bool == true { n.lockAspect = true }
         n.constraints = constraints(f)
         n.exports = exports(f)
-        if place.isSkewed && kind != .path { note("Skewed layers are straightened") }
+        // Groups are refitted to their children, which already carry the world transform.
+        if kind != .group { n.axisTilt = place.axisTilt }
 
         switch kind {
         case .frame:
@@ -513,7 +507,7 @@ nonisolated final class FigmaBuilder {
             n.y = place.rect.midY
             n.path = VectorPath(points: [PathPoint(.zero), PathPoint(CGPoint(x: n.width, y: 0))])
         case .path:
-            guard vectorGeometry(f, place: place, world: world, outline: useOutline, into: &n) else {
+            guard vectorGeometry(f, place: place, into: &n) else {
                 skipped["vector without readable geometry", default: 0] += 1
                 return nil
             }
@@ -587,11 +581,11 @@ nonisolated final class FigmaBuilder {
     // MARK: Geometry
 
     /// A vector's outline: its vector network (editable points), or the outline Figma computed.
-    private func vectorGeometry(_ f: FigNode, place: FigPlacement, world: CGAffineTransform, outline: Bool, into n: inout Node) -> Bool {
+    private func vectorGeometry(_ f: FigNode, place: FigPlacement, into n: inout Node) -> Bool {
         var contours: [Contour] = []
         var evenOdd = false
         let size = f.size
-        if !outline, let vd = f["vectorData"], let data = blob(vd["vectorNetworkBlob"]), let net = FigGeometry.network(data),
+        if let vd = f["vectorData"], let data = blob(vd["vectorNetworkBlob"]), let net = FigGeometry.network(data),
            !net.segments.isEmpty || (f["fillGeometry"]?.array ?? []).isEmpty {
             let ns = CGSize(width: vd["normalizedSize"]?["x"]?.double ?? size.width, height: vd["normalizedSize"]?["y"]?.double ?? size.height)
             let k = CGSize(width: ns.width > 1e-9 ? size.width / ns.width : 1, height: ns.height > 1e-9 ? size.height / ns.height : 1)
@@ -607,29 +601,8 @@ nonisolated final class FigmaBuilder {
         guard !contours.isEmpty else { return false }
         n.fills = fills(f["fillPaints"])
         applyStrokes(f, to: &n)
-        if !outline { n.cornerRadius = f["cornerRadius"]?.double ?? 0 }
-        if place.isSkewed {
-            // Bake the whole transform into the points; the layer itself stays upright.
-            contours = contours.map { $0.applying(world) }
-            guard let box = FigGeometry.bounds(contours) else { return false }
-            contours = contours.map { $0.applying(CGAffineTransform(translationX: -box.minX, y: -box.minY)) }
-            n.x = box.minX; n.y = box.minY; n.width = max(box.width, 0.01); n.height = max(box.height, 0.01)
-            n.rotation = 0; n.flipX = false
-            // The path now lives in a different local rectangle. Its paint must undergo
-            // the same change of basis, including any reflection and rotation.
-            func rebase(_ p: GradientPoint) -> GradientPoint {
-                let q = CGPoint(x: p.x * size.width, y: p.y * size.height).applying(world)
-                return GradientPoint((q.x - box.minX) / n.width, (q.y - box.minY) / n.height)
-            }
-            func rebased(_ paint: Paint) -> Paint {
-                guard let h = paint.handles else { return paint }
-                var result = paint
-                result.handles = GradientHandles(start: rebase(h.start), end: rebase(h.end), width: rebase(h.width))
-                return result
-            }
-            n.fills = n.fills.map(rebased)
-            for i in n.strokes.indices { n.strokes[i].paint = n.strokes[i].paint.map(rebased) }
-        } else if place.scale != CGSize(width: 1, height: 1) {
+        n.cornerRadius = f["cornerRadius"]?.double ?? 0
+        if place.scale != CGSize(width: 1, height: 1) {
             contours = contours.map { $0.applying(CGAffineTransform(scaleX: place.scale.width, y: place.scale.height)) }
         }
         guard let path = FigGeometry.path(contours, evenOdd: evenOdd) else { return false }

@@ -408,3 +408,37 @@ extension MetalPreviewTests {
         #expect(!preview.holdingPreviousFrame && preview.byteCount == 0)
     }
 }
+
+extension MetalPreviewTests {
+    @Test func importedGridFollowsBothAxesOfTheScreen() throws {
+        // A single grid intersection. Sample along each line away from the
+        // centre, where a fill fitted to the page bounds would miss the line.
+        let ctx = try #require(CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 400,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fill(CGRect(x: 47, y: 0, width: 6, height: 100))
+        ctx.fill(CGRect(x: 0, y: 47, width: 100, height: 6))
+        let bitmap = NSBitmapImageRep(cgImage: try #require(ctx.makeImage()))
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        typealias Fig = FigmaImportTests
+        let paint = Fig.obj(["type": .enumCase("IMAGE"), "imageScaleMode": .enumCase("FILL"),
+                             "image": Fig.obj(["hash": .bytes(Data([1]))])])
+        for (rotation, tilt) in [(0.0, -13.74), (25.5, 25.97), (-30, 30), (30, -30), (15.05, 0), (-12.24, 0)] {
+            let x = radians(rotation), y = radians(rotation - tilt)
+            let world = CGAffineTransform(a: cos(x), b: sin(x), c: -sin(y), d: cos(y), tx: 80, ty: 80)
+            let result = try Fig.build([
+                Fig.node(2, "GROUP", parent: 1, transform: world),
+                Fig.node(3, "ROUNDED_RECTANGLE", parent: 2, size: CGSize(width: 100, height: 100),
+                         ["fillPaints": .array([paint])]),
+            ], images: ["01": png])
+            let pixels = try render(try #require(MetalPreview()), result.document)
+            for (u, v) in [(15, 50), (85, 50), (50, 15), (50, 85), (15, 15)] {
+                let p = CGPoint(x: u, y: v).applying(world)
+                let value = pixels[(Int(p.y) * 256 + Int(p.x)) * 4]
+                #expect(u == 50 || v == 50 ? value < 30 : value > 225)
+            }
+        }
+    }
+}

@@ -6,7 +6,7 @@ extension SVGExporter {
     /// A node's local → page transform as an attribute, empty when it is the identity.
     static func transformAttribute(_ n: Node) -> String {
         let t = n.transform
-        if n.rotation == 0 && !n.flipX && !n.flipY {
+        if n.rotation == 0 && n.axisTilt == nil && !n.flipX && !n.flipY {
             return n.x == 0 && n.y == 0 ? "" : " transform=\"translate(\(f(n.x)) \(f(n.y)))\""
         }
         return " transform=\"matrix(\(f(t.a)) \(f(t.b)) \(f(t.c)) \(f(t.d)) \(f(t.tx)) \(f(t.ty)))\""

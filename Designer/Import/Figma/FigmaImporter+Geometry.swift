@@ -10,8 +10,7 @@ nonisolated struct FigPlacement {
     var flipX: Bool
     /// Scale baked into the size (Figma transforms are normally rigid, so this is usually 1).
     var scale: CGSize
-    /// The transform shears the layer, which a node can't express: its geometry has to be baked.
-    var isSkewed: Bool
+    var axisTilt: Double?
 
     init(size: CGSize, world m: CGAffineTransform) {
         let sx = hypot(m.a, m.b), sy = hypot(m.c, m.d)
@@ -25,7 +24,11 @@ nonisolated struct FigPlacement {
         if deg > 180 { deg -= 360 }
         rotation = deg
         let dot = (m.a * m.c + m.b * m.d) / max(sx * sy, 1e-12)
-        isSkewed = abs(dot) > 1e-3
+        // In the rotated, possibly reflected basis the unit Y axis is
+        // (dot, |det| / (sx * sy)). Reject singular bases before hit testing.
+        if abs(dot) > 1e-6, abs(det) > 1e-8 * sx * sy {
+            axisTilt = atan2(m.a * m.c + m.b * m.d, abs(det)) * 180 / .pi
+        }
         let w = size.width * scale.width, h = size.height * scale.height
         let c = CGPoint(x: size.width / 2, y: size.height / 2).applying(m)
         rect = CGRect(x: c.x - w / 2, y: c.y - h / 2, width: w, height: h)
@@ -257,12 +260,5 @@ nonisolated enum FigGeometry {
             points.append(contentsOf: c.points)
         }
         return VectorPath(points: points, closed: false, contourStarts: starts, closedContours: list.map(\.closed))
-    }
-
-    /// The bounds of the contours' anchors and handles (a slight over-estimate for curves).
-    static func bounds(_ contours: [Contour]) -> CGRect? {
-        var pts: [CGPoint] = []
-        for c in contours { for p in c.points { pts.append(p.p); if let i = p.inC { pts.append(i) }; if let o = p.outC { pts.append(o) } } }
-        return pts.isEmpty ? nil : CGRect(points: pts)
     }
 }

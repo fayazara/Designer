@@ -464,6 +464,9 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var width: Double = 100
     var height: Double = 100
     var rotation: Double = 0
+    /// Degrees the local Y axis leans toward X before flips and rotation.
+    /// Keeping both axes unit length preserves local image crops and text metrics.
+    var axisTilt: Double?
     var flipX = false
     var flipY = false
 
@@ -583,6 +586,10 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
         var t = CGAffineTransform(translationX: x + width / 2, y: y + height / 2)
         if rotation != 0 { t = t.rotated(by: radians(rotation)) }
         if flipX || flipY { t = t.scaledBy(x: flipX ? -1 : 1, y: flipY ? -1 : 1) }
+        if let axisTilt {
+            let angle = radians(axisTilt)
+            t = CGAffineTransform(a: 1, b: 0, c: sin(angle), d: cos(angle), tx: 0, ty: 0).concatenating(t)
+        }
         return t.translatedBy(x: -width / 2, y: -height / 2)
     }
 
@@ -590,7 +597,7 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
 
     /// Axis-aligned bounds in page space.
     var aabb: CGRect {
-        if rotation == 0 { return rect }
+        if rotation == 0 && axisTilt == nil { return rect }
         return CGRect(points: pageCorners)
     }
 

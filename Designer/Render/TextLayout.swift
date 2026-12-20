@@ -260,9 +260,9 @@ nonisolated enum TextLayout {
         }
         // Keep the visual anchor stable for rotated text; for unrotated text keep the top-left
         // (or the alignment edge for auto-width text).
-        if n.rotation != 0 {
-            let local = CGPoint(x: (n.width - oldW) / 2, y: (n.height - oldH) / 2)
-            n.setCenter(center + local.rotated(by: radians(n.rotation)))
+        if n.rotation != 0 || n.axisTilt != nil {
+            let delta = CGSize(width: (n.width - oldW) / 2, height: (n.height - oldH) / 2).applying(n.transform)
+            n.setCenter(CGPoint(x: center.x + delta.width, y: center.y + delta.height))
         } else if style.sizing == .autoWidth {
             switch style.align {
             case .left: break

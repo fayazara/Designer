@@ -267,6 +267,10 @@ enum AutoLayoutEngine {
     /// Rotated relative to the parent frame: such nodes keep their size and are placed by their bounds.
     static func isRotated(_ n: Node, in parent: Node?) -> Bool {
         guard let parent else { return false }
+        if n.axisTilt != nil || parent.axisTilt != nil {
+            let relative = n.transform.concatenating(parent.transform.inverted())
+            return abs(relative.b) > 1e-6 || abs(relative.c) > 1e-6
+        }
         let r = abs(normalizeDegrees(n.rotation - parent.rotation))
         return r > 0.001 && r < 359.999
     }
@@ -403,6 +407,10 @@ enum AutoLayoutEngine {
 
         func slotSize(_ n: Node, _ axis: Axis, parent: Node?) -> Double {
             guard AutoLayoutEngine.isRotated(n, in: parent), let parent else { return n.ownSize(axis) }
+            if n.axisTilt != nil || parent.axisTilt != nil {
+                let bounds = n.localRect.applying(n.transform.concatenating(parent.transform.inverted()))
+                return axis == .horizontal ? bounds.width : bounds.height
+            }
             let a = radians(n.rotation - parent.rotation)
             let c = abs(cos(a)), s = abs(sin(a))
             return axis == .horizontal ? n.width * c + n.height * s : n.width * s + n.height * c
@@ -706,7 +714,7 @@ enum AutoLayoutEngine {
             let oldTL = CGPoint.zero.applying(n.transform)
             let oldSize = CGSize(width: n.width, height: n.height)
             // Plain frames are the common case; computing their positions directly keeps them exact.
-            let plain = f.rotation == 0 && !f.flipX && !f.flipY
+            let plain = f.axisTilt == nil && f.rotation == 0 && !f.flipX && !f.flipY
             let target = plain ? CGPoint(x: f.x + x + sw / 2, y: f.y + y + sh / 2)
                                : CGPoint(x: x + sw / 2, y: y + sh / 2).applying(t)
             let exact = CGPoint(x: target.x - w / 2, y: target.y - h / 2)
@@ -746,10 +754,7 @@ enum AutoLayoutEngine {
         let corner = CGPoint.zero.applying(n.transform)
         n.width = w
         n.height = h
-        var m = CGAffineTransform.identity
-        if n.rotation != 0 { m = m.rotated(by: radians(n.rotation)) }
-        if n.flipX || n.flipY { m = m.scaledBy(x: n.flipX ? -1 : 1, y: n.flipY ? -1 : 1) }
-        let offset = CGPoint(x: -w / 2, y: -h / 2).applying(m)
-        n.setCenter(CGPoint(x: corner.x - offset.x, y: corner.y - offset.y))
+        let offset = CGSize(width: -w / 2, height: -h / 2).applying(n.transform)
+        n.setCenter(CGPoint(x: corner.x - offset.width, y: corner.y - offset.height))
     }
 }

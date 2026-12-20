@@ -206,7 +206,7 @@ final class MetalShapes {
                     items.append(Item(node: n, fill: paints.first, effects: effects, padding: pad, clip: clip))
                 }
                 if n.kind == .frame && !n.childIDs.isEmpty {
-                    guard n.rotation == 0, n.cornerRadius == 0, n.cornerRadii == nil, effects.isEmpty, !n.paintsFirstOnTop else { return false }
+                    guard n.rotation == 0 && n.axisTilt == nil, n.cornerRadius == 0, n.cornerRadii == nil, effects.isEmpty, !n.paintsFirstOnTop else { return false }
                     let inner = n.aabb.intersection(clip)
                     if inner.isEmpty { continue }
                     guard collect(frame.index.candidates(n.childIDs, parent: id, in: inner), clip: inner) else { return false }

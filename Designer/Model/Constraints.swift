@@ -146,7 +146,7 @@ enum ConstraintEngine {
 
         if c.isBoolean {
             let target = CGRect(points: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0).corners.map { $0.applying(toPage) })
-            if new.rotation == 0 && !rotated && target.width > 0.0001 && target.height > 0.0001 {
+            if new.axisTilt == nil && new.rotation == 0 && !rotated && target.width > 0.0001 && target.height > 0.0001 {
                 Editor.scale([c.id], from: c.aabb, to: target, in: &doc)
             } else {
                 let d = target.center - c.aabb.center
