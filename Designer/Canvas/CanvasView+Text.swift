@@ -1,7 +1,7 @@
 import AppKit
 
-/// Inline text editing: a borderless NSTextView laid over the text node, styled at the current
-/// zoom so it lines up with what the renderer draws.
+/// Inline text editing: a borderless NSTextView laid over the text node, using the same
+/// document coordinates as the renderer.
 extension CanvasView {
     func beginTextEditing(_ id: UUID, isNew: Bool) {
         if textEditingID == id { return }
@@ -45,12 +45,12 @@ extension CanvasView {
         needsDisplay = true
     }
 
-    /// Rebuilds the editor's attributes from the node, so runs, inspector edits and zoom all
+    /// Rebuilds the editor's attributes from the node, so runs and inspector edits all
     /// show up in the overlay exactly as the renderer draws them.
     private func applyTextAttributes() {
         guard let tv = textView, let id = textEditingID, let n = editor.document.nodes[id] else { return }
         let style = n.textStyle ?? TextStyle()
-        let base = TextLayout.attributes(style, color: n.baseTextColor.nsColor, scale: zoom)
+        let base = TextLayout.attributes(style, color: n.baseTextColor.nsColor)
         if let storage = tv.textStorage {
             let selected = tv.selectedRanges
             // The overlay shows the case-transformed text (same length as the content), so typed
@@ -65,7 +65,7 @@ extension CanvasView {
                 let span = NSRange(location: prefix, length: old.length - prefix - suffix)
                 storage.replaceCharacters(in: span, with: new.substring(with: span))
             }
-            let full = TextLayout.attributed(n, scale: zoom)
+            let full = TextLayout.attributed(n)
             if full.length == storage.length {
                 storage.beginEditing()
                 full.enumerateAttributes(in: NSRange(location: 0, length: full.length)) { attrs, range, _ in
@@ -77,7 +77,7 @@ extension CanvasView {
         }
         tv.defaultParagraphStyle = base[.paragraphStyle] as? NSParagraphStyle
         tv.needsDisplay = true  // list markers are drawn by the view
-        textEdit.signature = TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor, zoom: zoom)
+        textEdit.signature = TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor)
         updateTypingAttributes()
     }
 
@@ -90,7 +90,7 @@ extension CanvasView {
         let segments = n.textSegments()
         let at = max(0, loc - 1)
         var resolved = (segments.first { NSLocationInRange(at, $0.range) } ?? segments[segments.count - 1]).style
-        var attrs = TextLayout.attributes(style, color: n.baseTextColor.nsColor, scale: zoom)
+        var attrs = TextLayout.attributes(style, color: n.baseTextColor.nsColor)
         if let pending = textEdit.typing {
             var s = TextRunStyle(fontFamily: resolved.fontFamily, weight: resolved.weight, fontSize: resolved.fontSize,
                                  italic: resolved.italic, color: resolved.color, letterSpacing: resolved.letterSpacing,
@@ -98,7 +98,7 @@ extension CanvasView {
             s.overlay(pending)
             resolved = ResolvedRun(base: style, color: resolved.color, run: s)
         }
-        for (k, v) in TextLayout.runAttributes(resolved, like: style, scale: zoom) { attrs[k] = v }
+        for (k, v) in TextLayout.runAttributes(resolved, like: style) { attrs[k] = v }
         tv.typingAttributes = attrs
     }
 
@@ -120,22 +120,22 @@ extension CanvasView {
 
     func layoutTextEditor() {
         guard let tv = textView, let id = textEditingID, let n = editor.document.nodes[id] else { return }
-        if textEdit.signature != TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor, zoom: zoom) {
+        if textEdit.signature != TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor) {
             applyTextAttributes()
         }
-        let style = n.textStyle ?? TextStyle()
-        let fixed = style.sizing.wraps
-        let w = CGFloat(n.width) * zoom + (fixed ? 0 : 8)
-        let h = CGFloat(n.height) * zoom + 4
-        let c = editor.camera.toScreen(n.center)
+        // Scale the completed layout. Resolving a new font at the screen size changes
+        // optical sizing, glyph advances and baseline rounding as editing begins.
+        let width = TextLayout.layoutWidth(n)
+        let padding = 4 / zoom
+        let size = CGSize(width: n.width + 2 * padding, height: n.height + 2 * padding)
+        let center = editor.camera.toScreen(n.center)
         tv.frameCenterRotation = 0
-        var origin = CGPoint(x: c.x - CGFloat(n.width) * zoom / 2, y: c.y - CGFloat(n.height) * zoom / 2)
-        // Auto-width text grows away from its alignment edge.
-        if !fixed && style.align == .right { origin.x -= 8 } else if !fixed && style.align == .center { origin.x -= 4 }
-        tv.frame = CGRect(origin: origin, size: CGSize(width: w, height: h))
-        tv.textContainer?.containerSize = CGSize(width: fixed ? CGFloat(n.width) * zoom : 1_000_000, height: 1_000_000)
+        tv.frame = CGRect(x: center.x - size.width * zoom / 2, y: center.y - size.height * zoom / 2,
+                          width: size.width * zoom, height: size.height * zoom)
+        tv.bounds = CGRect(origin: .zero, size: size)
         tv.textContainer?.widthTracksTextView = false
-        tv.textContainerInset = NSSize(width: 0, height: TextLayout.verticalOffset(n) * zoom)
+        tv.textContainer?.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
+        tv.textContainerInset = NSSize(width: padding, height: padding + TextLayout.verticalOffset(n))
         if n.rotation != 0 { tv.frameCenterRotation = CGFloat(-n.rotation) }
     }
 
@@ -218,7 +218,6 @@ struct TextEditState {
         var style: TextStyle?
         var runs: [TextRun]?
         var color: RGBA
-        var zoom: CGFloat
     }
     var signature: Signature?
     /// A style toggled at the caret, applied to the next characters typed.

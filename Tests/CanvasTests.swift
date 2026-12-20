@@ -98,3 +98,48 @@ extension CanvasTests {
         #expect(editor.document.nodes.count == 2)
     }
 }
+
+extension CanvasTests {
+    @Test func inlineTextKeepsCanvasGlyphPositions() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        for alignment in [TextAlign.left, .center, .right] {
+            var doc = DesignDocument()
+            var node = Node(kind: .text, name: "Hello", rect: CGRect(x: 80.25, y: 60.5, width: 50, height: 20))
+            node.text = "Hello"
+            node.textStyle = TextStyle(align: alignment)
+            TextLayout.fit(&node)
+            doc.insert(node, parent: nil, pageIndex: 0)
+            let editor = Editor(document: doc)
+            let canvas = CanvasView(editor: editor)
+            window.contentView = canvas
+            defer { window.contentView = nil }
+            editor.camera = Camera(origin: .zero, zoom: 2.875)
+            editor.selection = [node.id]
+            let location = canvas.convert(editor.camera.toScreen(node.center), to: nil)
+            let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: location,
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 2, pressure: 1))
+            canvas.mouseDown(with: click)
+            let view = try #require(canvas.textView)
+            let manager = try #require(view.layoutManager)
+            let reference = TextLayout.layout(node)
+            for zoom in [2.875, 0.75, 1.5] {
+                if editor.camera.zoom != zoom { editor.camera.zoom = zoom }
+                #expect(view.selectedRange() == NSRange(location: 0, length: 5))
+                for i in 0..<5 {
+                    func position(_ layout: NSLayoutManager) -> CGPoint {
+                        layout.lineFragmentRect(forGlyphAt: i, effectiveRange: nil).origin + layout.location(forGlyphAt: i)
+                    }
+                    let actual = view.convert(view.textContainerOrigin + position(manager), to: canvas)
+                    let expected = editor.camera.toScreen(CGPoint(x: node.x, y: node.y) + position(reference.manager))
+                    #expect(abs(actual.x - expected.x) < 0.01)
+                    #expect(abs(actual.y - expected.y) < 0.01)
+                }
+            }
+            canvas.endTextEditing()
+            #expect(editor.document.nodes[node.id] == node)
+        }
+    }
+}

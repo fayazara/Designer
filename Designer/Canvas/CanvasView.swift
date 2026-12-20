@@ -339,6 +339,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 }
 
 final class CanvasTextView: NSTextView {
+    // NSTextView rounds and constrains the inset to the available space. At canvas
+    // zoom that can shift the entire line by several screen pixels.
+    override var textContainerOrigin: NSPoint {
+        NSPoint(x: textContainerInset.width, y: textContainerInset.height)
+    }
+
     var onCommit: (() -> Void)?
     var onToggle: ((TextToggle) -> Void)?
 
