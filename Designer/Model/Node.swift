@@ -101,11 +101,17 @@ nonisolated struct Paint: Codable, Equatable, Identifiable, Sendable {
     var imageAdjust: ImageAdjustments?
     var imageOpacity: Double?
     var imageRotation: Int?
+    /// Crop mode: where the picture sits, as a rect in the layer's unit square (so (0,0,1,1)
+    /// stretches it to the layer). Nil centres it at its scale. Optional so older documents decode.
+    var imageCrop: CGRect?
     /// Gradient handles (`GradientHandles`); nil uses the kind's default placement.
     var handles: GradientHandles?
     /// The colour style this solid fill follows; nil when it holds its own colour. Optional so
     /// older documents still decode.
     var styleID: UUID?
+    /// How this paint composites over the paints beneath it in the same layer (Figma's per-fill
+    /// blend). Nil is normal. Optional so older documents still decode.
+    var blendMode: BlendMode?
 
     init(_ color: RGBA) { self.color = color }
 
@@ -132,6 +138,9 @@ nonisolated struct Stroke: Codable, Equatable, Identifiable, Sendable {
     var join: StrokeJoin? = nil
     /// The colour style this stroke follows; nil when it holds its own colour.
     var styleID: UUID? = nil
+    /// A gradient (or picture) the stroke is painted with instead of `color`. Nil is a solid
+    /// stroke. Optional so older documents still decode.
+    var paint: Paint? = nil
 
     func resolvedCap(pathBased: Bool) -> StrokeCap { cap ?? (pathBased ? .round : .butt) }
     func resolvedJoin(pathBased: Bool) -> StrokeJoin { join ?? (pathBased ? .round : .miter) }
@@ -183,6 +192,20 @@ nonisolated struct Shadow: Codable, Equatable, Identifiable, Sendable {
     var blur: Double = 12
     var isInner = false
     var isEnabled = true
+    /// Grows (or, negative, shrinks) the shape that casts the shadow, like CSS box-shadow spread.
+    /// Optional so older documents still decode.
+    var spread: Double?
+    /// How the shadow composites with what lies beneath it; nil is normal.
+    var blendMode: BlendMode?
+
+    /// The outline that casts this shadow: the layer's shape grown by the spread for a drop
+    /// shadow, shrunk by it for an inner one (whose shadow is cast by everything outside).
+    func caster(_ path: CGPath) -> CGPath {
+        let s = CGFloat(spread ?? 0) * (isInner ? -1 : 1)
+        guard abs(s) > 0.001, !path.isEmpty else { return path }
+        let ring = path.copy(strokingWithWidth: abs(s) * 2, lineCap: .round, lineJoin: .miter, miterLimit: 10)
+        return s > 0 ? path.union(ring) : path.subtracting(ring)
+    }
 }
 
 nonisolated enum Marker: String, Codable, CaseIterable, Sendable {
@@ -192,6 +215,7 @@ nonisolated enum Marker: String, Codable, CaseIterable, Sendable {
 
 nonisolated enum BlendMode: String, Codable, CaseIterable, Sendable {
     case normal, multiply, screen, overlay, darken, lighten, colorDodge, colorBurn, softLight, hardLight, difference, exclusion
+    case hue, saturation, color, luminosity, plusLighter, plusDarker
 
     var title: String {
         switch self {
@@ -199,6 +223,8 @@ nonisolated enum BlendMode: String, Codable, CaseIterable, Sendable {
         case .colorBurn: "Color Burn"
         case .softLight: "Soft Light"
         case .hardLight: "Hard Light"
+        case .plusLighter: "Plus Lighter"
+        case .plusDarker: "Plus Darker"
         default: rawValue.capitalized
         }
     }
@@ -217,6 +243,12 @@ nonisolated enum BlendMode: String, Codable, CaseIterable, Sendable {
         case .hardLight: .hardLight
         case .difference: .difference
         case .exclusion: .exclusion
+        case .hue: .hue
+        case .saturation: .saturation
+        case .color: .color
+        case .luminosity: .luminosity
+        case .plusLighter: .plusLighter
+        case .plusDarker: .plusDarker
         }
     }
 
@@ -226,6 +258,8 @@ nonisolated enum BlendMode: String, Codable, CaseIterable, Sendable {
         case .colorBurn: "color-burn"
         case .softLight: "soft-light"
         case .hardLight: "hard-light"
+        case .plusLighter: "plus-lighter"
+        case .plusDarker: "plus-darker"
         default: rawValue
         }
     }
@@ -490,6 +524,8 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     /// Figma-style mask: this layer's outline clips every sibling above it. Nil (or false)
     /// is an ordinary layer; optional so older documents still decode.
     var isMask: Bool?
+    /// What of the mask clips: its outline (nil), its painted alpha, or its luminance.
+    var maskType: MaskType?
 
     var exports: [ExportSetting] = []
 
@@ -590,7 +626,7 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
         }
         for s in shadows where s.isEnabled && !s.isInner {
             let delta = pageOffset(for: s)
-            outset = max(outset, CGFloat(s.blur) * 1.5 + max(abs(delta.width), abs(delta.height)))
+            outset = max(outset, CGFloat(s.blur) * 1.5 + max(abs(delta.width), abs(delta.height)) + max(CGFloat(s.spread ?? 0), 0))
         }
         // A layer blur smears everything painted so far outward.
         if let blur = activeLayerBlur { outset += blur.reach }

@@ -529,7 +529,9 @@ private struct EffectStyleEditor: View {
                                 .help("Blur")
                         }
                         Columns {
-                            ColorField(color: shadow.color) { c in edit(key: "c\(i)") { if i < $0.shadows.count { $0.shadows[i].color = c } } }.span(3)
+                            ColorField(color: shadow.color) { c in edit(key: "c\(i)") { if i < $0.shadows.count { $0.shadows[i].color = c } } }.span(2)
+                            NumberField(label: "S", value: shadow.spread ?? 0, range: -500...500) { v in edit(key: "s\(i)") { if i < $0.shadows.count { $0.shadows[i].spread = v == 0 ? nil : v } } }
+                                .help("Spread")
                         }
                     }
                 }

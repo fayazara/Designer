@@ -40,17 +40,24 @@ extension FigmaBuilder {
                 note("Some pictures were missing from the file")
                 return nil
             }
-            let mode: ImageFillMode
+            var mode: ImageFillMode
+            var crop: CGRect?
             switch p["imageScaleMode"]?.string {
             case "FIT": mode = .fit
             case "TILE": mode = .tile
             case "STRETCH":
-                // A crop: Designer has no offset crop, so it covers the shape instead.
-                mode = .fill
-                if let m = CGAffineTransform(fig: p["transform"]), !m.isIdentity { note("Cropped pictures fill their shape") }
+                // A crop. The transform maps the layer's unit square into the picture's, so its
+                // inverse places the picture over the layer.
+                mode = .crop
+                crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+                if let m = CGAffineTransform(fig: p["transform"]), abs(m.a * m.d - m.b * m.c) > 1e-9 {
+                    if abs(m.b) > 1e-6 || abs(m.c) > 1e-6 { note("Rotated picture crops were straightened") }
+                    crop = CGRect(x: 0, y: 0, width: 1, height: 1).applying(m.inverted()).standardized
+                }
             default: mode = .fill
             }
             out = .image(asset, mode: mode)
+            out.imageCrop = crop
             if mode == .tile { out.imageScale = p["scale"]?.double ?? 1 }
             if opacity < 1 { out.imageOpacity = opacity }
             if let r = p["rotation"]?.double, r != 0 {
@@ -69,6 +76,8 @@ extension FigmaBuilder {
             return nil
         }
         out.isEnabled = visible
+        let blend = blendMode(p["blendMode"]?.string)
+        if blend != .normal { out.blendMode = blend }
         return out
     }
 
@@ -97,7 +106,7 @@ extension FigmaBuilder {
         case let t where t.hasPrefix("GRADIENT"):
             let s = stops(p, opacity: opacity)
             guard !s.isEmpty else { return nil }
-            note("Gradient strokes use a solid colour")
+            // The average colour stands in wherever a gradient stroke can't be drawn.
             let n = Double(s.count)
             return RGBA(s.map(\.color.r).reduce(0, +) / n, s.map(\.color.g).reduce(0, +) / n,
                         s.map(\.color.b).reduce(0, +) / n, s.map(\.color.a).reduce(0, +) / n)
@@ -132,6 +141,10 @@ extension FigmaBuilder {
         for p in paints {
             guard let c = strokeColor(p) else { continue }
             var s = Stroke(color: c, width: weight, align: align, dash: dash, isEnabled: p["visible"]?.bool ?? true)
+            if p["type"]?.string?.hasPrefix("GRADIENT") == true, var g = paint(p) {
+                g.isEnabled = true
+                s.paint = g
+            }
             s.cap = n.isPathBased ? (cap ?? .butt) : cap
             s.join = join
             n.strokes.append(s)
@@ -162,18 +175,61 @@ extension FigmaBuilder {
                 s.blur = e["radius"]?.double ?? 0
                 s.isInner = e["type"]?.string == "INNER_SHADOW"
                 s.isEnabled = visible
-                if let spread = e["spread"]?.double, abs(spread) > 0.01 { note("Shadow spread isn't supported yet") }
+                if let spread = e["spread"]?.double, abs(spread) > 0.01 { s.spread = spread }
+                let blend = blendMode(e["blendMode"]?.string)
+                if blend != .normal { s.blendMode = blend }
                 n.shadows.append(s)
             case "FOREGROUND_BLUR":
-                n.layerBlur = Blur(radius: e["radius"]?.double ?? 0, isEnabled: visible)
-                if e["blurOpType"]?.string == "PROGRESSIVE" { note("Progressive blurs became uniform") }
+                n.layerBlur = blur(e, visible: visible)
             case "BACKGROUND_BLUR":
-                n.backgroundBlur = Blur(radius: e["radius"]?.double ?? 0, isEnabled: visible)
+                n.backgroundBlur = blur(e, visible: visible)
+            case "GLASS":
+                // Figma's glass refracts and lights its edges; the frosted backdrop is the part
+                // Designer can draw.
+                if n.backgroundBlur == nil {
+                    n.backgroundBlur = Blur(radius: max(e["radius"]?.double ?? 0, 4), isEnabled: visible)
+                }
+                note("Glass effects became background blurs")
+            case "NOISE":
+                var fx = NoiseEffect()
+                switch e["noiseType"]?.string {
+                case "DUOTONE": fx.kind = .duo
+                case "MULTITONE": fx.kind = .multicolor
+                default: fx.kind = .mono
+                }
+                fx.size = e["noiseSize"]?["x"]?.double ?? fx.size
+                fx.density = min(max(e["density"]?.double ?? fx.density, 0), 1)
+                fx.opacity = e["opacity"]?.double ?? fx.opacity
+                fx.color = color(e["color"]) ?? fx.color
+                fx.secondColor = color(e["secondaryColor"]) ?? fx.secondColor
+                fx.seed = e["seed"]?.int ?? fx.seed
+                fx.isEnabled = visible
+                n.surfaceEffects.edit { $0.noise = fx }
+            case "GRAIN":
+                var fx = TextureEffect()
+                fx.size = e["noiseSize"]?["x"]?.double ?? fx.size
+                fx.radius = e["radius"]?.double ?? fx.radius
+                fx.clipToShape = e["clipToShape"]?.bool ?? fx.clipToShape
+                fx.seed = e["seed"]?.int ?? fx.seed
+                fx.isEnabled = visible
+                n.surfaceEffects.edit { $0.texture = fx }
             case let t?:
                 note("\(t.lowercased().replacingOccurrences(of: "_", with: " ").capitalized) effects aren't supported")
             default: break
             }
         }
+    }
+
+    /// A uniform blur, or a progressive one from `startRadius` at `startOffset` to `radius` at
+    /// `endOffset` (both in the layer's unit square).
+    private func blur(_ e: KiwiValue, visible: Bool) -> Blur {
+        let radius = e["radius"]?.double ?? 0
+        guard e["blurOpType"]?.string == "PROGRESSIVE" else { return Blur(radius: radius, isEnabled: visible) }
+        func point(_ v: KiwiValue?, _ d: CGPoint) -> CGPoint {
+            CGPoint(x: v?["x"]?.double ?? d.x, y: v?["y"]?.double ?? d.y)
+        }
+        let ramp = BlurRamp(endRadius: radius, start: point(e["startOffset"], CGPoint(x: 0.5, y: 0)), end: point(e["endOffset"], CGPoint(x: 0.5, y: 1)))
+        return Blur(radius: e["startRadius"]?.double ?? 0, isEnabled: visible, ramp: ramp)
     }
 
     // MARK: Type

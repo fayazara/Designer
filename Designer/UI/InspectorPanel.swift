@@ -1118,8 +1118,16 @@ private struct PaintRow: View {
                             if kind == paint.kind { Label(kind.title, icon: "checkmark") } else { Text(kind.title) }
                         }
                     }
+                    Divider()
+                    // How this fill composites over the fills beneath it.
+                    Menu("Blend Mode") {
+                        ForEach(BlendMode.allCases, id: \.self) { mode in
+                            Toggle(mode.title, isOn: Binding(get: { (paint.blendMode ?? .normal) == mode },
+                                                             set: { _ in update("Fill Blend Mode") { $0.blendMode = mode == .normal ? nil : mode } }))
+                        }
+                    }
                 } label: {
-                    MenuFieldLabel(title: paint.kind.title, icon: Self.icon(paint.kind))
+                    MenuFieldLabel(title: paint.blendMode.map { "\(paint.kind.title) · \($0.title)" } ?? paint.kind.title, icon: Self.icon(paint.kind))
                 }
                 .menuStyle(.button)
                 .buttonStyle(.plain)
@@ -1190,7 +1198,9 @@ private struct StrokeRow: View {
         VStack(spacing: DS.rowGap) {
             Columns {
                 Group {
-                    if let style = editor.styles.color(stroke.styleID) {
+                    if let paint = stroke.paint, paint.kind.isGradient {
+                        GradientFieldRow(editor: editor, index: index, paint: paint, stroke: true)
+                    } else if let style = editor.styles.color(stroke.styleID) {
                         LinkedStyleField(name: style.name, preview: .color(style.color), config: editor.strokeStylePicker(index, selected: style.id)) {
                             editor.detachStrokeStyle(index)
                         }
@@ -1227,7 +1237,27 @@ private struct StrokeRow: View {
                     .help("Dash length (0 = solid)")
             }
             .opacity(stroke.isEnabled ? 1 : 0.5)
-            Columns(count: isPath ? 2 : 1) {
+            Columns(count: isPath ? 3 : 2) {
+                let kind = stroke.paint?.kind ?? .solid
+                FieldMenu(title: kind.title, icon: PaintRow.icon(kind),
+                          options: PaintKind.allCases.filter { $0 != .image }.map { ($0, $0.title) }, selection: kind) { k in
+                    update("Stroke Type") { s in
+                        guard k != .solid else {
+                            if let p = s.paint { s.color = p.sortedStops.first?.color ?? s.color }
+                            s.paint = nil
+                            return
+                        }
+                        var p = s.paint ?? Paint(s.color)
+                        p.kind = k
+                        p.handles = nil
+                        if p.stops.count < 2 {
+                            p.stops = [GradientStop(position: 0, color: s.color.withAlpha(1)), GradientStop(position: 1, color: s.color.withAlpha(0))]
+                        }
+                        s.paint = p
+                        s.styleID = nil
+                    }
+                }
+                .help("Stroke paint")
                 if isPath {
                     let cap = stroke.resolvedCap(pathBased: true)
                     FieldMenu(title: cap.title, icon: cap.icon, options: StrokeCap.allCases.map { ($0, $0.title) }, selection: cap) { c in
@@ -1441,7 +1471,9 @@ private struct ShadowRow: View {
                         .help("Blur")
                 }
                 Columns {
-                    ColorField(color: shadow.color) { c in update("Shadow Color", key: "c") { $0.color = c } }.span(3)
+                    ColorField(color: shadow.color) { c in update("Shadow Color", key: "c") { $0.color = c } }.span(2)
+                    NumberField(label: "S", value: shadow.spread ?? 0, range: -500...500) { v in update("Shadow", key: "s") { $0.spread = v == 0 ? nil : v } }
+                        .help("Spread")
                 }
             }
             .opacity(shadow.isEnabled ? 1 : 0.5)

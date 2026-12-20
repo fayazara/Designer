@@ -32,7 +32,10 @@ enum FigmaImport {
         progress?("Importing \(url.lastPathComponent)…")
         Task {
             let loaded = await Task.detached(priority: .userInitiated) { () -> Result<FigmaImporter.Result, Error> in
-                guard let data = ImportKit.readFile(url) else {
+                // Mapped, not read: Figma files with many pictures run to hundreds of megabytes.
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else {
                     return .failure(FigFile.ReadError(message: "\(url.lastPathComponent) could not be read."))
                 }
                 return Result { try FigmaImporter.load(data, name: name) }

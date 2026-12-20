@@ -165,7 +165,9 @@ final class MetalShapes {
                     paints = [.image(ref)]
                 }
                 let effects = n.shadows.filter(\.isEnabled)
-                guard paints.count <= 1, effects.count <= 4 else { return false }
+                guard effects.allSatisfy({ ($0.spread ?? 0) == 0 && ($0.blendMode ?? .normal) == .normal }) else { return false }
+                guard paints.count <= 1, effects.count <= 4,
+                      paints.allSatisfy({ ($0.blendMode ?? .normal) == .normal }) else { return false }
                 // A monochrome mask cannot represent color emoji, multi-paint text
                 // or the full range of font fallback. Keep those on AppKit.
                 if n.kind == .text {

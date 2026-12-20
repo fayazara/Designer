@@ -5,6 +5,13 @@ import Foundation
 /// Figma-style masks. A mask layer's outline clips every sibling above it in the same parent
 /// (up to the end of that parent's child list); the mask itself is never painted. A hidden
 /// mask clips nothing, and a second mask higher up narrows the first rather than replacing it.
+/// How a mask clips the layers above it. Outline is the cheapest and the default; alpha and
+/// luminance render the mask (pictures, gradients, opacity and blur included).
+nonisolated enum MaskType: String, Codable, CaseIterable, Sendable {
+    case outline, alpha, luminance
+    var title: String { rawValue.capitalized }
+}
+
 nonisolated enum Masks {
     /// The mask's outline in page space. Groups contribute the union of their visible
     /// descendants; every other layer uses its own geometry, ignoring strokes and effects.

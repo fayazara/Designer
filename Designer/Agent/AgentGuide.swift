@@ -83,13 +83,14 @@ enum AgentGuide {
 
         ## Paint
         fills: [paint] painted bottom to top. paint = "#hex" | {kind: \(cases(PaintKind.self)), color, \
-        stops:[{position 0–1, color}], angle (degrees, 90 = top→bottom), isEnabled, imageMode: \(cases(ImageFillMode.self)), imageScale}. \
+        stops:[{position 0–1, color}], angle (degrees, 90 = top→bottom), isEnabled, imageMode: \(cases(ImageFillMode.self)), imageScale, \
+        blendMode (per fill, over the fills beneath)}. \
         Shorthand fill:"#hex" (or color:"#hex") sets one solid fill; fill:null removes all.
         Defaults: new frames are white (fill:null for none, e.g. for layout-only rows); shapes #D9D9D9; \
         text black.
-        strokes: [{color, width, align: \(cases(StrokeAlign.self)), dash, cap: \(cases(StrokeCap.self)), join: \(cases(StrokeJoin.self))}]. \
+        strokes: [{color, width, align: \(cases(StrokeAlign.self)), dash, cap: \(cases(StrokeCap.self)), join: \(cases(StrokeJoin.self)), paint (a gradient paint; replaces color)}]. \
         Shorthand stroke:"#hex" or stroke:{color, width}. strokeSides:{top,right,bottom,left} for per-side widths.
-        shadows: [{color, x, y, blur, isInner}]. layerBlur / backgroundBlur: {radius}. \
+        shadows: [{color, x, y, blur, spread, isInner, blendMode}]. layerBlur / backgroundBlur: {radius}. \
         surfaceEffects: {noise:{opacity, size, density}, texture:{size, radius}}.
 
         ## Shape

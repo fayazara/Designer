@@ -115,29 +115,93 @@ struct Renderer {
             for id in ids {
                 guard let n = doc.nodes[id] else { continue }
                 if n.isActiveMask {
-                    let path = Masks.path(for: id, in: doc)
+                    let clip = maskClip(id, in: ctx)
                     // Nothing above an empty or off-screen mask can show.
-                    guard reaches(path.boundingBoxOfPath) else { return }
-                    ctx.addPath(path)
-                    ctx.clip()
+                    guard reaches(clip.bounds) else { return }
+                    clip.apply(to: ctx)
                 } else if shown?.contains(id) ?? true {
                     draw(id, in: ctx)
                 }
             }
             return
         }
-        var masks: [(parent: UUID?, path: CGPath)] = []
+        var masks: [(parent: UUID?, clip: MaskClip)] = []
         for id in ids {
             guard let n = doc.nodes[id] else { continue }
-            if n.isActiveMask { masks.append((n.parentID, Masks.path(for: id, in: doc))); continue }
-            let applicable = masks.filter { $0.parent == n.parentID }.map(\.path)
+            if n.isActiveMask { masks.append((n.parentID, maskClip(id, in: ctx))); continue }
+            let applicable = masks.filter { $0.parent == n.parentID }.map(\.clip)
             if applicable.isEmpty { draw(id, in: ctx); continue }
-            if applicable.contains(where: { $0.boundingBoxOfPath.isNull }) { continue }
+            if applicable.contains(where: { $0.bounds.isNull }) { continue }
             ctx.saveGState()
-            for path in applicable { ctx.addPath(path); ctx.clip() }
+            for clip in applicable { clip.apply(to: ctx) }
             draw(id, in: ctx)
             ctx.restoreGState()
         }
+    }
+
+    /// What a mask clips to: its outline, or (alpha and luminance masks) a greyscale rendering of
+    /// it over the part of the page that can show.
+    enum MaskClip {
+        case path(CGPath)
+        case image(CGImage, CGRect)
+        case empty
+
+        var bounds: CGRect {
+            switch self {
+            case .path(let p): p.boundingBoxOfPath
+            case .image(_, let r): r
+            case .empty: .null
+            }
+        }
+
+        func apply(to ctx: CGContext) {
+            switch self {
+            case .path(let p):
+                ctx.addPath(p)
+                ctx.clip()
+            case let .image(image, r):
+                // Page space runs y-down; the mask's first row is the top of `r`.
+                ctx.translateBy(x: 0, y: r.minY + r.maxY)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.clip(to: r, mask: image)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.translateBy(x: 0, y: -(r.minY + r.maxY))
+            case .empty:
+                ctx.clip(to: .zero)
+            }
+        }
+    }
+
+    func maskClip(_ id: UUID, in ctx: CGContext) -> MaskClip {
+        guard let n = doc.nodes[id], let type = n.maskType, type != .outline else {
+            return .path(Masks.path(for: id, in: doc))
+        }
+        let region = doc.visualBounds(id).intersection(ctx.boundingBoxOfClipPath).integral
+        guard !region.isNull, region.width > 0, region.height > 0 else { return .empty }
+        let k = min(Self.scale(of: ctx), 4096 / max(region.width, region.height))
+        let w = max(Int(ceil(region.width * k)), 1), h = max(Int(ceil(region.height * k)), 1)
+        guard let paint = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let gray = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let src = paint.data, let dst = gray.data else { return .path(Masks.path(for: id, in: doc)) }
+        paint.translateBy(x: 0, y: CGFloat(h))
+        paint.scaleBy(x: CGFloat(w) / region.width, y: -CGFloat(h) / region.height)
+        paint.translateBy(x: -region.minX, y: -region.minY)
+        draw(id, in: paint)
+        let p = src.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        let g = dst.bindMemory(to: UInt8.self, capacity: w * h)
+        for i in 0..<(w * h) {
+            if type == .luminance {
+                // Premultiplied, so transparent pixels are already black.
+                let l = 0.2126 * Double(p[i * 4]) + 0.7152 * Double(p[i * 4 + 1]) + 0.0722 * Double(p[i * 4 + 2])
+                g[i] = UInt8(min(l.rounded(), 255))
+            } else {
+                g[i] = p[i * 4 + 3]
+            }
+        }
+        guard let image = gray.makeImage() else { return .empty }
+        return .image(image, region)
     }
 
     func draw(_ id: UUID, in ctx: CGContext) {
@@ -202,7 +266,7 @@ struct Renderer {
             drawImage(n, path: path, in: ctx)
             for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             drawShadows(n, path: path, inner: true, in: ctx)
-            for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, in: ctx) }
+            for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, rect: n.localRect, in: ctx) }
             if let noise { drawNoise(noise, path: path, alpha: noiseAlpha, in: ctx) }
         case .frame:
             drawShadows(n, path: path, inner: false, in: ctx)
@@ -223,7 +287,7 @@ struct Renderer {
             // A backdrop render ends inside the children: what paints over them is above the layer.
             if blur.stop?.reached != true {
                 drawShadows(n, path: path, inner: true, in: ctx)
-                for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, in: ctx) }
+                for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, rect: n.localRect, in: ctx) }
             }
         default:
             let open = n.isPathBased && !(n.path?.closed ?? false)
@@ -233,7 +297,7 @@ struct Renderer {
                 for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             }
             if !open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
-            for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: open, in: ctx, pathBased: n.isPathBased) }
+            for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: open, rect: n.localRect, in: ctx, pathBased: n.isPathBased) }
             if open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
             if n.isPathBased { drawMarkers(n, in: ctx) }
             if let noise, !open || n.kind == .path { drawNoise(noise, path: path, alpha: noiseAlpha, in: ctx) }
@@ -244,6 +308,18 @@ struct Renderer {
     // MARK: Paint
 
     private func fill(_ paint: Paint, path: CGPath, rect: CGRect, in ctx: CGContext) {
+        // A per-paint blend composites this paint over the paints and layers beneath it.
+        if let mode = paint.blendMode, mode != .normal {
+            ctx.saveGState()
+            ctx.setBlendMode(mode.cgBlendMode)
+            defer { ctx.restoreGState() }
+            fillPaint(paint, path: path, rect: rect, in: ctx)
+        } else {
+            fillPaint(paint, path: path, rect: rect, in: ctx)
+        }
+    }
+
+    private func fillPaint(_ paint: Paint, path: CGPath, rect: CGRect, in ctx: CGContext) {
         switch paint.kind {
         case .solid:
             ctx.addPath(path)
@@ -312,7 +388,7 @@ struct Renderer {
         ctx.interpolationQuality = .high
         let turns = paint.rotationDegrees
         let logical = turns == 90 || turns == 270 ? CGSize(width: base.size.height, height: base.size.width) : base.size
-        let layout = ImageFillLayout.layout(mode: paint.fillMode, imageSize: logical, in: rect, scale: paint.tileScale)
+        let layout = ImageFillLayout.layout(mode: paint.fillMode, imageSize: logical, in: rect, scale: paint.tileScale, crop: paint.imageCrop)
         // Adjusted or turned pictures come from a cache, sized for what is shown.
         var picture = base
         if paint.needsProcessedImage {
@@ -367,7 +443,7 @@ struct Renderer {
         return (rect.center - u * half, rect.center + u * half)
     }
 
-    private func stroke(_ s: Stroke, path: CGPath, open: Bool, in ctx: CGContext, pathBased: Bool = false) {
+    private func stroke(_ s: Stroke, path: CGPath, open: Bool, rect: CGRect, in ctx: CGContext, pathBased: Bool = false) {
         guard s.width > 0 else { return }
         ctx.saveGState()
         ctx.setStrokeColor(s.color.cgColor)
@@ -390,7 +466,15 @@ struct Renderer {
             ctx.setLineWidth(w * 2)
         }
         ctx.addPath(path)
-        ctx.strokePath()
+        if let paint = s.paint {
+            // Paint the gradient through the stroke's outline; dash, cap and join still apply.
+            ctx.replacePathWithStrokedPath()
+            ctx.clip()
+            let reach = w * 2 + 2
+            fill(paint, path: CGPath(rect: rect.insetBy(dx: -reach, dy: -reach), transform: nil), rect: rect, in: ctx)
+        } else {
+            ctx.strokePath()
+        }
         ctx.restoreGState()
     }
 
@@ -426,16 +510,18 @@ struct Renderer {
 
     private func drawShadows(_ n: Node, path: CGPath, inner: Bool, in ctx: CGContext) {
         for s in n.shadows where s.isEnabled && s.isInner == inner {
-            let reach = CGFloat(s.blur) * 3 + CGFloat(max(abs(s.x), abs(s.y))) + 4
+            let reach = CGFloat(s.blur) * 3 + CGFloat(max(abs(s.x), abs(s.y))) + CGFloat(abs(s.spread ?? 0)) + 4
+            let caster = s.caster(path)
             let box = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
             ctx.saveGState()
             applyShadow(s, of: n, in: ctx)
+            if let mode = s.blendMode { ctx.setBlendMode(mode.cgBlendMode) }
             if s.isInner {
                 // Clip to the shape, then fill everything *outside* it so its shadow falls inward.
                 ctx.addPath(path)
                 ctx.clip()
                 ctx.addRect(box)
-                ctx.addPath(path)
+                ctx.addPath(caster)
                 ctx.setFillColor(CGColor(gray: 0, alpha: 1))
                 ctx.fillPath(using: .evenOdd)
             } else {
@@ -444,7 +530,7 @@ struct Renderer {
                 ctx.addRect(box)
                 ctx.addPath(path)
                 ctx.clip(using: .evenOdd)
-                ctx.addPath(path)
+                ctx.addPath(caster)
                 ctx.setFillColor(CGColor(gray: 0, alpha: 1))
                 ctx.fillPath()
             }

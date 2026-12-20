@@ -132,7 +132,7 @@ enum SVGExporter {
                 defs += SVGExporter.imageDefinition(id: image, data: data, size: base.size)
             }
             let id = uid("fillimg")
-            let layout = ImageFillLayout.layout(mode: p.fillMode, imageSize: picture.size, in: n.localRect, scale: p.tileScale)
+            let layout = ImageFillLayout.layout(mode: p.fillMode, imageSize: picture.size, in: n.localRect, scale: p.tileScale, crop: p.imageCrop)
             defs += SVGExporter.imagePattern(id: id, image: image, size: picture.size, layout: layout, bounds: n.localRect, opacity: p.imageAlpha)
             return id
         }
@@ -195,14 +195,20 @@ enum SVGExporter {
             // Filters operate in node-local space. Percentage bounds clip large offsets
             // on small shapes and collapse entirely on horizontal or vertical lines.
             let reach = shadows.reduce(n.visualOutset) { current, shadow in
-                max(current, max(abs(shadow.x), abs(shadow.y)) + 1.5 * shadow.blur)
+                max(current, max(abs(shadow.x), abs(shadow.y)) + 1.5 * shadow.blur + abs(shadow.spread ?? 0))
             }
             let bounds = n.localRect.insetBy(dx: -reach - 2, dy: -reach - 2)
             var s = "    <filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\">\n"
             var drops: [String] = [], inners: [String] = []
             for (i, sh) in shadows.enumerated() {
                 let r = "s\(i)"
-                s += "      <feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"\(f(sh.blur / 2))\" result=\"\(r)a\"/>\n"
+                var source = "SourceAlpha"
+                let spread = (sh.spread ?? 0) * (sh.isInner ? -1 : 1)
+                if abs(spread) > 0.001 {
+                    s += "      <feMorphology in=\"SourceAlpha\" operator=\"\(spread > 0 ? "dilate" : "erode")\" radius=\"\(f(abs(spread)))\" result=\"\(r)m\"/>\n"
+                    source = "\(r)m"
+                }
+                s += "      <feGaussianBlur in=\"\(source)\" stdDeviation=\"\(f(sh.blur / 2))\" result=\"\(r)a\"/>\n"
                 s += "      <feOffset in=\"\(r)a\" dx=\"\(f(sh.x))\" dy=\"\(f(sh.y))\" result=\"\(r)b\"/>\n"
                 if sh.isInner {
                     // Subtract after blurring so pixels outside the silhouette contribute.
@@ -410,7 +416,8 @@ enum SVGExporter {
                 body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) fill=\"#000\" fill-opacity=\"0.001\"\(filter)/>\n"
             }
             for (i, fill) in fills.enumerated() where !open || n.kind == .path {
-                body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) fill=\(paintAttr(fill, n: n))\(i == 0 ? filter : "")/>\n"
+                let blend = fill.blendMode.map { $0 == .normal ? "" : " style=\"mix-blend-mode:\($0.css)\"" } ?? ""
+                body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) fill=\(paintAttr(fill, n: n))\(blend)\(i == 0 ? filter : "")/>\n"
             }
             if strokes { strokeElements(n, d: shape, indent: indent) }
         }
@@ -420,8 +427,13 @@ enum SVGExporter {
             let open = n.isPathBased && !(n.path?.closed ?? false)
             for s in n.strokes where s.isEnabled && s.width > 0 {
                 if let sides = n.activeStrokeSides { sideStrokeElements(n, s, sides, indent: indent); continue }
-                var attrs = " stroke=\"\(s.color.svgColor)\""
-                if s.color.a < 1 { attrs += " stroke-opacity=\"\(f(s.color.a))\"" }
+                var attrs: String
+                if let paint = s.paint {
+                    attrs = " stroke=\(paintAttr(paint, n: n))"
+                } else {
+                    attrs = " stroke=\"\(s.color.svgColor)\""
+                    if s.color.a < 1 { attrs += " stroke-opacity=\"\(f(s.color.a))\"" }
+                }
                 if s.dash > 0 { attrs += " stroke-dasharray=\"\(f(s.dash)) \(f(s.dash))\"" }
                 let cap = s.resolvedCap(pathBased: n.isPathBased), join = s.resolvedJoin(pathBased: n.isPathBased)
                 if cap != .butt { attrs += " stroke-linecap=\"\(cap.rawValue)\"" }

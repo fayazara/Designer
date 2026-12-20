@@ -6,13 +6,15 @@ struct GradientFieldRow: View {
     @Bindable var editor: Editor
     let index: Int
     let paint: Paint
+    /// Edits stroke `index`'s gradient rather than a fill's (no on-canvas handles).
+    var stroke = false
     @State private var presented = false
     @State private var hovering = false
 
     var body: some View {
-        let editing = editor.gradientEdit?.fillIndex == index && editor.gradientEdit?.nodeID == editor.selection.first && editor.selection.count == 1
+        let editing = !stroke && editor.gradientEdit?.fillIndex == index && editor.gradientEdit?.nodeID == editor.selection.first && editor.selection.count == 1
         Button {
-            editor.beginGradientEdit(fillIndex: index)
+            if !stroke { editor.beginGradientEdit(fillIndex: index) }
             presented = true
         } label: {
             HStack(spacing: DS.md) {
@@ -34,7 +36,7 @@ struct GradientFieldRow: View {
         .onHover { hovering = $0 }
         .help("Edit gradient stops")
         .popover(isPresented: $presented, arrowEdge: .leading) {
-            GradientStopsEditor(editor: editor, index: index)
+            GradientStopsEditor(editor: editor, index: index, stroke: stroke)
         }
     }
 }
@@ -53,27 +55,40 @@ struct GradientRamp: View {
 struct GradientStopsEditor: View {
     @Bindable var editor: Editor
     let index: Int
+    var stroke = false
+    /// The selected stop of a stroke gradient, which has no canvas edit state.
+    @State private var strokeStop = 0
     @State private var dragStop: Int?
     @State private var dragSerial = 0
 
     private var paint: Paint? {
         _ = editor.contentVersion
-        guard editor.selection.count == 1, let n = editor.selectedNodes.first, n.fills.indices.contains(index) else { return nil }
-        return n.fills[index]
+        guard editor.selection.count == 1, let n = editor.selectedNodes.first else { return nil }
+        if stroke { return n.strokes.indices.contains(index) ? n.strokes[index].paint : nil }
+        return n.fills.indices.contains(index) ? n.fills[index] : nil
     }
 
+    private var keyPrefix: String { stroke ? "stroke\(index)" : "fill\(index)" }
+    private var currentStop: Int { stroke ? strokeStop : editor.gradientEdit?.stop ?? 0 }
+    private func select(_ i: Int) { if stroke { strokeStop = i } else { editor.selectGradientStop(i) } }
+
     private func apply(_ name: String, key: String = "", _ body: @escaping (inout Paint) -> Void) {
-        let i = index
+        let i = index, stroke = stroke
         editor.updateSelection(key: key, name: name) { n in
-            guard i < n.fills.count else { return }
-            body(&n.fills[i])
+            if stroke {
+                guard i < n.strokes.count, n.strokes[i].paint != nil else { return }
+                body(&n.strokes[i].paint!)
+            } else {
+                guard i < n.fills.count else { return }
+                body(&n.fills[i])
+            }
         }
     }
 
     var body: some View {
         if let paint, paint.kind.isGradient {
             let stops = paint.sortedStops
-            let selected = min(max(editor.gradientEdit?.stop ?? 0, 0), stops.count - 1)
+            let selected = min(max(currentStop, 0), stops.count - 1)
             VStack(spacing: 0) {
                 VStack(spacing: DS.lg) {
                     StopBar(stops: stops, selected: selected,
@@ -95,7 +110,7 @@ struct GradientStopsEditor: View {
                             .opacity(stops.count <= 2 ? 0.4 : 1)
                         CellButton(symbol: "arrow.left.arrow.right", help: "Reverse stops") {
                             apply("Reverse Gradient") { $0.reverseStops() }
-                            editor.selectGradientStop(stops.count - 1 - selected)
+                            select(stops.count - 1 - selected)
                         }
                         .frame(width: 34)
                     }
@@ -103,7 +118,7 @@ struct GradientStopsEditor: View {
                 .padding(14)
                 ColorPickerView(color: stops[selected].color) { c in
                     let i = selected
-                    apply("Gradient Stop Color", key: "fill\(index)stopcolor\(i)") { $0.setStopColor(at: i, c) }
+                    apply("Gradient Stop Color", key: "\(keyPrefix)stopcolor\(i)") { $0.setStopColor(at: i, c) }
                 }
                 .id(selected)
             }
@@ -118,11 +133,11 @@ struct GradientStopsEditor: View {
     /// Applies `edit` to the live paint, then writes the stops back and follows the stop.
     private func setSelected(editor: Editor, paint: Paint, _ edit: @escaping (inout Paint, Int) -> Int) {
         var tmp = paint
-        let current = min(max(editor.gradientEdit?.stop ?? 0, 0), tmp.sortedStops.count - 1)
+        let current = min(max(currentStop, 0), tmp.sortedStops.count - 1)
         let new = edit(&tmp, current)
         let stops = tmp.stops
-        apply("Move Gradient Stop", key: "fill\(index)stoppos") { $0.setStops(stops) }
-        editor.selectGradientStop(new)
+        apply("Move Gradient Stop", key: "\(keyPrefix)stoppos") { $0.setStops(stops) }
+        select(new)
     }
 
     private func addStop(_ paint: Paint, selected: Int) {
@@ -133,7 +148,7 @@ struct GradientStopsEditor: View {
         let new = tmp.addStop(at: pos)
         let stops = tmp.stops
         apply("Add Gradient Stop") { $0.setStops(stops) }
-        editor.selectGradientStop(new)
+        select(new)
     }
 
     private func removeStop(_ paint: Paint, selected: Int) {
@@ -141,7 +156,7 @@ struct GradientStopsEditor: View {
         guard tmp.removeStop(at: selected) else { return }
         let stops = tmp.stops
         apply("Remove Gradient Stop") { $0.setStops(stops) }
-        editor.selectGradientStop(min(selected, stops.count - 1))
+        select(min(selected, stops.count - 1))
     }
 
     /// A press on the bar: take the stop under it, or add one there; either can then be dragged.
@@ -151,14 +166,14 @@ struct GradientStopsEditor: View {
         if let hit = stops.enumerated().min(by: { abs($0.element.position - fraction) < abs($1.element.position - fraction) }),
            abs(hit.element.position - fraction) * StopBar.trackWidth <= 9 {
             dragStop = hit.offset
-            editor.selectGradientStop(hit.offset)
+            select(hit.offset)
         } else {
             var tmp = paint
             let new = tmp.addStop(at: fraction)
             let all = tmp.stops
             apply("Add Gradient Stop") { $0.setStops(all) }
             dragStop = new
-            editor.selectGradientStop(new)
+            select(new)
         }
     }
 
@@ -167,9 +182,9 @@ struct GradientStopsEditor: View {
         var tmp = paint
         let new = tmp.moveStop(at: i, to: fraction)
         let stops = tmp.stops
-        apply("Move Gradient Stop", key: "fill\(index)stopdrag\(dragSerial)") { $0.setStops(stops) }
+        apply("Move Gradient Stop", key: "\(keyPrefix)stopdrag\(dragSerial)") { $0.setStops(stops) }
         dragStop = new
-        editor.selectGradientStop(new)
+        select(new)
     }
 }
 

@@ -14,9 +14,20 @@ nonisolated struct FigFile {
 
     /// The root `Message`: `nodeChanges` (every node, flat) and `blobs` (geometry buffers).
     var message: KiwiValue
-    /// Picture bytes by lowercase hex SHA-1, as paints refer to them.
+    /// Picture bytes by lowercase hex SHA-1, as paints refer to them (tests, and bare files).
     var images: [String: Data]
+    /// Pictures still inside the ZIP, read when a paint first asks for one: big files carry
+    /// hundreds of megabytes of pictures, many of them unused.
+    private var zip: ZipArchive?
+    private var imageEntries: [String: ZipArchive.Entry] = [:]
     var version: UInt32
+
+    /// The picture with this lowercase hex SHA-1.
+    func image(_ hash: String) -> Data? {
+        if let bytes = images[hash] { return bytes }
+        guard let zip, let e = imageEntries[hash] else { return nil }
+        return try? zip.contents(of: e)
+    }
 
     /// An already-decoded message (tests build these by hand).
     init(message: KiwiValue, images: [String: Data] = [:]) {
@@ -36,9 +47,9 @@ nonisolated struct FigFile {
             canvas = try zip.contents(of: entry)
             for e in zip.entries where e.name.hasPrefix("images/") {
                 let hash = String(e.name.dropFirst("images/".count)).lowercased()
-                guard !hash.isEmpty, let bytes = try? zip.contents(of: e) else { continue }
-                images[hash] = bytes
+                if !hash.isEmpty { imageEntries[hash] = e }
             }
+            self.zip = zip
         }
         let bytes = [UInt8](canvas)
         let header = Array("fig-kiwi".utf8)
@@ -84,11 +95,13 @@ nonisolated struct ZipArchive {
         var localOffset: Int
     }
 
-    let data: [UInt8]
+    /// The archive's bytes, unchanged (often memory-mapped), so a big file isn't copied.
+    let data: Data
     var entries: [Entry] = []
 
     init(_ data: Data) throws {
-        self.data = [UInt8](data)
+        // A contiguous zero-based copy-free view; slices of a larger Data keep their indices.
+        self.data = data.startIndex == 0 ? data : Data(data)
         let b = self.data
         func u16(_ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
         func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
@@ -123,7 +136,7 @@ nonisolated struct ZipArchive {
         let nameLen = Int(b[p + 26]) | Int(b[p + 27]) << 8, extraLen = Int(b[p + 28]) | Int(b[p + 29]) << 8
         let start = p + 30 + nameLen + extraLen
         guard start + e.compressedSize <= b.count else { throw FigFile.ReadError(message: "This ZIP archive is damaged.") }
-        let raw = Data(b[start..<start + e.compressedSize])
+        let raw = b.subdata(in: start..<start + e.compressedSize)
         switch e.method {
         case 0: return raw
         case 8:

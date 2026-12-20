@@ -85,6 +85,9 @@ nonisolated struct FigNode {
     var overridden: Set<String> = []
 
     subscript(key: String) -> KiwiValue? { props[key] }
+    /// What override paths call this node: its `overrideKey` when it has one (always, for
+    /// components that came from a library), otherwise its id.
+    var matchKey: String { FigmaBuilder.guid(props["overrideKey"]) ?? guid }
     var type: String { props["type"]?.string ?? "" }
     var name: String { props["name"]?.string ?? type.capitalized }
     var size: CGSize { CGSize(width: props["size"]?["x"]?.double ?? 0, height: props["size"]?["y"]?.double ?? 0) }
@@ -146,7 +149,7 @@ nonisolated final class FigmaBuilder {
     func asset(forHash hash: Data) -> UUID? {
         let hex = hash.map { String(format: "%02x", $0) }.joined()
         if let id = assetByHash[hex] { return id }
-        guard let bytes = file.images[hex] else { return nil }
+        guard let bytes = file.image(hex) else { return nil }
         let id = UUID()
         doc.assets[id] = bytes
         assetByHash[hex] = id
@@ -242,31 +245,74 @@ nonisolated final class FigmaBuilder {
         let derivedAll = parse(inst["derivedSymbolData"]) + derived
         var assignments: [String: KiwiValue] = [:]
         for a in inst["componentPropAssignments"]?.array ?? [] {
-            if let id = Self.guid(a["defID"]), let v = a["value"] { assignments[id] = v }
+            if let id = Self.guid(a["defID"]) { assignments[id] = Self.propValue(a) }
         }
         out.children = symbol.children.map { applyOverrides($0, overrides, derivedAll, assignments, depth: depth) }
         return out
     }
 
+    /// A component property's value: `value`, or the variable-style `varValue.value` newer files write.
+    static func propValue(_ a: KiwiValue) -> KiwiValue {
+        var out = a["value"]?.object ?? [:]
+        for (k, v) in a["varValue"]?["value"]?.object ?? [:] where out[k] == nil { out[k] = v }
+        return .object(out)
+    }
+
     private static let derivedKeys: Set<String> = ["size", "transform", "fillGeometry", "strokeGeometry"]
+
+    static func text(_ value: KiwiValue) -> String? { (value["textValue"] ?? value["textDataValue"])?["characters"]?.string }
+
+    /// The component properties a layer is bound to, field → property id. Newer files bind
+    /// through `parameterConsumptionMap` (PROP_REF entries), which wins over the older
+    /// `componentPropRefs` when both name the same field.
+    static func propBindings(_ n: FigNode) -> [(field: String, def: String)] {
+        var out: [String: String] = [:]
+        var order: [String] = []
+        for ref in n["componentPropRefs"]?.array ?? [] where ref["isDeleted"]?.bool != true {
+            guard let field = ref["componentPropNodeField"]?.string, let def = guid(ref["defID"]) else { continue }
+            if out[field] == nil { order.append(field) }
+            out[field] = def
+        }
+        for e in n["parameterConsumptionMap"]?["entries"]?.array ?? [] {
+            guard let field = e["variableField"]?.string,
+                  let def = guid(e["variableData"]?["value"]?["propRefValue"]?["defId"]) else { continue }
+            if out[field] == nil { order.append(field) }
+            out[field] = def
+        }
+        return order.map { ($0, out[$0]!) }
+    }
 
     private func applyOverrides(_ node: FigNode, _ overrides: [FigOverride], _ derived: [FigOverride],
                                 _ assignments: [String: KiwiValue], depth: Int) -> FigNode {
         var n = node
-        for o in overrides where o.path.count == 1 && o.path[0] == n.guid {
-            n.props.merge(o.props) { _, new in new }
+        let key = n.matchKey
+        for o in overrides where o.path.count == 1 && o.path[0] == key {
+            var props = o.props
+            // Property assignments add to the nested instance's own rather than replacing them.
+            if let added = props["componentPropAssignments"]?.array {
+                var byDef: [String: KiwiValue] = [:]
+                var order: [String] = []
+                for a in (n["componentPropAssignments"]?.array ?? []) + added {
+                    guard let id = Self.guid(a["defID"]) else { continue }
+                    if byDef[id] == nil { order.append(id) }
+                    byDef[id] = a
+                }
+                props["componentPropAssignments"] = .array(order.compactMap { byDef[$0] })
+            }
+            n.props.merge(props) { _, new in new }
             n.overridden.formUnion(o.props.keys)
         }
-        for d in derived where d.path.count == 1 && d.path[0] == n.guid {
+        for d in derived where d.path.count == 1 && d.path[0] == key {
             for (k, v) in d.props where Self.derivedKeys.contains(k) { n.props[k] = v }
         }
-        for ref in n["componentPropRefs"]?.array ?? [] where ref["isDeleted"]?.bool != true {
-            guard let def = Self.guid(ref["defID"]), let value = assignments[def] else { continue }
-            switch ref["componentPropNodeField"]?.string {
+        var slot: FigNode?
+        for (field, def) in Self.propBindings(n) {
+            guard let value = assignments[def] else { continue }
+            switch field {
             case "VISIBLE":
                 if let b = value["boolValue"]?.bool { n.props["visible"] = .bool(b); n.overridden.insert("visible") }
             case "TEXT_DATA":
-                if let chars = value["textValue"]?["characters"]?.string {
+                if let chars = Self.text(value) {
                     var data = n["textData"]?.object ?? [:]
                     data["characters"] = .string(chars)
                     if (data["characterStyleIDs"]?.array.count ?? 0) > chars.utf16.count { data["characterStyleIDs"] = nil }
@@ -274,15 +320,25 @@ nonisolated final class FigmaBuilder {
                     n.overridden.insert("textData")
                 }
             case "OVERRIDDEN_SYMBOL_ID":
-                if let g = value["guidValue"] { n.props["overriddenSymbolID"] = g; n.overridden.insert("overriddenSymbolID") }
+                if let g = value["guidValue"] ?? value["symbolIdValue"] { n.props["overriddenSymbolID"] = g; n.overridden.insert("overriddenSymbolID") }
+            case "SLOT_CONTENT_ID":
+                // A slot: the instance supplies this frame's content, stored as a frame of its own.
+                if let id = Self.guid(value["slotContentIdValue"]?["guid"]), let content = byGuid[id] {
+                    slot = content
+                }
             default: break
             }
         }
         if n.type == "INSTANCE" {
             func inner(_ list: [FigOverride]) -> [FigOverride] {
-                list.filter { $0.path.count > 1 && $0.path[0] == n.guid }.map { FigOverride(path: Array($0.path.dropFirst()), props: $0.props) }
+                list.filter { $0.path.count > 1 && $0.path[0] == key }.map { FigOverride(path: Array($0.path.dropFirst()), props: $0.props) }
             }
             return expand(n, inherited: inner(overrides), derived: inner(derived), depth: depth + 1)
+        }
+        if let slot {
+            // Slot content is the instance's own: its layers carry their own overrides.
+            n.children = slot.children.map { applyOverrides($0, [], [], [:], depth: depth + 1) }
+            return n
         }
         n.children = n.children.map { applyOverrides($0, overrides, derived, assignments, depth: depth) }
         return n
@@ -374,7 +430,10 @@ nonisolated final class FigmaBuilder {
         n.isVisible = f["visible"]?.bool ?? true
         n.isLocked = f["locked"]?.bool ?? false
         n.blendMode = blendMode(f["blendMode"]?.string)
-        if f["mask"]?.bool == true { n.isMask = true }
+        if f["mask"]?.bool == true {
+            n.isMask = true
+            n.maskType = maskType(f)
+        }
         if f["proportionsConstrained"]?.bool == true { n.lockAspect = true }
         n.constraints = constraints(f)
         n.exports = exports(f)
@@ -548,11 +607,30 @@ nonisolated final class FigmaBuilder {
         n.cornerSmoothing = f["cornerSmoothing"]?.double ?? 0
     }
 
-    private func blendMode(_ s: String?) -> BlendMode {
+    /// Figma masks clip by alpha unless set to outline or luminance. An opaque solid shape's
+    /// alpha is its outline, so those keep the cheaper outline clip.
+    private func maskType(_ f: FigNode) -> MaskType? {
+        switch f["maskType"]?.string {
+        case "LUMINANCE": return .luminance
+        case "OUTLINE", "VECTOR": return nil
+        default:
+            let plain = (f["fillPaints"]?.array ?? []).allSatisfy { p in
+                p["visible"]?.bool == false || ((p["type"]?.string ?? "SOLID") == "SOLID" &&
+                    (p["opacity"]?.double ?? 1) >= 0.999 && (p["color"]?["a"]?.double ?? 1) >= 0.999)
+            }
+            let blurred = (f["effects"]?.array ?? []).contains { $0["type"]?.string == "FOREGROUND_BLUR" && $0["visible"]?.bool != false }
+            let opaque = (f["opacity"]?.double ?? 1) >= 0.999
+            let content = f.type == "FRAME" && !f.children.isEmpty
+            return plain && opaque && !blurred && !content ? nil : .alpha
+        }
+    }
+
+    func blendMode(_ s: String?) -> BlendMode {
         let map: [String: BlendMode] = [
             "MULTIPLY": .multiply, "SCREEN": .screen, "OVERLAY": .overlay, "DARKEN": .darken, "LIGHTEN": .lighten,
             "COLOR_DODGE": .colorDodge, "COLOR_BURN": .colorBurn, "SOFT_LIGHT": .softLight, "HARD_LIGHT": .hardLight,
-            "DIFFERENCE": .difference, "EXCLUSION": .exclusion,
+            "DIFFERENCE": .difference, "EXCLUSION": .exclusion, "HUE": .hue, "SATURATION": .saturation,
+            "COLOR": .color, "LUMINOSITY": .luminosity, "LINEAR_DODGE": .plusLighter, "LINEAR_BURN": .plusDarker,
         ]
         guard let s, !["NORMAL", "PASS_THROUGH", "UNSET"].contains(s) else { return .normal }
         if let m = map[s] { return m }

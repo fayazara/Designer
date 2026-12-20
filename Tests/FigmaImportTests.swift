@@ -206,6 +206,28 @@ struct FigmaImportTests {
         #expect(doc.nodes[main.childIDs[1]]?.text == "Label", "the main keeps its own text")
     }
 
+    /// Newer files bind text to properties through `parameterConsumptionMap`, which wins over a
+    /// stale `componentPropRefs` entry for the same field.
+    @Test func parameterBindingsWinOverPropRefs() throws {
+        func text(_ s: String) -> KiwiValue { Self.obj(["textValue": Self.obj(["characters": .string(s)])]) }
+        let pcm = Self.obj(["entries": .array([Self.obj([
+            "variableField": .string("TEXT_DATA"),
+            "variableData": Self.obj(["value": Self.obj(["propRefValue": Self.obj(["defId": Self.guid(91)])])]),
+        ])])])
+        let staleRef = KiwiValue.array([Self.obj(["defID": Self.guid(90), "componentPropNodeField": .string("TEXT_DATA")])])
+        let assignments = KiwiValue.array([Self.obj(["defID": Self.guid(90), "value": text("Copy")]),
+                                           Self.obj(["defID": Self.guid(91), "value": text("★")])])
+        let r = try Self.build([
+            Self.node(10, "SYMBOL", parent: 1, name: "Action", size: CGSize(width: 60, height: 60)),
+            Self.node(11, "TEXT", parent: 10, name: "Glyph", ["textData": Self.obj(["characters": .string("?")]), "fontSize": Self.num(20),
+                                                             "componentPropRefs": staleRef, "parameterConsumptionMap": pcm]),
+            Self.node(20, "INSTANCE", parent: 1, pos: "~", name: "Action", size: CGSize(width: 60, height: 60),
+                      ["symbolData": Self.obj(["symbolID": Self.guid(10)]), "componentPropAssignments": assignments]),
+        ])
+        let inst = try #require(r.document.nodes.values.first { $0.isInstance })
+        #expect(inst.childIDs.compactMap { r.document.nodes[$0]?.text } == ["★"])
+    }
+
     @Test func fontStyleNames() {
         #expect(FigmaBuilder.fontStyle("Semi Bold Italic") == (600, true))
         #expect(FigmaBuilder.fontStyle("ExtraBold") == (800, false))
@@ -220,10 +242,17 @@ struct FigmaImportTests {
     @Test func importsSampleFile() throws {
         guard let url = Self.sample else { return }
         let start = Date()
-        var r = try FigmaImporter.load(try Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent)
+        /// Peak resident memory so far, in MB: big files are as much a memory test as a speed one.
+        func peakMB() -> Int {
+            var info = mach_task_basic_info()
+            var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) } }
+            return Int(info.resident_size_max) >> 20
+        }
+        var r = try FigmaImporter.load(try Data(contentsOf: url, options: .alwaysMapped), name: url.deletingPathExtension().lastPathComponent)
         FigmaImporter.finish(&r)
         print("fig layers", r.layerCount, "pages", r.document.pages.count, "assets", r.document.assets.count,
-              "time", Date().timeIntervalSince(start))
+              "time", Date().timeIntervalSince(start), "peak MB", peakMB())
         print("fig notes", r.notes, "missing fonts", r.missingFonts)
         #expect(r.layerCount > 0)
         // The document survives a save and reopen.

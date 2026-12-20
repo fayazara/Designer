@@ -57,13 +57,13 @@ struct ImageFillOptions: View {
             Columns {
                 FieldMenu(title: paint.fillMode.title, icon: Self.icon(paint.fillMode),
                           options: ImageFillMode.allCases.map { ($0, $0.title) }, selection: paint.fillMode) { mode in
-                    update("Image Scale Mode") { $0.imageMode = mode }
+                    update("Image Scale Mode") { $0.imageMode = mode; $0.imageCrop = nil }
                 }
                 .help("Scale mode")
                 .span(2)
                 if paint.fillMode.usesScale {
                     NumberField(icon: "arrow.up.left.and.arrow.down.right", value: (paint.tileScale * 100).rounded(), decimals: 0, suffix: "%", range: 1...1000) { v in
-                        update("Image Scale", key: "s") { $0.imageScale = v / 100 }
+                        update("Image Scale", key: "s") { $0.imageScale = v / 100; $0.imageCrop = nil }
                     }
                     .help("Image scale")
                 }

@@ -1,6 +1,13 @@
 import AppKit
 
 extension Editor {
+    /// Clip by the mask's outline, its painted alpha or its luminance.
+    func setMaskType(_ type: MaskType, for id: UUID) {
+        perform("Mask Type", structure: false) { doc in
+            doc.nodes[id]?.maskType = type == .outline ? nil : type
+        }
+    }
+
     /// Every selected top-level layer is already a mask.
     var selectionIsMask: Bool {
         let ids = topLevelSelection

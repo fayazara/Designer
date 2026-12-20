@@ -32,7 +32,11 @@ nonisolated enum ImageFillLayout: Equatable {
     /// The image repeats in cells of `size`, with one cell's top-left at `origin`.
     case tiled(size: CGSize, origin: CGPoint)
 
-    static func layout(mode: ImageFillMode, imageSize: CGSize, in bounds: CGRect, scale: Double = 1) -> ImageFillLayout {
+    static func layout(mode: ImageFillMode, imageSize: CGSize, in bounds: CGRect, scale: Double = 1, crop: CGRect? = nil) -> ImageFillLayout {
+        if mode == .crop, let c = crop, c.width > 0, c.height > 0 {
+            return .single(CGRect(x: bounds.minX + c.minX * bounds.width, y: bounds.minY + c.minY * bounds.height,
+                                  width: c.width * bounds.width, height: c.height * bounds.height))
+        }
         let iw = imageSize.width, ih = imageSize.height
         guard iw > 0, ih > 0, bounds.width > 0, bounds.height > 0 else { return .single(bounds) }
         let k = scale.isFinite ? max(CGFloat(scale), 0.01) : 1

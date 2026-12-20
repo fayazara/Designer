@@ -358,6 +358,14 @@ private struct LayerRow: View {
         Button(row.isVisible ? "Hide" : "Show") { editor.toggleVisibility([row.id]) }
         Button(row.isLocked ? "Unlock" : "Lock") { editor.toggleLock([row.id]) }
         Button(row.isMask ? "Remove Mask" : "Use as Mask") { editor.selection = [row.id]; editor.toggleMask() }
+        if row.isMask {
+            Menu("Mask Type") {
+                ForEach(MaskType.allCases, id: \.self) { type in
+                    Toggle(type.title, isOn: Binding(get: { (editor.document.nodes[row.id]?.maskType ?? .outline) == type },
+                                                     set: { _ in editor.setMaskType(type, for: row.id) }))
+                }
+            }
+        }
         Divider()
         Button("Bring to Front") { editor.selection = [row.id]; editor.arrange(.front) }
         Button("Send to Back") { editor.selection = [row.id]; editor.arrange(.back) }

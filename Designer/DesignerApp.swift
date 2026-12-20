@@ -250,6 +250,18 @@ struct DesignerCommands: Commands {
 final class DesignerAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
 
+    /// Finder's Open With and `open -a Designer`: Figma files are imported as new designs,
+    /// everything else opens as usual.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if url.pathExtension.lowercased() == "fig" {
+                FigmaImport.open(url)
+            } else {
+                NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
+            }
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { HomeWindow.show() }
         return false
