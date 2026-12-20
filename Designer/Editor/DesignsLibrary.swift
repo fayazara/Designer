@@ -76,7 +76,13 @@ final class DesignsLibrary {
             for item in stale {
                 if Task.isCancelled { return }
                 await Task.yield()
-                let image = Self.cachedPreview(for: item) ?? Self.renderPreview(for: item)
+                var image = Self.cachedPreview(for: item)
+                if image == nil {
+                    let url = item.url
+                    let doc = await Task.detached(priority: .utility) { try? DesignPackage.read(at: url) }.value
+                    if Task.isCancelled { return }
+                    if let doc { image = Self.renderPreview(for: item, document: doc) }
+                }
                 previewDates[item.url] = item.modified
                 if let image { previews[item.url] = image } else { previews[item.url] = nil }
             }
@@ -102,10 +108,8 @@ final class DesignsLibrary {
 
     /// The first page on its own background, its layers centred and scaled to fit with a margin.
     /// Nil for an unreadable file; an empty page is just its background.
-    private static func renderPreview(for item: Item) -> NSImage? {
-        guard let data = try? Data(contentsOf: item.url),
-              let doc = try? JSONDecoder().decode(DesignDocument.self, from: data),
-              let page = doc.pages.first else { return nil }
+    private static func renderPreview(for item: Item, document doc: DesignDocument) -> NSImage? {
+        guard let page = doc.pages.first else { return nil }
         let size = previewSize
         guard let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,

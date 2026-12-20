@@ -3,14 +3,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension UTType {
-    static let designDocument = UTType(exportedAs: "com.fayazahmed.designer.document")
+    static let designDocument = UTType(exportedAs: "com.fayazahmed.designer.package", conformingTo: .package)
+    static let legacyDesignDocument = UTType(exportedAs: "com.fayazahmed.designer.document")
 }
 
 /// The on-disk document. It owns the editor; saving snapshots the editor's document value.
 final class DesignFile: ReferenceFileDocument {
-    static var readableContentTypes: [UTType] { [.designDocument] }
+    static var readableContentTypes: [UTType] { [.designDocument, .legacyDesignDocument] }
 
+    static var pendingImport: PreparedImport?
     let editor: Editor
+    private let sceneCache = DesignPackage.Cache()
+    // A file and a package share the same extension. Keep the physical format
+    // even on autosaves where AppKit supplies no previous wrapper.
+    private var openedAsLegacy = false
 
     init() {
         #if DEBUG
@@ -39,8 +45,9 @@ final class DesignFile: ReferenceFileDocument {
     }
 
     init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-        let doc = try JSONDecoder().decode(DesignDocument.self, from: data)
+        openedAsLegacy = configuration.file.isRegularFile
+        let doc = try Self.pendingImport?.matching(configuration.file, cache: sceneCache)
+            ?? DesignPackage.read(configuration.file, cache: sceneCache)
         editor = Editor(document: doc)
     }
 
@@ -49,8 +56,30 @@ final class DesignFile: ReferenceFileDocument {
     }
 
     func fileWrapper(snapshot: DesignDocument, configuration: WriteConfiguration) throws -> FileWrapper {
+        if !openedAsLegacy {
+            return try DesignPackage(snapshot, cache: sceneCache).wrapper(reusing: configuration.existingFile)
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return FileWrapper(regularFileWithContents: try encoder.encode(snapshot))
+    }
+}
+
+extension Editor {
+    func savePackageCopy() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.designDocument]
+        panel.nameFieldStringValue = "Design Copy.design"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var copy = document
+        copy.documentID = UUID()
+        Task { [copy] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try DesignPackage(copy).writeNew(to: url)
+                }.value
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch { NSApp.presentError(error) }
+        }
     }
 }

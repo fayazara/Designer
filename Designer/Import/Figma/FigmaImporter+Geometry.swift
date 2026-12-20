@@ -121,7 +121,11 @@ nonisolated enum FigGeometry {
         }
         func f() -> CGFloat? { u32().map { CGFloat(Float(bitPattern: UInt32($0))) } }
         guard let nv = u32(), let ns = u32(), let nr = u32(), nv < 1_000_000, ns < 1_000_000, nr < 100_000 else { return nil }
+        guard nv * 12 + ns * 28 + nr * 8 <= b.count - i else { return nil }
         var net = Network()
+        net.vertices.reserveCapacity(nv)
+        net.segments.reserveCapacity(ns)
+        net.regions.reserveCapacity(nr)
         for _ in 0..<nv {
             guard u32() != nil, let x = f(), let y = f() else { return nil }
             net.vertices.append(CGPoint(x: x, y: y))
@@ -149,6 +153,8 @@ nonisolated enum FigGeometry {
     /// into open (or closed) runs. Coordinates are scaled by `k` (normalised size → layer size).
     static func contours(_ net: Network, scale k: CGSize) -> (contours: [Contour], evenOdd: Bool) {
         let v = net.vertices.map { CGPoint(x: $0.x * k.width, y: $0.y * k.height) }
+        // Some .fig layers are editable anchors without any connected segments.
+        if net.segments.isEmpty { return (v.map { Contour(points: [PathPoint($0)], closed: false) }, false) }
         func tangent(_ t: CGPoint) -> CGPoint { CGPoint(x: t.x * k.width, y: t.y * k.height) }
         typealias Oriented = (from: Int, to: Int, c1: CGPoint?, c2: CGPoint?)
         func oriented(_ s: Int, reversed: Bool) -> Oriented {
@@ -201,12 +207,24 @@ nonisolated enum FigGeometry {
         if !loose.isEmpty {
             var byVertex: [Int: [Int]] = [:]
             for s in loose { byVertex[net.segments[s].start, default: []].append(s); byVertex[net.segments[s].end, default: []].append(s) }
+            // Consume each adjacency once, including at high-degree junctions.
             var left = Set(loose)
+            var cursor: [Int: Int] = [:]
+            func next(_ vertex: Int) -> Int? {
+                guard let edges = byVertex[vertex] else { return nil }
+                var i = cursor[vertex] ?? 0
+                defer { cursor[vertex] = i }
+                while i < edges.count {
+                    let edge = edges[i]
+                    i += 1
+                    if left.remove(edge) != nil { return edge }
+                }
+                return nil
+            }
             func walk(from start: Int) -> [Oriented] {
                 var chain: [Oriented] = []
                 var at = start
-                while let s = byVertex[at]?.first(where: { left.contains($0) }) {
-                    left.remove(s)
+                while let s = next(at) {
                     let o = oriented(s, reversed: net.segments[s].start != at)
                     chain.append(o)
                     at = o.to
@@ -217,11 +235,9 @@ nonisolated enum FigGeometry {
             }
             let ends = byVertex.keys.sorted().filter { byVertex[$0]!.count != 2 }
             for e in ends {
-                while byVertex[e]!.contains(where: { left.contains($0) }) {
-                    if let c = contour(walk(from: e)) { out.append(c) }
-                }
+                while let c = contour(walk(from: e)) { out.append(c) }
             }
-            while let s = loose.first(where: { left.contains($0) }) {
+            for s in loose where left.contains(s) {
                 if let c = contour(walk(from: net.segments[s].start)) { out.append(c) }
             }
         }

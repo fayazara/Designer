@@ -275,7 +275,7 @@ struct FigmaImportTests {
 
     static var sample: URL? { ProcessInfo.processInfo.environment["DESIGNER_FIG"].map { URL(fileURLWithPath: $0) } }
 
-    @Test func importsSampleFile() throws {
+    @Test func importsSampleFile() async throws {
         guard let url = Self.sample else { return }
         let start = Date()
         /// Peak resident memory so far, in MB: big files are as much a memory test as a speed one.
@@ -285,16 +285,31 @@ struct FigmaImportTests {
             _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) } }
             return Int(info.resident_size_max) >> 20
         }
-        var r = try FigmaImporter.load(try Data(contentsOf: url, options: .alwaysMapped), name: url.deletingPathExtension().lastPathComponent)
-        FigmaImporter.finish(&r)
+        let r = try await Task.detached {
+            var result = try FigmaImporter.load(Data(contentsOf: url, options: .alwaysMapped), name: url.deletingPathExtension().lastPathComponent)
+            FigmaImporter.finish(&result)
+            return result
+        }.value
         print("fig layers", r.layerCount, "pages", r.document.pages.count, "assets", r.document.assets.count,
               "time", Date().timeIntervalSince(start), "peak MB", peakMB())
         print("fig notes", r.notes, "missing fonts", r.missingFonts)
         #expect(r.layerCount > 0)
         // The document survives a save and reopen.
-        let json = try JSONEncoder().encode(r.document)
-        let back = try JSONDecoder().decode(DesignDocument.self, from: json)
+        let save = Date()
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).design")
+        defer { try? FileManager.default.removeItem(at: target) }
+        let prepared = try await Task.detached { try PreparedImport(r, writingTo: target) }.value
+        print("fig save", Date().timeIntervalSince(save), "peak MB", peakMB())
+        let handoff = Date()
+        let file = try FileWrapper(url: target, options: [])
+        #expect(prepared.matching(file)?.documentID == r.document.documentID)
+        print("fig handoff", Date().timeIntervalSince(handoff), "bytes", prepared.byteCount, "peak MB", peakMB())
+        let reopen = Date()
+        let back = try DesignPackage.read(at: target)
+        print("fig reopening", Date().timeIntervalSince(reopen), "peak MB", peakMB())
         #expect(back.nodes.count == r.document.nodes.count)
+        #expect(back.pages == r.document.pages)
+        #expect(back.assets.keys == r.document.assets.keys)
         guard let out = ProcessInfo.processInfo.environment["DESIGNER_TEST_OUTPUT"] else { return }
         for (i, page) in r.document.pages.enumerated() {
             let whole = Exporter.data(ids: page.rootIDs, document: r.document, format: .png, scale: 0.12)
@@ -304,5 +319,99 @@ struct FigmaImportTests {
                 try png?.write(to: URL(fileURLWithPath: out).appending(path: "fig-p\(i)-\(j).png"))
             }
         }
+    }
+}
+
+extension FigmaImportTests {
+    @Test func recreatedLayerAppearsOnlyOnceAndDropsRemovedProperties() throws {
+        let result = try Self.build([
+            Self.node(2, "RECTANGLE", parent: 1, ["locked": .bool(true)]),
+            Self.obj(["guid": Self.guid(2), "phase": .enumCase("REMOVED")]),
+            Self.node(2, "ELLIPSE", parent: 1),
+            Self.obj(["guid": Self.guid(2), "name": .string("Recreated")]),
+        ])
+        let node = try #require(Self.named(result, "Recreated"))
+        #expect(result.document.pages[0].rootIDs == [node.id])
+        #expect(node.kind == .ellipse && !node.isLocked)
+    }
+
+    @Test func missingComponentKeepsEmbeddedContent() throws {
+        let result = try Self.build([
+            Self.node(2, "INSTANCE", parent: 1, name: "Unlinked", ["symbolData": Self.obj(["symbolID": Self.guid(91)])]),
+            Self.node(3, "RECTANGLE", parent: 2, name: "Content"),
+        ])
+        let instance = try #require(Self.named(result, "Unlinked"))
+        let content = try #require(Self.named(result, "Content"))
+        #expect(instance.childIDs == [content.id] && instance.componentID == nil)
+        #expect(!result.notes.isEmpty)
+    }
+
+    @Test func recursiveSymbolsStopAtTheCycle() throws {
+        let properties = ["symbolData": Self.obj(["symbolID": Self.guid(2)])]
+        let result = try Self.build([
+            Self.node(2, "SYMBOL", parent: 1),
+            Self.node(3, "INSTANCE", parent: 2, properties),
+            Self.node(4, "INSTANCE", parent: 2, properties),
+        ])
+        #expect(result.layerCount == 7)
+        #expect(result.notes.contains { $0.contains("Recursive") })
+    }
+
+    @Test func nestedOverridesAreScopedToTheirInstanceAndKeepOrder() throws {
+        func change(_ id: Int, _ text: String) -> KiwiValue {
+            Self.obj(["guidPath": Self.obj(["guids": .array([Self.guid(id), Self.guid(90)])]),
+                      "textData": Self.obj(["characters": .string(text)])])
+        }
+        let nested = ["symbolData": Self.obj(["symbolID": Self.guid(8)])]
+        let result = try Self.build([
+            Self.node(8, "SYMBOL", parent: 1),
+            Self.node(9, "TEXT", parent: 8, ["overrideKey": Self.guid(90), "textData": Self.obj(["characters": .string("Base")])]),
+            Self.node(2, "SYMBOL", parent: 1),
+            Self.node(3, "INSTANCE", parent: 2, pos: "!", nested),
+            Self.node(4, "INSTANCE", parent: 2, pos: "~", nested),
+            Self.node(5, "INSTANCE", parent: 1, name: "Outer", ["symbolData": Self.obj([
+                "symbolID": Self.guid(2), "symbolOverrides": .array([change(3, "old"), change(4, "B"), change(3, "A")])
+            ])]),
+        ])
+        let outer = try #require(Self.named(result, "Outer"))
+        let labels = outer.childIDs.compactMap { result.document.nodes[$0]?.childIDs.first }.compactMap { result.document.nodes[$0]?.text }
+        #expect(labels == ["A", "B"])
+    }
+
+    @Test func disconnectedAnchorsAndBranchesStayEditable() {
+        var net = FigGeometry.Network()
+        net.vertices = [.zero, CGPoint(x: 1, y: 1), CGPoint(x: 2, y: 1), CGPoint(x: 3, y: 1)]
+        let scale = CGSize(width: 2, height: 3)
+        let anchors = FigGeometry.contours(net, scale: scale).contours
+        #expect(anchors.count == 4 && anchors.last?.points.first?.p == CGPoint(x: 6, y: 3))
+        net.segments = (1...3).map { .init(start: 0, end: $0, t1: .zero, t2: .zero) }
+        let branches = FigGeometry.contours(net, scale: scale).contours
+        #expect(branches.count == 3 && branches.allSatisfy { $0.points.count == 2 })
+    }
+
+    @Test func incompleteFramesAndInvalidNumbersAreRejected() throws {
+        let sample = try #require(Data(base64Encoded: Self.best))
+        for count in [1, 4, 5, 6, sample.count - 1] {
+            #expect(throws: Zstd.DecodeError.self) { try Zstd.decompress(sample.prefix(count)) }
+        }
+        var reader = KiwiReader([255, 255, 255, 255, 255])
+        #expect(throws: KiwiSchema.DecodeError.self) { try reader.varUInt() }
+        #expect(KiwiValue.float(.nan).int == nil)
+    }
+
+    @Test func preparedImportRequiresExactContentsAndNeverOverwrites() throws {
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).design")
+        defer { try? FileManager.default.removeItem(at: target) }
+        let result = try Self.build([Self.node(2, "RECTANGLE", parent: 1)])
+        let prepared = try PreparedImport(result, writingTo: target)
+        let saved = try FileWrapper(url: target, options: [])
+        #expect(prepared.matching(saved)?.documentID == result.document.documentID)
+        let path = target.appendingPathComponent("document.json.lz4")
+        var changed = try Data(contentsOf: path)
+        changed[0] ^= 1
+        try changed.write(to: path)
+        #expect(try prepared.matching(FileWrapper(url: target, options: [])) == nil)
+        #expect(throws: (any Error).self) { try PreparedImport(result, writingTo: target) }
+        #expect(try Data(contentsOf: path) == changed)
     }
 }

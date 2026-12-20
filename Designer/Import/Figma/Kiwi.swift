@@ -36,7 +36,7 @@ nonisolated enum KiwiValue: Sendable {
     var int: Int? {
         switch self {
         case .int(let i): return Int(i)
-        case .float(let d): return Int(d)
+        case .float(let d): return Int(exactly: d.rounded(.towardZero))
         default: return nil
         }
     }
@@ -64,7 +64,8 @@ nonisolated struct KiwiSchema {
         var byValue: [Int: Int] = [:]
     }
 
-    struct DecodeError: Error, CustomStringConvertible {
+    struct DecodeError: LocalizedError, CustomStringConvertible {
+        var errorDescription: String? { "Could not decode the Figma document. " + description }
         var description: String
     }
 
@@ -182,6 +183,7 @@ nonisolated struct KiwiReader {
         var v: UInt32 = 0, shift: UInt32 = 0
         while true {
             let c = try byte()
+            if shift == 28 && c > 15 { throw KiwiSchema.DecodeError(description: "Invalid 32-bit integer") }
             v |= UInt32(c & 127) << shift
             shift += 7
             if c & 128 == 0 || shift >= 35 { return v }

@@ -38,7 +38,7 @@ nonisolated struct FigFile {
 
     init(data: Data) throws {
         var canvas = data
-        var images: [String: Data] = [:]
+        images = [:]
         if data.starts(with: [0x50, 0x4B, 0x03, 0x04]) {
             let zip = try ZipArchive(data)
             guard let entry = zip.entries.first(where: { $0.name == "canvas.fig" }) else {
@@ -51,7 +51,7 @@ nonisolated struct FigFile {
             }
             self.zip = zip
         }
-        let bytes = [UInt8](canvas)
+        let bytes = canvas.startIndex == 0 ? canvas : Data(canvas)
         let header = Array("fig-kiwi".utf8)
         guard bytes.count > 12, Array(bytes[0..<8]) == header else {
             if bytes.starts(with: Array("fig-jam.".utf8)) || bytes.starts(with: Array("fig-deck".utf8)) {
@@ -66,13 +66,12 @@ nonisolated struct FigFile {
             let n = Int(UInt32(bytes[p]) | UInt32(bytes[p + 1]) << 8 | UInt32(bytes[p + 2]) << 16 | UInt32(bytes[p + 3]) << 24)
             p += 4
             guard n >= 0, p + n <= bytes.count else { throw ReadError(message: "This Figma file is damaged.") }
-            chunks.append(Data(bytes[p..<p + n]))
+            if chunks.count < 2 { chunks.append(bytes[p..<p + n]) }
             p += n
         }
         guard chunks.count >= 2 else { throw ReadError(message: "This Figma file is damaged.") }
         let schema = try KiwiSchema(try Self.inflate(chunks[0]))
         message = try schema.decode(try Self.inflate(chunks[1]), root: "Message")
-        self.images = images
     }
 
     /// A chunk's bytes: zstd (newer files) or raw deflate (older ones).
@@ -110,19 +109,22 @@ nonisolated struct ZipArchive {
         var i = b.count - 22
         let floor = max(0, b.count - 22 - 65_535)
         while i >= floor {
-            if b[i] == 0x50, b[i + 1] == 0x4B, b[i + 2] == 0x05, b[i + 3] == 0x06 { eocd = i; break }
+            if b[i] == 0x50, b[i + 1] == 0x4B, b[i + 2] == 0x05, b[i + 3] == 0x06, i + 22 + u16(i + 20) == b.count { eocd = i; break }
             i -= 1
         }
         guard eocd >= 0 else { throw FigFile.ReadError(message: "This file is not a readable ZIP archive.") }
         let count = u16(eocd + 10)
         var p = u32(eocd + 16)
+        guard p + u32(eocd + 12) <= eocd, u16(eocd + 8) == count else {
+            throw FigFile.ReadError(message: "This ZIP directory is incomplete or unsupported.")
+        }
         for _ in 0..<count {
             guard p + 46 <= b.count, u32(p) == 0x0201_4B50 else { throw FigFile.ReadError(message: "This ZIP archive is damaged.") }
             let method = u16(p + 10)
             let csize = u32(p + 20), size = u32(p + 24)
             let nameLen = u16(p + 28), extraLen = u16(p + 30), commentLen = u16(p + 32)
             let offset = u32(p + 42)
-            guard p + 46 + nameLen <= b.count else { throw FigFile.ReadError(message: "This ZIP archive is damaged.") }
+            guard p + 46 + nameLen + extraLen + commentLen <= eocd else { throw FigFile.ReadError(message: "This ZIP archive is damaged.") }
             let name = String(decoding: b[p + 46..<p + 46 + nameLen], as: UTF8.self)
             entries.append(Entry(name: name, method: method, compressedSize: csize, size: size, localOffset: offset))
             p += 46 + nameLen + extraLen + commentLen
@@ -132,20 +134,24 @@ nonisolated struct ZipArchive {
     func contents(of e: Entry) throws -> Data {
         let b = data
         let p = e.localOffset
-        guard p + 30 <= b.count else { throw FigFile.ReadError(message: "This ZIP archive is damaged.") }
+        guard p + 30 <= b.count, b[p..<p + 4].elementsEqual([0x50, 0x4B, 0x03, 0x04]),
+              b[p + 6] & 1 == 0, (Int(b[p + 8]) | Int(b[p + 9]) << 8) == e.method else { throw FigFile.ReadError(message: "This ZIP archive is damaged.") }
         let nameLen = Int(b[p + 26]) | Int(b[p + 27]) << 8, extraLen = Int(b[p + 28]) | Int(b[p + 29]) << 8
         let start = p + 30 + nameLen + extraLen
         guard start + e.compressedSize <= b.count else { throw FigFile.ReadError(message: "This ZIP archive is damaged.") }
         let raw = b.subdata(in: start..<start + e.compressedSize)
+        let contents: Data
         switch e.method {
-        case 0: return raw
+        case 0: contents = raw
         case 8:
             guard let out = try? (raw as NSData).decompressed(using: .zlib) as Data else {
                 throw FigFile.ReadError(message: "\(e.name) couldn't be decompressed.")
             }
-            return out
+            contents = out
         default:
             throw FigFile.ReadError(message: "\(e.name) uses an unsupported ZIP compression.")
         }
+        guard contents.count == e.size else { throw FigFile.ReadError(message: "The size of \(e.name) is incorrect.") }
+        return contents
     }
 }

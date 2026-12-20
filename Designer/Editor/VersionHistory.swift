@@ -153,7 +153,7 @@ final class VersionHistory {
             panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let url = panel.url else { return }
             let copy = doc
-            try await Task.detached(priority: .userInitiated) { try Self.encode(copy).write(to: url, options: .atomic) }.value
+            try await Task.detached(priority: .userInitiated) { try DesignPackage(copy).wrapper().write(to: url, options: .atomic, originalContentsURL: nil) }.value
             NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
         } catch {
             lastError = error.localizedDescription

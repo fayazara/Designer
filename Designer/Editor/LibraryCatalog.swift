@@ -52,9 +52,10 @@ nonisolated enum LibraryStore {
 
     /// A snapshot file, or a design document (its components and styles as they are now).
     static func loadSnapshot(at url: URL) throws -> LibrarySnapshot {
-        let data = try Data(contentsOf: url)
-        if let s = try? JSONDecoder().decode(LibrarySnapshot.self, from: data) { return s }
-        guard let doc = try? JSONDecoder().decode(DesignDocument.self, from: data) else { throw LibraryStoreError.unreadable }
+        let file = try FileWrapper(url: url, options: [])
+        if file.isRegularFile, let data = file.regularFileContents,
+           let s = try? JSONDecoder().decode(LibrarySnapshot.self, from: data) { return s }
+        guard let doc = try? DesignPackage.read(file) else { throw LibraryStoreError.unreadable }
         let name = doc.libraryPublish?.name ?? url.deletingPathExtension().lastPathComponent
         return LibrarySnapshot.build(from: doc, name: name, previous: nil, version: doc.libraryPublish?.version ?? 1,
                                      date: doc.libraryPublish?.publishedAt ?? Date())

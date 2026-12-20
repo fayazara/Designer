@@ -11,6 +11,9 @@ enum FigmaImport {
     /// Files being converted, so a double drop doesn't import twice.
     private static var running: Set<URL> = []
 
+    // Import one document at a time. Each job can hold hundreds of MB of image data.
+    private static var tail: Task<Void, Never>?
+
     /// File ▸ Import Figma File…
     static func chooseAndOpen() {
         let panel = NSOpenPanel()
@@ -26,38 +29,36 @@ enum FigmaImport {
     /// `progress` reports start and finish to whoever asked (an editor shows a notice).
     static func open(_ url: URL, progress: ((String?) -> Void)? = nil) {
         let key = url.standardizedFileURL
-        guard !running.contains(key) else { return }
-        running.insert(key)
-        let name = url.deletingPathExtension().lastPathComponent
-        progress?("Importing \(url.lastPathComponent)…")
-        Task {
-            let loaded = await Task.detached(priority: .userInitiated) { () -> Result<FigmaImporter.Result, Error> in
-                // Mapped, not read: Figma files with many pictures run to hundreds of megabytes.
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else {
-                    return .failure(FigFile.ReadError(message: "\(url.lastPathComponent) could not be read."))
-                }
-                return Result { try FigmaImporter.load(data, name: name) }
-            }.value
-            running.remove(key)
-            progress?(nil)
-            switch loaded {
-            case .failure(let error):
+        guard running.insert(key).inserted else { return }
+        let previous = tail
+        tail = Task {
+            await previous?.value
+            defer {
+                running.remove(key)
+                if running.isEmpty { tail = nil }
+                progress?(nil)
+            }
+            let name = url.deletingPathExtension().lastPathComponent
+            progress?("Importing \(url.lastPathComponent)…")
+            do {
+                let target = DesignsFolder.freeURL(named: name)
+                let prepared = try await Task.detached(priority: .userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    var result = try FigmaImporter.load(Data(contentsOf: url, options: .alwaysMapped), name: name)
+                    FigmaImporter.finish(&result)
+                    return try PreparedImport(result, writingTo: target)
+                }.value
+
+                // SwiftUI immediately reads the file back. Reuse our model only for the
+                // exact bytes just written. Another open or an external edit decodes normally.
+                DesignFile.pendingImport = prepared
+                defer { DesignFile.pendingImport = nil }
+                let editor = try await AgentWorkspace.shared.open(target)
+                if let summary = prepared.summary { editor.showNotice(summary, detail: prepared.detail, duration: 10) }
+                for window in NSApp.windows where window.identifier?.rawValue.hasPrefix(HomeWindow.id) == true { window.close() }
+            } catch {
                 fail(error, file: url)
-            case .success(var result):
-                FigmaImporter.finish(&result)
-                do {
-                    let target = DesignsFolder.freeURL(named: name)
-                    let encoder = JSONEncoder()
-                    encoder.outputFormatting = [.sortedKeys]
-                    try encoder.encode(result.document).write(to: target, options: .atomic)
-                    let editor = try await AgentWorkspace.shared.open(target)
-                    if let summary = result.summary { editor.showNotice(summary, detail: result.detail, duration: 10) }
-                    for window in NSApp.windows where window.identifier?.rawValue.hasPrefix(HomeWindow.id) == true { window.close() }
-                } catch {
-                    fail(error, file: url)
-                }
             }
         }
     }
@@ -67,5 +68,28 @@ enum FigmaImport {
         alert.messageText = "\(file.lastPathComponent) couldn't be imported"
         alert.informativeText = error.localizedDescription
         alert.runModal()
+    }
+}
+
+/// Short-lived handoff between the importer and the system document opener.
+nonisolated struct PreparedImport: Sendable {
+    private let package: DesignPackage
+    private let document: DesignDocument
+    let summary: String?
+    let detail: String?
+
+    init(_ result: FigmaImporter.Result, writingTo target: URL) throws {
+        document = result.document
+        summary = result.summary
+        detail = result.detail
+        package = try DesignPackage(document)
+        try package.writeNew(to: target)
+    }
+
+    var byteCount: Int { package.byteCount }
+    func matching(_ file: FileWrapper, cache: DesignPackage.Cache? = nil) -> DesignDocument? {
+        guard package.matches(file) else { return nil }
+        if let cache { package.seed(cache, document: document) }
+        return document
     }
 }

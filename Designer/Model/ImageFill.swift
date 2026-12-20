@@ -75,7 +75,7 @@ extension Paint {
     nonisolated var tileScale: Double { imageScale ?? 1 }
 
     /// An image fill for an asset already stored in the document.
-    static func image(_ ref: UUID, mode: ImageFillMode = .fill) -> Paint {
+    nonisolated static func image(_ ref: UUID, mode: ImageFillMode = .fill) -> Paint {
         var p = Paint(.white)
         p.kind = .image
         p.imageRef = ref

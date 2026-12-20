@@ -38,10 +38,16 @@ nonisolated struct DesignDocument: Codable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         pages = try c.decode([Page].self, forKey: .pages)
-        let list = try c.decode([Node].self, forKey: .nodes)
-        nodes = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var list = try c.nestedUnkeyedContainer(forKey: .nodes)
+        nodes.reserveCapacity(list.count ?? 0)
+        while !list.isAtEnd {
+            let node = try list.decode(Node.self)
+            if nodes[node.id] == nil { nodes[node.id] = node }
+        }
         let raw = try c.decodeIfPresent([String: Data].self, forKey: .assets) ?? [:]
-        assets = Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
+        for (key, bytes) in raw {
+            if let id = UUID(uuidString: key) { assets[id] = bytes }
+        }
         styles = try c.decodeIfPresent(StyleLibrary.self, forKey: .styles) ?? StyleLibrary()
         documentID = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         libraryUse = try c.decodeIfPresent(LibraryUsage.self, forKey: .libraryUse) ?? LibraryUsage()
@@ -50,30 +56,55 @@ nonisolated struct DesignDocument: Codable, Sendable {
     }
 
     func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(version, forKey: .version)
-        try c.encode(pages, forKey: .pages)
-        // Stable order keeps saved files diff-friendly.
-        var ordered: [Node] = []
-        ordered.reserveCapacity(nodes.count)
-        for page in pages { for id in page.rootIDs { appendSubtree(id, into: &ordered) } }
-        // Cached copies of shared-library components sit outside every page; unused ones are dropped.
-        let usage = libraryUse.isEmpty ? libraryUse : liveLibraryUsage()
-        for item in usage.items { appendSubtree(item.id, into: &ordered) }
-        try c.encode(ordered, forKey: .nodes)
-        let used = Set(ordered.flatMap { $0.assetRefs })
-        let raw = Dictionary(uniqueKeysWithValues: assets.filter { used.contains($0.key) }.map { ($0.key.uuidString, $0.value) })
-        try c.encode(raw, forKey: .assets)
-        if !styles.isEmpty { try c.encode(styles, forKey: .styles) }
-        try c.encode(documentID, forKey: .id)
-        if !usage.isEmpty { try c.encode(usage, forKey: .libraryUse) }
-        try c.encodeIfPresent(libraryPublish, forKey: .libraryPublish)
+        try Scene(self).encode(to: encoder)
     }
 
-    private func appendSubtree(_ id: UUID, into list: inout [Node]) {
-        guard let n = nodes[id] else { return }
-        list.append(n)
-        for c in n.childIDs { appendSubtree(c, into: &list) }
+    /// Both formats persist the same reachable layers, including live library components.
+    struct Scene: Encodable {
+        private let document: DesignDocument
+        private let usage: LibraryUsage
+        let ordered: [UUID]
+        let assets: [UUID: Data]
+        let inlineContent: Bool
+
+        init(_ doc: DesignDocument, inlineContent: Bool = true) {
+            document = doc
+            self.inlineContent = inlineContent
+            usage = doc.libraryUse.isEmpty ? doc.libraryUse : doc.liveLibraryUsage()
+            var layers: [UUID] = []
+            layers.reserveCapacity(doc.nodes.count)
+            var stack = Array((doc.pages.flatMap(\.rootIDs) + usage.items.map(\.id)).reversed())
+            var seen = Set<UUID>()
+            var used: [UUID: Data] = [:]
+            while let id = stack.popLast() {
+                guard seen.insert(id).inserted, let node = doc.nodes[id] else { continue }
+                layers.append(id)
+                stack.append(contentsOf: node.childIDs.reversed())
+                if !doc.assets.isEmpty {
+                    for ref in node.assetRefs { used[ref] = doc.assets[ref] }
+                }
+            }
+            ordered = layers
+            assets = used
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(document.version, forKey: .version)
+            try c.encode(document.pages, forKey: .pages)
+            var nodes = c.nestedUnkeyedContainer(forKey: .nodes)
+            if inlineContent {
+                for id in ordered {
+                    if let node = document.nodes[id] { try nodes.encode(node) }
+                }
+                let raw = Dictionary(uniqueKeysWithValues: assets.map { ($0.key.uuidString, $0.value) })
+                try c.encode(raw, forKey: .assets)
+            }
+            if !document.styles.isEmpty { try c.encode(document.styles, forKey: .styles) }
+            try c.encode(document.documentID, forKey: .id)
+            if !usage.isEmpty { try c.encode(usage, forKey: .libraryUse) }
+            try c.encodeIfPresent(document.libraryPublish, forKey: .libraryPublish)
+        }
     }
 
     // MARK: Queries

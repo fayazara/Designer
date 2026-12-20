@@ -18,9 +18,9 @@ import Foundation
 ///
 /// What can't be carried over is listed in `Result.notes`.
 nonisolated enum FigmaImporter {
-    struct Result {
+    struct Result: Sendable {
         var document: DesignDocument
-        /// Text layers to measure on the main actor (`finish`).
+        /// Text layers to measure (`finish`).
         var textIDs: [UUID]
         /// Groups to fit to their children once text is measured, children before parents.
         var groupIDs: [UUID]
@@ -47,8 +47,8 @@ nonisolated enum FigmaImporter {
 
     static func isFigmaFile(_ url: URL) -> Bool { url.pathExtension.lowercased() == "fig" }
 
-    /// Reads and converts a `.fig` file. Safe off the main thread; call `finish` on the main
-    /// actor before using the document.
+    /// Reads and converts a `.fig` file. Call `finish` before using the document.
+    /// Both stages can run on the import worker, which owns its text layouts.
     static func load(_ data: Data, name: String) throws -> Result {
         let file = try FigFile(data: data)
         let builder = FigmaBuilder(file: file)
@@ -57,7 +57,6 @@ nonisolated enum FigmaImporter {
     }
 
     /// Measures text with the fonts on this Mac and fits groups around their content.
-    @MainActor
     static func finish(_ r: inout Result) {
         for id in r.textIDs {
             guard var n = r.document.nodes[id], var style = n.textStyle else { continue }
@@ -102,9 +101,8 @@ nonisolated struct FigOverride {
 }
 
 nonisolated final class FigmaBuilder {
-    let file: FigFile
+    private let file: FigFile
     let blobs: [Data]
-    var roots: [FigNode] = []
     var byGuid: [String: FigNode] = [:]
 
     var doc = DesignDocument()
@@ -117,6 +115,8 @@ nonisolated final class FigmaBuilder {
     private var fonts: Set<String> = []
     private var skipped: [String: Int] = [:]
     private var layerCount = 0
+    private var expanding = Set<String>()
+    private typealias Overrides = [String: [FigOverride]]
 
     /// Main components converted onto a page: Figma id → Designer id.
     private var mains: [String: UUID] = [:]
@@ -163,11 +163,23 @@ nonisolated final class FigmaBuilder {
     func run() throws {
         var flat: [String: [String: KiwiValue]] = [:]
         var order: [String] = []
-        for change in file.message["nodeChanges"]?.array ?? [] {
+        var removed = Set<String>()
+        let changes = file.message["nodeChanges"]?.array ?? []
+        flat.reserveCapacity(changes.count)
+        order.reserveCapacity(changes.count)
+        for change in changes {
             guard let o = change.object, let id = Self.guid(o["guid"]) else { continue }
-            if o["phase"]?.string == "REMOVED" { flat[id] = nil; continue }
-            if flat[id] == nil { order.append(id) }
-            flat[id, default: [:]].merge(o) { _, new in new }
+            if o["phase"]?.string == "REMOVED" {
+                if flat.removeValue(forKey: id) != nil { removed.insert(id) }
+                continue
+            }
+            if flat[id] == nil {
+                if !removed.contains(id) { order.append(id) }
+                // Most changes are whole nodes. Share the decoded property dictionary.
+                flat[id] = o
+            } else {
+                flat[id]?.merge(o) { _, new in new }
+            }
         }
         guard !flat.isEmpty else { throw FigFile.ReadError(message: "This Figma file has no layers.") }
         var kids: [String: [(pos: [UInt8], id: String)]] = [:]
@@ -180,16 +192,21 @@ nonisolated final class FigmaBuilder {
                 topLevel.append(id)
             }
         }
+        byGuid.reserveCapacity(flat.count)
         func build(_ id: String, depth: Int) -> FigNode {
             var n = FigNode(guid: id, props: flat[id] ?? [:])
-            if depth < 200 {
-                let sorted = (kids[id] ?? []).sorted { $0.pos.lexicographicallyPrecedes($1.pos) }
+            if let children = kids[id], depth < 200 {
+                let sorted = children.sorted { $0.pos.lexicographicallyPrecedes($1.pos) }
                 n.children = sorted.map { build($0.id, depth: depth + 1) }
+            } else if kids[id] != nil {
+                note("Some layers exceeded the nesting limit")
             }
             byGuid[id] = n
             return n
         }
-        roots = topLevel.map { build($0, depth: 0) }
+        let roots = topLevel.map { build($0, depth: 0) }
+        if byGuid.count != flat.count { note("Some layers had an invalid or excessively deep parent hierarchy") }
+        doc.nodes.reserveCapacity(byGuid.count)
 
         let canvases = roots.flatMap { $0.type == "DOCUMENT" ? $0.children : [$0] }.filter { $0.type == "CANVAS" }
         var pages: [Page] = []
@@ -207,7 +224,7 @@ nonisolated final class FigmaBuilder {
     }
 
     func result() -> FigmaImporter.Result {
-        let installed = Set(TextLayoutFonts.families)
+        let installed = TextLayoutFonts.families
         let missing = fonts.filter { $0 != TextStyle.systemFamily && !installed.contains($0) }.sorted()
         var notes = noteOrder
         if !skipped.isEmpty {
@@ -227,11 +244,16 @@ nonisolated final class FigmaBuilder {
         var out = inst
         out.isExpanded = true
         let symbolID = Self.guid(inst["overriddenSymbolID"]) ?? Self.guid(inst["symbolData"]?["symbolID"])
-        guard depth < 24, let symbolID, let symbol = byGuid[symbolID] else {
-            if depth >= 24 { note("Deeply nested instances were cut short") } else { note("Instances of components from other files are flattened") }
+        guard let symbolID, let symbol = byGuid[symbolID] else {
+            note("Some library components were unavailable. Only embedded layers could be imported")
+            return out
+        }
+        guard depth < 24, expanding.insert(symbolID).inserted else {
+            note("Recursive or deeply nested instances were cut short")
             out.children = []
             return out
         }
+        defer { expanding.remove(symbolID) }
         out.props["__symbol"] = .string(symbolID)
         func parse(_ list: KiwiValue?) -> [FigOverride] {
             (list?.array ?? []).compactMap { o in
@@ -243,8 +265,10 @@ nonisolated final class FigmaBuilder {
                 return FigOverride(path: path, props: props)
             }
         }
-        let overrides = parse(inst["symbolData"]?["symbolOverrides"]) + inherited
-        let derivedAll = parse(inst["derivedSymbolData"]) + derived
+        // Paths are nonempty by construction. Grouping preserves last-writer order
+        // while avoiding a scan of every override for every layer in the instance.
+        let overrides = Dictionary(grouping: parse(inst["symbolData"]?["symbolOverrides"]) + inherited) { $0.path[0] }
+        let derivedAll = Dictionary(grouping: parse(inst["derivedSymbolData"]) + derived) { $0.path[0] }
         var assignments: [String: KiwiValue] = [:]
         for a in inst["componentPropAssignments"]?.array ?? [] {
             if let id = Self.guid(a["defID"]) { assignments[id] = Self.propValue(a) }
@@ -284,11 +308,11 @@ nonisolated final class FigmaBuilder {
         return order.map { ($0, out[$0]!) }
     }
 
-    private func applyOverrides(_ node: FigNode, _ overrides: [FigOverride], _ derived: [FigOverride],
+    private func applyOverrides(_ node: FigNode, _ overrides: Overrides, _ derived: Overrides,
                                 _ assignments: [String: KiwiValue], depth: Int) -> FigNode {
         var n = node
         let key = n.matchKey
-        for o in overrides where o.path.count == 1 && o.path[0] == key {
+        for o in overrides[key] ?? [] where o.path.count == 1 {
             var props = o.props
             // Property assignments add to the nested instance's own rather than replacing them.
             if let added = props["componentPropAssignments"]?.array {
@@ -304,7 +328,7 @@ nonisolated final class FigmaBuilder {
             n.props.merge(props) { _, new in new }
             n.overridden.formUnion(o.props.keys)
         }
-        for d in derived where d.path.count == 1 && d.path[0] == key {
+        for d in derived[key] ?? [] where d.path.count == 1 {
             for (k, v) in d.props where Self.derivedKeys.contains(k) { n.props[k] = v }
         }
         var slot: FigNode?
@@ -332,14 +356,14 @@ nonisolated final class FigmaBuilder {
             }
         }
         if n.type == "INSTANCE" {
-            func inner(_ list: [FigOverride]) -> [FigOverride] {
-                list.filter { $0.path.count > 1 && $0.path[0] == key }.map { FigOverride(path: Array($0.path.dropFirst()), props: $0.props) }
+            func inner(_ list: Overrides) -> [FigOverride] {
+                (list[key] ?? []).filter { $0.path.count > 1 }.map { FigOverride(path: Array($0.path.dropFirst()), props: $0.props) }
             }
             return expand(n, inherited: inner(overrides), derived: inner(derived), depth: depth + 1)
         }
         if let slot {
             // Slot content is the instance's own: its layers carry their own overrides.
-            n.children = slot.children.map { applyOverrides($0, [], [], [:], depth: depth + 1) }
+            n.children = slot.children.map { applyOverrides($0, [:], [:], [:], depth: depth + 1) }
             return n
         }
         n.children = n.children.map { applyOverrides($0, overrides, derived, assignments, depth: depth) }
@@ -489,7 +513,10 @@ nonisolated final class FigmaBuilder {
             n.y = place.rect.midY
             n.path = VectorPath(points: [PathPoint(.zero), PathPoint(CGPoint(x: n.width, y: 0))])
         case .path:
-            guard vectorGeometry(f, place: place, world: world, outline: useOutline, into: &n) else { return nil }
+            guard vectorGeometry(f, place: place, world: world, outline: useOutline, into: &n) else {
+                skipped["vector without readable geometry", default: 0] += 1
+                return nil
+            }
         case .text:
             applyText(f, to: &n)
             applyStrokes(f, to: &n)
@@ -564,7 +591,8 @@ nonisolated final class FigmaBuilder {
         var contours: [Contour] = []
         var evenOdd = false
         let size = f.size
-        if !outline, let vd = f["vectorData"], let data = blob(vd["vectorNetworkBlob"]), let net = FigGeometry.network(data), !net.segments.isEmpty {
+        if !outline, let vd = f["vectorData"], let data = blob(vd["vectorNetworkBlob"]), let net = FigGeometry.network(data),
+           !net.segments.isEmpty || (f["fillGeometry"]?.array ?? []).isEmpty {
             let ns = CGSize(width: vd["normalizedSize"]?["x"]?.double ?? size.width, height: vd["normalizedSize"]?["y"]?.double ?? size.height)
             let k = CGSize(width: ns.width > 1e-9 ? size.width / ns.width : 1, height: ns.height > 1e-9 ? size.height / ns.height : 1)
             (contours, evenOdd) = FigGeometry.contours(net, scale: k)
@@ -745,8 +773,8 @@ nonisolated final class FigmaBuilder {
 
 /// Font families on this Mac, readable off the main thread.
 nonisolated enum TextLayoutFonts {
-    static let families: [String] = {
+    static let families: Set<String> = {
         let names = CTFontManagerCopyAvailableFontFamilyNames() as? [String] ?? []
-        return names
+        return Set(names)
     }()
 }

@@ -236,7 +236,7 @@ extension PreviewBenchmark {
     @Test func heavyDocumentZoom() throws {
         guard let path = ProcessInfo.processInfo.environment["DESIGNER_BENCH_DOC"] else { return }
         _ = NSApplication.shared
-        let doc = try JSONDecoder().decode(DesignDocument.self, from: try Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped))
+        let doc = try DesignPackage.read(at: URL(fileURLWithPath: path))
         let page = Int(ProcessInfo.processInfo.environment["DESIGNER_BENCH_PAGE"] ?? "0") ?? 0
         let index = SceneIndex(doc, page: page), paths = PreviewPaths()
         let area = doc.pages[page].rootIDs.reduce(CGRect.null) { $0.union(doc.visualBounds($1)) }

@@ -55,6 +55,8 @@ struct DesignerCommands: Commands {
         }
 
         CommandGroup(after: .saveItem) {
+            Button("Save Package Copy…") { editor?.savePackageCopy() }
+                .disabled(editor == nil)
             Button("Show Designs in Finder") { DesignsFolder.reveal() }
         }
 

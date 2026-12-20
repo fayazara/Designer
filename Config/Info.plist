@@ -15,6 +15,20 @@
 			<string>Designer Document</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
+			<key>LSTypeIsPackage</key>
+			<true/>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.fayazahmed.designer.package</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Designer Document (Legacy)</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
@@ -27,9 +41,27 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.fayazahmed.designer.document</string>
+			<string>com.fayazahmed.designer.package</string>
 			<key>UTTypeDescription</key>
 			<string>Designer Document</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.package</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>design</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.fayazahmed.designer.document</string>
+			<key>UTTypeDescription</key>
+			<string>Designer Document (Legacy)</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>

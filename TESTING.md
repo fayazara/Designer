@@ -64,3 +64,67 @@ redo six times. It reports process physical footprint at checkpoints, including
 framework and allocator caches. These are samples, not peak values or the
 footprint of a running app window. Check for sustained growth across cycles
 and verify that an empty page holds zero tile bytes.
+
+## Figma import
+
+Run the importer tests with a real local Figma design using
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+DESIGNER_FIG="$HOME/Downloads/Mega Design Pack.fig" \
+swift test --filter importsSampleFile
+```
+
+Run one sample per process to compare peak resident memory. The test times conversion
+including text measurement, saving to a temporary package, matching the saved
+bytes to the prepared document, and independently reopening the package. The
+reported size sums the manifest, compressed scene and image payloads.
+The last step deliberately retains both models and can use considerably
+more memory than the initial import. These timings exclude window creation and
+canvas rendering. Set `DESIGNER_TEST_OUTPUT` to an existing empty directory only
+when you also want PNGs for every page and top-level layer.
+
+Without `DESIGNER_FIG`, `swift test --filter FigmaImportTests` runs the self-contained
+fixtures for compression, geometry, layer changes, component overrides and saving.
+
+## Document storage
+
+New designs and Figma imports use a macOS package with the same `.design`
+extension as legacy JSON files. Finder presents the package as a single item.
+Compress it in Finder before transferring through services that expect a regular file.
+Opening and saving a legacy JSON document keeps it in that format.
+**File → Save Package Copy…** creates a separate design with a new version-history
+identity. Choose an unused name. Version 1 packages (a single compressed scene
+with separate images) upgrade to version 2 on save. Older builds cannot read
+version 2, so keep a copy before editing if you need to use both builds.
+
+Package version 2 contains four entries.
+
+- `manifest.json` records `formatVersion`, the uncompressed metadata length
+  (`sceneBytes`), uncompressed layer file lengths (`chunks`) and image byte
+  lengths (`assets`).
+- `document.json.lz4` contains the document ID, pages, root order, styles and
+  library metadata in DesignDocument JSON, with empty nodes and no inline images.
+- `nodes/*.json.lz4` contains JSON arrays of layers. Scenes with up to 512 layers
+  use one file. Larger scenes group by the first hexadecimal digit of the layer
+  UUID, then use two digits for groups larger than 512. Root and child lists
+  determine the stacking order. All compressed JSON uses Apple's LZ4 framing,
+  readable with Foundation's `NSData.decompressed(using: .lz4)`.
+- `assets/<UUID>` contains each referenced image in its original encoding.
+  Both directories exist even when empty.
+
+Each save walks reachable layers and compares their values against the cached
+snapshot. It only encodes changed groups. AppKit can reuse unchanged files when
+it provides a previous package and original contents URL. Version history has
+its own checkpoint format and is independent of incremental document saves.
+
+Run the storage tests with a real legacy file or package. The test writes a
+temporary package, reopens it, renames one layer and saves atomically. It checks
+layer IDs, image bytes, the saved edit and file numbers of unchanged layer files.
+Run on a local volume supporting hard links. The source is read only.
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+DESIGNER_STORAGE_SAMPLE="$HOME/Documents/Designer/Mega Design Pack.design" \
+swift test --filter DesignPackageTests
+```

@@ -7,7 +7,8 @@ import Foundation
 /// repeat offsets, multiple frames and skippable frames. Dictionaries are not supported (Figma
 /// doesn't use them) and checksums are skipped rather than verified.
 nonisolated enum Zstd {
-    struct DecodeError: Error, CustomStringConvertible {
+    struct DecodeError: LocalizedError, CustomStringConvertible {
+        var errorDescription: String? { "Could not read compressed Figma data. " + description }
         var description: String
         init(_ d: String) { description = d }
     }
@@ -26,6 +27,7 @@ nonisolated enum Zstd {
                 // Skippable frame.
                 guard pos + 8 <= src.count else { throw DecodeError("Truncated skippable frame") }
                 let size = Int(UInt32(src[pos + 4]) | UInt32(src[pos + 5]) << 8 | UInt32(src[pos + 6]) << 16 | UInt32(src[pos + 7]) << 24)
+                guard size <= src.count - pos - 8 else { throw DecodeError("Incomplete skippable frame") }
                 pos += 8 + size
                 continue
             }
@@ -34,6 +36,7 @@ nonisolated enum Zstd {
             try frame.decode(into: &out)
             pos = frame.pos
         }
+        guard pos > 0, pos == src.count else { throw DecodeError("Incomplete frame") }
         return Data(out)
     }
 }
@@ -51,7 +54,7 @@ nonisolated private struct BackwardBits {
     var position: Int
 
     init(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, count: Int) throws {
-        guard count > 0 else { throw Zstd.DecodeError("Empty bit stream") }
+        guard count > 0, start >= 0, start + count <= bytes.count else { throw Zstd.DecodeError("Incomplete bit stream") }
         self.bytes = bytes; base = start; self.count = count
         let last = bytes[start + count - 1]
         guard last != 0 else { throw Zstd.DecodeError("Bit stream without end marker") }
@@ -67,9 +70,12 @@ nonisolated private struct BackwardBits {
         }
         let byte = p >> 3, shift = p & 7
         var v: UInt64 = 0
-        let end = min(count, byte + 8)
-        var i = end - 1
-        while i >= byte { v = v << 8 | UInt64(bytes[base + i]); i -= 1 }
+        if byte + 8 <= count {
+            v = UInt64(littleEndian: UnsafeRawBufferPointer(bytes).loadUnaligned(fromByteOffset: base + byte, as: UInt64.self))
+        } else {
+            var i = count - 1
+            while i >= byte { v = v << 8 | UInt64(bytes[base + i]); i -= 1 }
+        }
         return (v >> UInt64(shift)) & ((1 << UInt64(n)) - 1)
     }
 
@@ -158,6 +164,7 @@ nonisolated private struct FSETable {
                 while peek(16) == 0xFFFF { n0 += 24; bitPos += 16 }
                 while peek(2) == 3 { n0 += 3; bitPos += 2 }
                 n0 += peek(2); bitPos += 2
+                guard n0 <= maxSymbol else { throw Zstd.DecodeError("Bad FSE symbol count") }
                 while counts.count < n0 { counts.append(0) }
                 guard counts.count <= maxSymbol else { break }
             }
@@ -175,6 +182,7 @@ nonisolated private struct FSETable {
             remaining -= abs(count)
             counts.append(count)
             previous0 = count == 0
+            guard remaining >= 1, bitPos <= (end - pos) * 8 else { throw Zstd.DecodeError("Invalid FSE counts") }
             while remaining < threshold { nbBits -= 1; threshold >>= 1 }
         }
         guard remaining == 1 else { throw Zstd.DecodeError("Bad FSE counts") }
@@ -226,6 +234,7 @@ nonisolated private struct HuffmanTable {
             }
         }
         // The last weight is implied: the total must reach the next power of two.
+        guard weights.count < 256, weights.allSatisfy({ $0 <= 11 }) else { throw Zstd.DecodeError("Bad Huffman weights") }
         var total = 0
         for w in weights where w > 0 { total += 1 << (w - 1) }
         guard total > 0 else { throw Zstd.DecodeError("Empty Huffman tree") }
@@ -303,6 +312,7 @@ nonisolated private struct FrameDecoder {
         let fcsFlag = fhd >> 6, single = (fhd >> 5) & 1 == 1, checksum = (fhd >> 2) & 1 == 1, dictFlag = fhd & 3
         if !single { pos += 1 }
         let dictBytes = [0, 1, 2, 4][dictFlag]
+        guard pos + dictBytes <= src.count else { throw Zstd.DecodeError("Incomplete frame header") }
         if dictBytes > 0 {
             var id = 0
             for i in 0..<dictBytes { id |= Int(src[pos + i]) << (8 * i) }
@@ -310,19 +320,22 @@ nonisolated private struct FrameDecoder {
         }
         pos += dictBytes
         let fcsBytes = fcsFlag == 0 ? (single ? 1 : 0) : [0, 2, 4, 8][fcsFlag]
+        guard pos + fcsBytes <= src.count else { throw Zstd.DecodeError("Missing frame size") }
         var contentSize = -1
         if fcsBytes > 0 {
             var v = 0
             for i in 0..<fcsBytes { v |= Int(src[pos + i]) << (8 * i) }
+            guard v >= 0 else { throw Zstd.DecodeError("Invalid frame size") }
             contentSize = fcsBytes == 2 ? v + 256 : v
         }
         pos += fcsBytes
-        if contentSize > 0 { out.reserveCapacity(out.count + contentSize) }
+        if contentSize > 0 { out.reserveCapacity(out.count + min(contentSize, 64 * 1024 * 1024)) }
         while true {
             guard pos + 3 <= src.count else { throw Zstd.DecodeError("Truncated block header") }
             let h = Int(src[pos]) | Int(src[pos + 1]) << 8 | Int(src[pos + 2]) << 16
             pos += 3
             let last = h & 1 == 1, type = (h >> 1) & 3, size = h >> 3
+            guard size <= 131072 else { throw Zstd.DecodeError("Invalid block size") }
             switch type {
             case 0:
                 guard pos + size <= src.count else { throw Zstd.DecodeError("Truncated raw block") }
@@ -339,7 +352,11 @@ nonisolated private struct FrameDecoder {
             }
             if last { break }
         }
-        if checksum { pos += 4 }
+        if contentSize >= 0 && out.count - frameStart != contentSize { throw Zstd.DecodeError("Incorrect frame size") }
+        if checksum {
+            guard pos + 4 <= src.count else { throw Zstd.DecodeError("Missing frame checksum") }
+            pos += 4
+        }
     }
 
     private mutating func decodeBlock(_ s: UnsafeBufferPointer<UInt8>, start: Int, end: Int, out: inout [UInt8]) throws {
@@ -355,12 +372,15 @@ nonisolated private struct FrameDecoder {
         let b0 = Int(s[p])
         let type = b0 & 3, sizeFormat = (b0 >> 2) & 3
         if type == 0 || type == 1 {
+            let header = [1, 2, 1, 3][sizeFormat]
+            guard p + header <= end else { throw Zstd.DecodeError("Incomplete literal header") }
             var size: Int
             switch sizeFormat {
             case 0, 2: size = b0 >> 3; p += 1
             case 1: size = (b0 >> 4) + (Int(s[p + 1]) << 4); p += 2
             default: size = (b0 >> 4) + (Int(s[p + 1]) << 4) + (Int(s[p + 2]) << 12); p += 3
             }
+            guard size <= 131072, p < end else { throw Zstd.DecodeError("Invalid literal size") }
             if type == 0 {
                 guard p + size <= end else { throw Zstd.DecodeError("Truncated raw literals") }
                 let lit = Array(s[p..<p + size]); p += size
@@ -370,6 +390,7 @@ nonisolated private struct FrameDecoder {
             return lit
         }
         // Compressed (2) or treeless (3, reusing the previous tree).
+        guard p + [3, 3, 4, 5][sizeFormat] <= end else { throw Zstd.DecodeError("Incomplete compressed literal header") }
         var regen = 0, comp = 0, streams = 4
         func le(_ n: Int) -> Int { var v = 0; for i in 0..<n { v |= Int(s[p + i]) << (8 * i) }; return v }
         switch sizeFormat {
@@ -381,7 +402,7 @@ nonisolated private struct FrameDecoder {
         default:
             let v = le(5); regen = (v >> 4) & 0x3FFFF; comp = (v >> 22) & 0x3FFFF; p += 5
         }
-        guard p + comp <= end else { throw Zstd.DecodeError("Truncated literals") }
+        guard regen <= 131072, p + comp <= end else { throw Zstd.DecodeError("Truncated literals") }
         var q = p
         let streamEnd = p + comp
         if type == 2 {
@@ -395,6 +416,7 @@ nonisolated private struct FrameDecoder {
         if streams == 1 {
             try table.decodeStream(s, start: q, count: streamEnd - q, regenerated: regen, into: &lit)
         } else {
+            guard q + 6 <= streamEnd, 3 * ((regen + 3) / 4) <= regen else { throw Zstd.DecodeError("Invalid literal streams") }
             let s1 = Int(s[q]) | Int(s[q + 1]) << 8, s2 = Int(s[q + 2]) | Int(s[q + 3]) << 8, s3 = Int(s[q + 4]) | Int(s[q + 5]) << 8
             q += 6
             let s4 = streamEnd - q - s1 - s2 - s3
@@ -435,6 +457,7 @@ nonisolated private struct FrameDecoder {
         guard p < end else { throw Zstd.DecodeError("Missing sequences header") }
         var count = Int(s[p]); p += 1
         if count >= 128 {
+            guard p + (count == 255 ? 2 : 1) <= end else { throw Zstd.DecodeError("Incomplete sequence count") }
             if count < 255 { count = ((count - 128) << 8) + Int(s[p]); p += 1 }
             else { count = Int(s[p]) + (Int(s[p + 1]) << 8) + 0x7F00; p += 2 }
         }
@@ -442,6 +465,7 @@ nonisolated private struct FrameDecoder {
             out.append(contentsOf: literals)
             return
         }
+        guard p < end else { throw Zstd.DecodeError("Missing sequence modes") }
         let modes = Int(s[p]); p += 1
         let ll = try table(modes >> 6, s, &p, end, current: llTable, defaults: llDefault, defaultLog: 6, maxSymbol: 35, maxLog: 9)
         let of = try table((modes >> 4) & 3, s, &p, end, current: ofTable, defaults: ofDefault, defaultLog: 5, maxSymbol: 31, maxLog: 8)
@@ -451,6 +475,7 @@ nonisolated private struct FrameDecoder {
         var bits = try BackwardBits(s, start: p, count: end - p)
         var llState = FSEState(ll, &bits), ofState = FSEState(of, &bits), mlState = FSEState(ml, &bits)
         var litPos = 0
+        var remaining = 131072 - literals.count
         for i in 0..<count {
             let ofCode = ofState.symbol(of), mlCode = mlState.symbol(ml), llCode = llState.symbol(ll)
             guard llCode < llBase.count, mlCode < mlBase.count, ofCode <= 31 else { throw Zstd.DecodeError("Bad sequence code") }
@@ -461,7 +486,9 @@ nonisolated private struct FrameDecoder {
             var offset: Int
             if ofValue > 3 {
                 offset = ofValue - 3
-                rep = [offset, rep[0], rep[1]]
+                rep[2] = rep[1]
+                rep[1] = rep[0]
+                rep[0] = offset
             } else {
                 let idx = ofValue - 1 + (literalLength == 0 ? 1 : 0)
                 if idx == 0 {
@@ -474,7 +501,8 @@ nonisolated private struct FrameDecoder {
                 }
             }
 
-            guard litPos + literalLength <= literals.count else { throw Zstd.DecodeError("Literal overrun") }
+            remaining -= matchLength
+            guard remaining >= 0, !bits.overflowed, litPos + literalLength <= literals.count else { throw Zstd.DecodeError("Literal overrun") }
             out.append(contentsOf: literals[litPos..<litPos + literalLength])
             litPos += literalLength
             guard offset > 0, offset <= out.count - frameStart else { throw Zstd.DecodeError("Bad match offset") }

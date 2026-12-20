@@ -3,7 +3,7 @@ import Foundation
 
 // Paints, strokes, effects and type: Figma's styling in Designer's terms.
 
-extension FigmaBuilder {
+nonisolated extension FigmaBuilder {
     // MARK: Colours and paints
 
     func color(_ v: KiwiValue?, opacity: Double = 1) -> RGBA? {
@@ -61,7 +61,7 @@ extension FigmaBuilder {
             if mode == .tile { out.imageScale = p["scale"]?.double ?? 1 }
             if opacity < 1 { out.imageOpacity = opacity }
             if let r = p["rotation"]?.double, r != 0 {
-                let quarter = Int((r / 90).rounded()) % 4
+                let quarter = Int((r.truncatingRemainder(dividingBy: 360) / 90).rounded()) % 4
                 if quarter != 0 { out.imageRotation = (quarter + 4) % 4 * 90 }
             }
             if let f = p["paintFilter"] {
