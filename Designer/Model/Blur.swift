@@ -45,6 +45,10 @@ extension Node {
         return !(isPathBased && !(path?.closed ?? false))
     }
 
+    nonisolated var blurReach: CGFloat {
+        max(activeLayerBlur?.reach ?? 0, activeBackgroundBlur?.reach ?? 0, activeTexture?.reach ?? 0)
+    }
+
     nonisolated var hasBlur: Bool { activeLayerBlur != nil || activeBackgroundBlur != nil }
 }
 
@@ -53,6 +57,6 @@ extension DesignDocument {
     /// the content of a blurred container or the backdrop of a frosted layer, so damage
     /// regions are grown by it.
     nonisolated var blurReach: CGFloat {
-        nodes.values.reduce(0) { max($0, $1.activeLayerBlur?.reach ?? 0, $1.activeBackgroundBlur?.reach ?? 0, $1.activeTexture?.reach ?? 0) }
+        nodes.values.reduce(0) { max($0, $1.blurReach) }
     }
 }

@@ -298,3 +298,25 @@ extension CanvasTests {
         #expect(!undo.canUndo)
     }
 }
+
+extension CanvasTests {
+    @Test func dragDamageUsesOnlyCurrentPageEffects() {
+        var doc = DesignDocument()
+        doc.pages.append(Page(name: "Other"))
+        var node = Node(kind: .rectangle, name: "Active", rect: .zero)
+        doc.insert(node, parent: nil, pageIndex: 0)
+        var distant = Node(kind: .rectangle, name: "Distant", rect: .zero)
+        distant.layerBlur = Blur(radius: 500)
+        doc.insert(distant, parent: nil, pageIndex: 1)
+        let index = SceneIndex(doc, page: 0)
+        #expect(index.blurReach == 0)
+        node.layerBlur = Blur(radius: 20)
+        doc.nodes[node.id] = node
+        index.update([node.id], in: doc)
+        #expect(index.blurReach == 30)
+        doc.nodes[node.id]?.layerBlur = nil
+        index.update([node.id], in: doc)
+        #expect(index.blurReach == 30)
+        #expect(SceneIndex(doc, page: 0).blurReach == 0)
+    }
+}

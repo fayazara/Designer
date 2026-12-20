@@ -350,3 +350,61 @@ extension MetalPreviewTests {
         #expect((189...193).contains(pixels[(80 * 256 + 36) * 4]))
     }
 }
+
+extension MetalPreviewTests {
+    @Test func liftingAndDroppingKeepNeighbourTilesVisible() async throws {
+        let preview = try #require(MetalPreview())
+        var doc = DesignDocument()
+        // Four tiles with a seam through the dragged layer. The blur forces
+        // background rasterization, and at most three jobs can finish in a batch.
+        for x in [0, 320] {
+            var card = Node(kind: .rectangle, name: "Artboard", rect: CGRect(x: x, y: 0, width: 310, height: 640))
+            card.fills = [Paint(RGBA(0.3, 0.5, 0.7))]
+            card.layerBlur = Blur(radius: 2)
+            doc.insert(card, parent: nil, pageIndex: 0)
+        }
+        var item = Node(kind: .rectangle, name: "Drag", rect: CGRect(x: 460, y: 460, width: 100, height: 100))
+        item.fills = [Paint(.black)]
+        doc.insert(item, parent: nil, pageIndex: 0)
+        var updates = 0
+        preview.onTileReady = { updates += 1 }
+
+        func settle(_ lifted: Set<UUID>, holding previous: [UInt8]? = nil) async throws -> [UInt8] {
+            for _ in 0..<12 {
+                let count = updates
+                let pixels = try render(preview, doc, side: 640, lifted: lifted)
+                if !preview.incomplete {
+                    #expect(!preview.holdingPreviousFrame)
+                    return pixels
+                }
+                if let previous {
+                    #expect(preview.holdingPreviousFrame)
+                    #expect(pixels.elementsEqual(previous))
+                }
+                for _ in 0..<500 where updates == count { try await Task.sleep(for: .milliseconds(2)) }
+                try #require(updates > count)
+            }
+            enum RenderFailure: Error { case tilesDidNotSettle }
+            throw RenderFailure.tilesDidNotSettle
+        }
+
+        let original = try await settle([])
+        let source = (500 * 640 + 500) * 4
+        let destination = (500 * 640 + 100) * 4
+        #expect(original[source] == 0 && original[destination] > 100)
+        preview.invalidate([item.rect])
+        let lifted = try await settle([item.id], holding: original)
+        #expect(lifted[source] > 100 && lifted[destination] == original[destination])
+        doc.translate(item.id, dx: -400, dy: 0)
+        preview.invalidate()
+        let dropped = try await settle([], holding: lifted)
+        #expect(dropped[destination] == 0 && dropped[source] == lifted[source])
+
+        // Never carry a previous page into a cold page or resurrect a purged texture.
+        doc.pages[0].id = UUID()
+        let cold = try render(preview, doc, side: 640)
+        #expect(!preview.holdingPreviousFrame && cold[destination] == 255)
+        preview.purge()
+        #expect(!preview.holdingPreviousFrame && preview.byteCount == 0)
+    }
+}

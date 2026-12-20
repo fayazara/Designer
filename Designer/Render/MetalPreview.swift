@@ -67,6 +67,17 @@ final class MetalPreview {
     private let composite: MTLRenderPipelineState
     private let shapes: MetalShapes?
     private var cache: [PreviewTile: Entry] = [:]
+    // Keep one visible composition through a scene change. These are references
+    // to immutable textures, never cache hits for the replacement scene.
+    private var displayed: [(PreviewTile, MTLTexture)] = []
+    private var refreshing = false
+    private(set) var holdingPreviousFrame = false
+
+    private func discardDisplay() {
+        displayed.removeAll()
+        refreshing = false
+        holdingPreviousFrame = false
+    }
     private var backdrops = PreviewBackdrops()
     private var scale: CGFloat?
     private var generation = 0
@@ -112,6 +123,7 @@ final class MetalPreview {
 
     func invalidate(_ regions: [CGRect]? = nil) {
         guard regions?.isEmpty != true else { return }
+        if onTileReady != nil && !displayed.isEmpty { refreshing = true }
         revision &+= 1
         backdrops = PreviewBackdrops()
         guard let regions, regions.count < 128 else {
@@ -165,6 +177,7 @@ final class MetalPreview {
     func isAtScale(_ value: CGFloat) -> Bool { scale == value }
 
     func purge() {
+        discardDisplay()
         invalidate()
         shapes?.purge()
     }
@@ -182,6 +195,14 @@ final class MetalPreview {
             remove(key)
             stats.evictions += 1
         }
+    }
+
+    // A transition must be able to finish even on a display larger than the
+    // cache. Account for Metal alignment and the overview retained by trim().
+    private func canHoldVisibleTiles(_ count: Int) -> Bool {
+        guard let texture = displayed.first?.1 else { return false }
+        let reserved = scale == overview ? 0 : cache.keys.lazy.filter { $0.scale == self.overview }.count
+        return (count + reserved) * texture.allocatedSize <= budget
     }
 
     private func makeTexture() -> MTLTexture? {
@@ -304,6 +325,7 @@ final class MetalPreview {
         let pageID = frame.document.pages[frame.page].id
         if page != pageID { shapes?.photos.purge() }
         if page != pageID || frame.background != background || frame.hidden != hidden {
+            discardDisplay()
             invalidate()
             page = pageID
             background = frame.background
@@ -370,6 +392,22 @@ final class MetalPreview {
             let others = cache.filter { $0.key.scale != current && $0.key.rect.intersects(view) }
                 .sorted { abs(log2($0.key.scale / current)) > abs(log2($1.key.scale / current)) }
             tiles = others.map { ($0.key, $0.value.texture) } + tiles
+        }
+        // Lifting a layer and dropping it can each invalidate a whole screen of
+        // slow tiles. Composite the previous scene above partial replacements
+        // until the new visible set is complete. Page coordinates keep it aligned
+        // during auto-scroll, while newly exposed regions can still fill in.
+        holdingPreviousFrame = false
+        if refreshing && missing && canHoldVisibleTiles(keys.count) {
+            let prior = displayed.filter { $0.0.rect.intersects(frame.bounds) }
+            if !prior.isEmpty {
+                tiles += prior
+                holdingPreviousFrame = true
+            }
+        }
+        if !holdingPreviousFrame {
+            refreshing = false
+            displayed = onTileReady == nil ? [] : tiles
         }
         trim()
         let pass = MTLRenderPassDescriptor()

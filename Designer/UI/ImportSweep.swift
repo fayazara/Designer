@@ -68,6 +68,7 @@ private struct SweepGrid {
                 return v * v * (3 - 2 * v)
             }
             func field(_ pair: SIMD2<Double>) -> Double { smooth((pair.x + pair.y * detail + 0.3) / 0.9) }
+            let ink: CGFloat = context.environment.colorScheme == .dark ? 1 : 0
             context.withCGContext { cg in
                 for dot in dots {
                     let dy = (dot.y / size.height - position) / 0.14
@@ -78,7 +79,7 @@ private struct SweepGrid {
                     let rest = 0.06 + 0.05 * pow(twinkle, 4)
                     let alpha = rest + (0.04 + 0.36 * f) * detail + band * (0.2 + 0.42 * f)
                     let r = 0.85 + 0.45 * f * detail + 0.5 * band * f
-                    cg.setFillColor(gray: 1, alpha: min(1, alpha))
+                    cg.setFillColor(gray: ink, alpha: min(1, alpha))
                     cg.fillEllipse(in: CGRect(x: dot.x - r, y: dot.y - r, width: 2 * r, height: 2 * r))
                 }
             }

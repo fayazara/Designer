@@ -54,6 +54,8 @@ nonisolated final class SceneIndex {
 
     private var grids: [UUID?: Grid] = [:]
     private(set) var frames: [UUID] = []
+    /// Conservative until the next rebuild, so reducing a blur still clears its old footprint.
+    private(set) var blurReach: CGFloat = 0
     /// The page has a visible mask. Masked content must stay off the GPU fast path.
     private(set) var hasMasks = false
 
@@ -64,6 +66,7 @@ nonisolated final class SceneIndex {
                 guard let n = doc.nodes[id] else { continue }
                 if parent == nil && n.kind == .frame { frames.append(id) }
                 if n.isActiveMask { hasMasks = true }
+                blurReach = max(blurReach, n.blurReach)
                 grid?.update(n, at: i)
                 if !n.childIDs.isEmpty { build(n.childIDs, parent: id) }
             }
@@ -74,7 +77,9 @@ nonisolated final class SceneIndex {
 
     func update(_ ids: [UUID], in doc: DesignDocument) {
         for id in ids {
-            guard let node = doc.nodes[id], let i = grids[node.parentID]?.order[id] else { continue }
+            guard let node = doc.nodes[id] else { continue }
+            blurReach = max(blurReach, node.blurReach)
+            guard let i = grids[node.parentID]?.order[id] else { continue }
             grids[node.parentID]?.update(node, at: i)
         }
     }

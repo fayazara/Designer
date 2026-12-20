@@ -61,8 +61,10 @@ extension CanvasView {
     }
 
     func drawDragPreview(_ ctx: CGContext) {
-        guard let preview = dragPreview, let image = preview.image else { return }
-        let box = editor.camera.toScreen(preview.area.offsetBy(dx: dragOffset.x, dy: dragOffset.y))
+        let preview = surface.presenting ? surface.displayedDrag : dragPreview
+        let offset = surface.presenting ? surface.displayedOffset : dragOffset
+        guard let preview, let image = preview.image else { return }
+        let box = editor.camera.toScreen(preview.area.offsetBy(dx: offset.x, dy: offset.y))
         ctx.saveGState()
         ctx.translateBy(x: box.minX, y: box.maxY)
         ctx.scaleBy(x: 1, y: -1)

@@ -233,13 +233,14 @@ private struct DesignCard: View {
 /// active job animates, so a batch of queued designs costs no animation frames.
 private struct ImportCard: View {
     let job: DesignsLibrary.ImportJob
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let paused = reduceMotion || job.phase == .queued
         VStack(alignment: .leading, spacing: DS.lg) {
-            Color(white: 22 / 255)
+            Color(white: colorScheme == .dark ? 22 / 255 : 248 / 255)
                 .aspectRatio(16 / 10, contentMode: .fit)
                 .overlay {
                     ImportSweep(paused: paused)
