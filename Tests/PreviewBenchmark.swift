@@ -274,3 +274,61 @@ extension PreviewBenchmark {
         }
     }
 }
+
+extension PreviewBenchmark {
+    /// Exercise the canvas event path and overlay without presenting a window or saving the source.
+    @Test func heavyDocumentDrag() async throws {
+        guard let path = ProcessInfo.processInfo.environment["DESIGNER_BENCH_DOC"] else { return }
+        _ = NSApplication.shared
+        let editor = Editor(document: try DesignPackage.read(at: URL(fileURLWithPath: path)))
+        let doc = editor.document
+        let page = Int(ProcessInfo.processInfo.environment["DESIGNER_BENCH_PAGE"] ?? "0") ?? 0
+        editor.selectPage(doc.pages[page].id)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1200, height: 800),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        let canvas = CanvasView(editor: editor)
+        window.contentView = canvas
+        let ctx = try #require(CGContext(data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let roots = editor.currentPage.rootIDs
+        let root = try #require(roots.first { doc.nodes[$0]?.isVisible == true && !doc.descendants(of: $0).isEmpty })
+        let leaf = doc.descendants(of: root).first { doc.nodes[$0]?.kind == .text && !doc.isEffectivelyLocked($0) }
+        for id in [leaf, root].compactMap({ $0 }) {
+            let node = try #require(doc.nodes[id])
+            let zoom = min(2, 700 / max(1, node.width, node.height))
+            editor.camera = Camera(origin: node.center - CGPoint(x: 600 / zoom, y: 400 / zoom), zoom: zoom)
+            editor.selection = [id]
+            let start = CGPoint(x: 600, y: 400)
+            canvas.gesture = .pointing(start: node.center, startScreen: start, hit: id, wasSelected: true, shift: false, alt: false)
+            func event(_ i: Int, _ type: NSEvent.EventType) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(start + CGPoint(x: i * 6, y: i * 2), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: i, clickCount: 1, pressure: 1))
+            }
+            var times: [Double] = []
+            var ready: Double?
+            let begin = CACurrentMediaTime()
+            for i in 1...35 {
+                let t = CACurrentMediaTime()
+                canvas.mouseDragged(with: try event(i, .leftMouseDragged))
+                canvas.drawInteraction(in: ctx)
+                times.append((CACurrentMediaTime() - t) * 1000)
+                if ready == nil, canvas.dragPreview?.image != nil { ready = (t - begin) * 1000 }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let destination = canvas.layoutDrop?.frame
+            #expect(canvas.dragOffset != .zero)
+            let t = CACurrentMediaTime()
+            canvas.mouseUp(with: try event(35, .leftMouseUp))
+            print("drag ms", page, node.name, doc.descendants(of: id).count, "first", times[0], "median", times.sorted()[times.count / 2],
+                  "preview ready", ready ?? -1, "worst", times.max()!, "drop", (CACurrentMediaTime() - t) * 1000)
+            let result = try #require(editor.document.nodes[id])
+            if let destination {
+                // A flow item dropped into its original slot can keep the same center.
+                #expect(result.parentID == destination)
+            } else {
+                #expect(result.center != node.center, "Parent: \(node.parentID.flatMap { doc.nodes[$0]?.name } ?? "root"), layout: \(AutoLayoutEngine.affectedFrames(for: [id], in: doc).count)")
+            }
+        }
+    }
+}

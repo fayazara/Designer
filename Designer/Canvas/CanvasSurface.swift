@@ -23,6 +23,8 @@ final class CanvasSurface {
         var backing: CGFloat
         var background: RGBA
         var hidden: UUID?
+        var lifted: Set<UUID>
+        var liftedArea: CGRect?
         var page: UUID
     }
     private let metal = CAMetalLayer()
@@ -30,6 +32,7 @@ final class CanvasSurface {
     private var last: State?
     private var idle: Task<Void, Never>?
     private var pressure: DispatchSourceMemoryPressure?
+    private var cachedBlurReach: CGFloat?
     private var dirty = true
     private var refine = false
     /// Tiles are still being filled in after the last frame; come back quickly.
@@ -57,7 +60,7 @@ final class CanvasSurface {
             canvas?.needsDisplay = true
         }
         renderer.onPhotoReady = { [weak self, weak canvas] region in
-            self?.invalidate([region])
+            self?.invalidateTiles([region])
             canvas?.needsDisplay = true
         }
         metal.device = renderer.device
@@ -85,10 +88,19 @@ final class CanvasSurface {
 
     func invalidate(_ regions: [CGRect]?) {
         guard regions?.isEmpty != true else { return }
+        cachedBlurReach = nil
+        invalidateTiles(regions)
+    }
+
+    private func invalidateTiles(_ regions: [CGRect]?) {
         var regions = regions
-        // Blurs carry an edit's effect beyond its own bounds.
-        if let reach = overlay.canvas?.editor.document.blurReach, reach > 0 {
-            regions = regions?.map { $0.insetBy(dx: -reach, dy: -reach) }
+        // Photos arriving and the overlay lifting a selection don't change the
+        // document. Share one scan for blur padding until the next edit.
+        if regions != nil {
+            if cachedBlurReach == nil { cachedBlurReach = overlay.canvas?.editor.document.blurReach }
+            if let reach = cachedBlurReach, reach > 0 {
+                regions = regions?.map { $0.insetBy(dx: -reach, dy: -reach) }
+            }
         }
         preview?.invalidate(regions)
         dirty = true
@@ -99,7 +111,7 @@ final class CanvasSurface {
         let e = canvas.editor
         return PreviewFrame(document: e.document, page: e.pageIndex, index: e.sceneIndex, paths: e.previewPaths,
                             hidden: state.hidden, background: state.background, origin: state.camera.origin,
-                            pixelsPerPoint: state.camera.zoom * state.backing, viewport: state.size)
+                            pixelsPerPoint: state.camera.zoom * state.backing, viewport: state.size, lifted: state.lifted)
     }
 
     func display(_ canvas: CanvasView) {
@@ -116,8 +128,14 @@ final class CanvasSurface {
         }
         let size = CGSize(width: ceil(canvas.bounds.width * backing), height: ceil(canvas.bounds.height * backing))
         let bg = RGBA(nsColor: NSColor(cgColor: canvas.canvasBackground) ?? .white)
+        let previewDrag = canvas.dragPreview.flatMap { $0.image == nil ? nil : $0 }
         let state = State(camera: canvas.editor.camera, size: size, backing: backing, background: bg,
-                          hidden: canvas.textEditingID, page: canvas.editor.currentPageID)
+                          hidden: canvas.textEditingID, lifted: previewDrag?.ids ?? [],
+                          liftedArea: previewDrag?.area, page: canvas.editor.currentPageID)
+        if last?.lifted != state.lifted {
+            let affected = [last?.liftedArea, state.liftedArea].compactMap { $0 }
+            if !affected.isEmpty { invalidateTiles(affected) }
+        }
         guard dirty || refine || state != last else { return }
         idle?.cancel()
         let settle = refine || last == nil || last?.backing != backing || last?.page != state.page

@@ -161,8 +161,8 @@ extension Editor {
 
     /// The auto-layout frame under `page` and where dragged layers would be inserted in it.
     func layoutDrop(at page: CGPoint, excluding ids: [UUID]) -> AutoLayoutDrop? {
-        var excluded = Set(ids)
-        for id in ids { excluded.formUnion(document.descendants(of: id)) }
+        // frame(at:) skips an excluded subtree at its root.
+        let excluded = Set(ids)
         guard let fid = frame(at: page, excluding: excluded), let f = document.nodes[fid], let layout = f.autoLayout else { return nil }
         let horizontal = layout.direction == .horizontal
         let inverse = f.transform.inverted()
@@ -239,15 +239,25 @@ extension Editor {
     }
 
     /// Ends a layer drag: inserts into the indicated auto-layout frame, or reparents as usual,
-    /// then lets every auto layout settle.
+    /// then lets the affected layouts settle.
     func finishTranslate(_ ids: [UUID], drop: AutoLayoutDrop?) {
         suspendsAutoLayout = false
-        if let drop, document.nodes[drop.frame] != nil {
-            dropIntoAutoLayout(ids, drop)
+        if let drop, let frame = document.nodes[drop.frame] {
+            if ids.count == 1, let id = ids.first, frame.childIDs.firstIndex(of: id) == drop.index,
+               document.nodes[id]?.layoutSizing?.absolute != true {
+                // Returning to the same slot only needs to settle that layout.
+                updateInGesture(affecting: ids) { _ in }
+            } else {
+                dropIntoAutoLayout(ids, drop)
+            }
         } else {
             reparentAfterMove(ids)
+            // Reparenting already solves layout. A same-parent drop only needs
+            // to put flow children back into their enclosing layout.
+            if !AutoLayoutEngine.affectedFrames(for: ids, in: document).isEmpty {
+                updateInGesture(structure: true, affecting: ids) { _ in }
+            }
         }
-        updateInGesture(structure: true) { _ in }
     }
 
     private func dropIntoAutoLayout(_ ids: [UUID], _ drop: AutoLayoutDrop) {

@@ -30,7 +30,8 @@ extension CanvasView {
         renderer.paths = editor.previewPaths
         renderer.cull = editor.visiblePageRect
         renderer.blur.base = RGBA(nsColor: NSColor(cgColor: canvasBackground) ?? .white)
-        if let t = textEditingID { renderer.hidden = [t] }
+        if let preview = dragPreview, preview.image != nil { renderer.hidden = preview.ids }
+        if let t = textEditingID { renderer.hidden.insert(t) }
         renderer.drawPage(editor.pageIndex, in: ctx)
         ctx.restoreGState()
     }
@@ -40,6 +41,7 @@ extension CanvasView {
         drawLayoutGrids(ctx)
         drawComponentSetOutlines(ctx)
         drawGuideLines(ctx)
+        drawDragPreview(ctx)
         drawOverlays(ctx)
         drawPrototypeOverlay(ctx)
         drawMeasurement(ctx)
@@ -84,6 +86,9 @@ extension CanvasView {
             ctx.strokePath()
         }
 
+        // The model stays at the original position until mouse-up during preview drags.
+        ctx.saveGState()
+        ctx.translateBy(x: dragOffset.x * zoom, y: dragOffset.y * zoom)
         // Selection
         if !editor.selection.isEmpty, editor.tool == .move || editor.tool == .hand, !editor.isPrototyping {
             if let id = editor.editingPathID, let n = doc.nodes[id] {
@@ -101,6 +106,7 @@ extension CanvasView {
         }
 
         drawGradientEditor(ctx)
+        ctx.restoreGState()
 
         // Marquee
         if let m = marqueeRect {
@@ -266,7 +272,8 @@ extension CanvasView {
         let doc = editor.document
         for id in editor.sceneIndex.frames {
             guard let n = doc.nodes[id], n.kind == .frame, n.isVisible else { continue }
-            let rect = frameTitleRect(n)
+            var rect = frameTitleRect(n)
+            if dragPreview?.ids.contains(id) == true { rect = rect.offsetBy(dx: dragOffset.x * zoom, dy: dragOffset.y * zoom) }
             guard rect.intersects(bounds) else { continue }
             let active = editor.selection.contains(id) || editor.hoveredID == id
             let color: NSColor = active ? NSColor.controlAccentColor : NSColor.secondaryLabelColor

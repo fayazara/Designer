@@ -115,6 +115,7 @@ extension CanvasView {
         case let .pointing(_, _, hit, wasSelected, shift, _):
             if let hit, wasSelected, !shift, editor.selection.count > 1 { editor.selection = [hit] }
         case let .translating(st):
+            if st.preview != nil, st.applied != .zero { translate(st.ids, by: st.applied) }
             editor.finishTranslate(st.ids, drop: layoutDrop)
             layoutDrop = nil
             editor.endGesture("Move")
@@ -268,9 +269,11 @@ extension CanvasView {
             }
         }
 
+        // AppKit counts uninterrupted clicks 1, 2, 3, 4… Enter once per pair.
+        let doubleClick = event.clickCount > 0 && event.clickCount.isMultiple(of: 2)
         // Double-clicking the selected path edits it, even where its outline runs under a
         // resize handle (a path's bounding box always touches its outermost segments).
-        if event.clickCount == 2, editor.selection.count == 1, let sel = editor.selection.first,
+        if doubleClick, editor.selection.count == 1, let sel = editor.selection.first,
            let n = editor.document.nodes[sel], n.isPathBased, !n.isLocked, editor.nodeContains(n, page, tolerance: 4 / zoom) {
             if case .resizing = gesture { editor.cancelGesture() }
             gesture = .idle
@@ -279,6 +282,8 @@ extension CanvasView {
             return
         }
 
+        // Small nested layers can be entirely covered by their resize handles.
+        if doubleClick, handleDoubleClick(page: page, screen: screen) { return }
         if let arcHandle = arcHandleHit(screen), beginArcDrag(arcHandle) { return }
 
         if let handle = handleHit(screen) {
@@ -288,8 +293,6 @@ extension CanvasView {
             }
             return
         }
-
-        if event.clickCount == 2, handleDoubleClick(page: page, screen: screen) { return }
 
         var hit: UUID? = frameTitleHit(screen)
         if hit == nil { hit = editor.selectableHit(at: page, deep: flags.contains(.command)) }
@@ -400,7 +403,9 @@ extension CanvasView {
             editor.selection = Set(ids)
         }
         let box = CGRect.union(ids.compactMap { editor.document.nodes[$0]?.aabb }) ?? .zero
-        gesture = .translating(.init(start: start, ids: ids, startBox: box, snap: SnapEngine(editor: editor, excluding: Set(ids))))
+        gesture = .translating(.init(start: start, ids: ids, startBox: box,
+                                     snap: SnapEngine(editor: editor, excluding: Set(ids)),
+                                     preview: DragPreview(canvas: self, ids: ids)))
     }
 
     private func updateTranslate(_ st: inout CanvasGesture.TranslateState, page: CGPoint, shift: Bool, noSnap: Bool) {
@@ -420,14 +425,18 @@ extension CanvasView {
         }
         let inc = d - st.applied
         guard inc != .zero else { return }
-        let ids = st.ids
+        if st.preview != nil { needsDisplay = true }
+        else { translate(st.ids, by: inc) }
+        st.applied = d
+    }
+
+    private func translate(_ ids: [UUID], by inc: CGPoint) {
         editor.updateInGesture(affecting: ids) { doc in
             for id in ids {
                 doc.translate(id, dx: inc.x, dy: inc.y)
                 doc.refreshAncestorGroups(of: id)
             }
         }
-        st.applied = d
     }
 
     // MARK: Marquee
@@ -781,7 +790,7 @@ extension CanvasView {
         case 53:  // escape
             if case .idle = gesture, editor.gradientEdit != nil { editor.endGradientEdit(); needsDisplay = true; return }
             if rulers.drag != nil { rulers.drag = nil; needsDisplay = true; return }
-            if case .idle = gesture {} else { editor.cancelGesture(); gesture = .idle; guides = []; marqueeRect = nil; needsDisplay = true; return }
+            if case .idle = gesture {} else { editor.cancelGesture(); gesture = .idle; guides = []; layoutDrop = nil; marqueeRect = nil; needsDisplay = true; return }
             if editor.editingPathID != nil { editor.editingPathID = nil; return }
             if editor.tool != .move { editor.tool = .move; return }
             let parents = Set(editor.selection.compactMap { editor.document.nodes[$0]?.parentID })

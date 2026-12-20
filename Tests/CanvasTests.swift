@@ -195,3 +195,106 @@ extension CanvasTests {
         #expect(TextLayout.layout(try #require(editor.document.nodes[node.id])).markers.map(\.text) == ["•", "1."])
     }
 }
+
+extension CanvasTests {
+    @Test func repeatedDoubleClicksEnterOneGroupPerPair() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        var doc = DesignDocument()
+        let rect = CGRect(x: 100, y: 100, width: 80, height: 80)
+        let frame = Node(kind: .frame, name: "Page", rect: CGRect(x: 0, y: 0, width: 400, height: 300))
+        doc.insert(frame, parent: nil, pageIndex: 0)
+        var levels: [UUID] = []
+        for kind in [NodeKind.group, .group, .group, .group, .rectangle] {
+            let node = Node(kind: kind, name: "Nested", rect: rect)
+            doc.insert(node, parent: levels.last ?? frame.id, pageIndex: 0)
+            levels.append(node.id)
+        }
+        let editor = Editor(document: doc)
+        let canvas = CanvasView(editor: editor)
+        window.contentView = canvas
+        editor.camera = Camera(origin: .zero, zoom: 1)
+        func click(_ count: Int, at point: CGPoint, flags: NSEvent.ModifierFlags = []) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil),
+                    modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: count, clickCount: count, pressure: 1))
+                if type == .leftMouseDown { canvas.mouseDown(with: event) }
+                else { canvas.mouseUp(with: event) }
+            }
+        }
+        for point in [rect.center, CGPoint(x: 102, y: 102)] {
+            editor.selection = []
+            for count in 1...8 {
+                try click(count, at: point)
+                #expect(editor.selection == [levels[count / 2]])
+            }
+        }
+        editor.selection = []
+        for i in 1...4 {
+            try click(1, at: rect.center)
+            try click(2, at: rect.center)
+            #expect(editor.selection == [levels[i]])
+        }
+        editor.selection = []
+        try click(1, at: rect.center, flags: .command)
+        #expect(editor.selection == [levels[4]])
+    }
+}
+
+extension CanvasTests {
+    @Test func heavyDragPreviewsThenCommitsOnce() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        defer { window.contentView = nil }
+        var doc = DesignDocument()
+        var node = Node(kind: .rectangle, name: "Target", rect: CGRect(x: 40, y: 40, width: 50, height: 50))
+        node.fills = [Paint(.black)]
+        doc.insert(node, parent: nil, pageIndex: 0)
+        for i in 0..<2000 {
+            let other = Node(kind: .rectangle, name: "Other", rect: CGRect(x: 2000 + i * 60, y: 2000, width: 20, height: 20))
+            doc.insert(other, parent: nil, pageIndex: 0)
+        }
+        let editor = Editor(document: doc)
+        let canvas = CanvasView(editor: editor)
+        window.contentView = canvas
+        editor.camera = Camera(origin: .zero, zoom: 2)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        func mouse(_ type: NSEvent.EventType, _ dx: CGFloat) throws -> NSEvent {
+            let point = editor.camera.toScreen(node.center) + CGPoint(x: dx, y: 0)
+            return try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil),
+                modifierFlags: .control, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        canvas.mouseDown(with: try mouse(.leftMouseDown, 0))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, 24))
+        let preview = try #require(canvas.dragPreview)
+        for _ in 0..<100 where preview.image == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(preview.image != nil)
+        #expect(canvas.dragOffset.x == 12)
+        #expect(editor.document.nodes[node.id]?.x == 40)
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        canvas.keyDown(with: escape)
+        #expect(canvas.dragPreview == nil)
+        #expect(editor.document.nodes[node.id]?.x == 40)
+        #expect(!undo.canUndo)
+        undo.beginUndoGrouping()
+        canvas.mouseDown(with: try mouse(.leftMouseDown, 0))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, 24))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, 60))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, 60))
+        undo.endUndoGrouping()
+        #expect(canvas.dragPreview == nil)
+        #expect(editor.document.nodes[node.id]?.x == 70)
+        undo.undo()
+        #expect(editor.document.nodes[node.id]?.x == 40)
+        #expect(!undo.canUndo)
+    }
+}

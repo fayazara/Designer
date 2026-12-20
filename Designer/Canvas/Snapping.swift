@@ -87,16 +87,20 @@ struct SnapEngine {
         let bx = edges(box, true), by = edges(box, false)
         var bestX: CGFloat?, bestY: CGFloat?
         for b in boxes {
-            for c in edges(b, true) {
-                for i in xs {
-                    let d = c - bx[i]
-                    if abs(d) < threshold, bestX == nil || abs(d) < abs(bestX!) { bestX = d }
+            if b.minX < box.maxX + threshold && b.maxX > box.minX - threshold {
+                for c in edges(b, true) {
+                    for i in xs {
+                        let d = c - bx[i]
+                        if abs(d) < threshold, bestX == nil || abs(d) < abs(bestX!) { bestX = d }
+                    }
                 }
             }
-            for c in edges(b, false) {
-                for i in ys {
-                    let d = c - by[i]
-                    if abs(d) < threshold, bestY == nil || abs(d) < abs(bestY!) { bestY = d }
+            if b.minY < box.maxY + threshold && b.maxY > box.minY - threshold {
+                for c in edges(b, false) {
+                    for i in ys {
+                        let d = c - by[i]
+                        if abs(d) < threshold, bestY == nil || abs(d) < abs(bestY!) { bestY = d }
+                    }
                 }
             }
         }
@@ -164,9 +168,9 @@ struct SnapEngine {
         var out: [(CGRect, CGRect, CGFloat)] = []
         for (i, a) in sorted.enumerated() {
             // The nearest following rect that overlaps `a` across the axis and doesn't overlap along it.
-            let next = sorted[(i + 1)...].filter { b in
+            let next = sorted[(i + 1)...].first { b in
                 lo(b, h) >= hi(a, h) && (h ? b.maxY > a.minY && b.minY < a.maxY : b.maxX > a.minX && b.minX < a.maxX)
-            }.min { lo($0, h) < lo($1, h) }
+            }
             if let b = next, lo(b, h) - hi(a, h) > 0.01 { out.append((a, b, lo(b, h) - hi(a, h))) }
         }
         return out
@@ -240,8 +244,12 @@ struct SnapEngine {
             }
             var points = marks(box, edge: i)
             for b in boxes {
-                let e = vertical ? [b.minX, b.midX, b.maxX] : [b.minY, b.midY, b.maxY]
-                if let j = e.firstIndex(where: { abs($0 - v) < 0.5 }) {
+                let start = vertical ? b.minX : b.minY
+                let end = vertical ? b.maxX : b.maxY
+                guard start < v + 0.5, end > v - 0.5 else { continue }
+                let middle = vertical ? b.midX : b.midY
+                if abs(start - v) < 0.5 || abs(middle - v) < 0.5 || abs(end - v) < 0.5 {
+                    let j = abs(start - v) < 0.5 ? 0 : (abs(middle - v) < 0.5 ? 1 : 2)
                     matched = true
                     lo = min(lo, vertical ? b.minY : b.minX)
                     hi = max(hi, vertical ? b.maxY : b.maxX)

@@ -46,6 +46,7 @@ struct PreviewFrame {
     let origin: CGPoint
     let pixelsPerPoint: CGFloat
     let viewport: CGSize
+    var lifted: Set<UUID> = []
 
     var bounds: CGRect {
         CGRect(origin: origin, size: CGSize(width: viewport.width / pixelsPerPoint, height: viewport.height / pixelsPerPoint))
@@ -223,7 +224,7 @@ final class MetalPreview {
         let document: DesignDocument
         let page: Int
         let index: SceneIndex.Snapshot
-        let hidden: UUID?
+        let hidden: Set<UUID>
         let background: RGBA
         let key: PreviewTile
 
@@ -231,7 +232,7 @@ final class MetalPreview {
             document = frame.document
             page = frame.page
             index = frame.index.snapshot
-            hidden = frame.hidden
+            hidden = frame.hidden.map { frame.lifted.union([$0]) } ?? frame.lifted
             background = frame.background
             self.key = key
         }
@@ -251,7 +252,7 @@ final class MetalPreview {
             renderer.paths = paths
             renderer.cull = key.padded
             renderer.blur = BlurOptions(previewBackdrops: backdrops, base: background, roots: document.pages[page].rootIDs)
-            if let id = hidden { renderer.hidden = [id] }
+            renderer.hidden = hidden
             // Whole page, so a mask outside this tile still clips what is inside it.
             renderer.drawPage(page, in: ctx)
             guard let data = ctx.data else { return false }
@@ -265,17 +266,15 @@ final class MetalPreview {
     private var pending = Set<PreviewTile>()
     private var revision = 0
     var onTileReady: (() -> Void)?
-    private static let workers = DispatchQueue(label: "Designer.tiles", qos: .userInitiated, attributes: .concurrent)
 
     private func enqueue(_ key: PreviewTile, frame: PreviewFrame, target: MTLTexture? = nil) -> Bool {
         guard pending.count < 3, !pending.contains(key), let texture = target ?? makeTexture() else { return false }
         pending.insert(key)
         let job = RasterJob(frame, key)
         let version = revision
-        Self.workers.async { [weak self] in
-            let ok = autoreleasepool {
-                job.draw(into: texture, paths: PreviewPaths(), backdrops: PreviewBackdrops())
-            }
+        RasterWorkers.tiles.submit { [weak self] in
+            guard self != nil else { return }
+            let ok = job.draw(into: texture, paths: PreviewPaths(), backdrops: PreviewBackdrops())
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.pending.remove(key)

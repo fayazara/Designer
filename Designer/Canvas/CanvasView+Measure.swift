@@ -22,7 +22,7 @@ extension CanvasView {
             // Moving with ⌥ held: distances to the edges of the enclosing frame.
             guard let first = editor.selection.first,
                   let frame = doc.ancestors(of: first).lazy.compactMap({ doc.nodes[$0] }).first(where: { $0.kind == .frame }) else { return nil }
-            return (sel, frame.aabb)
+            return (sel.offsetBy(dx: dragOffset.x, dy: dragOffset.y), frame.aabb)
         default:
             return nil
         }

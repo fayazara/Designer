@@ -128,3 +128,18 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 DESIGNER_STORAGE_SAMPLE="$HOME/Documents/Designer/Mega Design Pack.design" \
 swift test --filter DesignPackageTests
 ```
+
+## Large document dragging
+
+Run a drag on a temporary in-memory copy of a design. Choose a zero-based page
+with a visible container. The benchmark moves a text layer when available and
+then the container. It measures pointer handling and overlay drawing, including
+the time until the preview first appears in the overlay. It excludes window
+presentation. A drop into auto layout can return the item to its original slot.
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+DESIGNER_BENCHMARK=1 DESIGNER_BENCH_PAGE=7 \
+DESIGNER_BENCH_DOC="$HOME/Documents/Designer/Mega Design Pack.design" \
+swift test --filter heavyDocumentDrag
+```

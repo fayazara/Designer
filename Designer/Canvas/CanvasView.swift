@@ -64,6 +64,7 @@ enum CanvasGesture {
         var ids: [UUID]
         var startBox: CGRect
         var snap: SnapEngine
+        var preview: DragPreview? = nil
     }
 
     struct ResizeState {

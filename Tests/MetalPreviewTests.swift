@@ -6,7 +6,7 @@ import Testing
 @Suite(.serialized, .enabled(if: MTLCreateSystemDefaultDevice() != nil))
 struct MetalPreviewTests {
     private func render(_ preview: MetalPreview, _ doc: DesignDocument, origin: CGPoint = .zero,
-                        scale: CGFloat = 1, side: Int = 256, hidden: UUID? = nil, settled: Bool = true) throws -> [UInt8] {
+                        scale: CGFloat = 1, side: Int = 256, hidden: UUID? = nil, lifted: Set<UUID> = [], settled: Bool = true) throws -> [UInt8] {
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side, height: side, mipmapped: false)
         desc.usage = .renderTarget
         desc.storageMode = .shared
@@ -14,7 +14,7 @@ struct MetalPreviewTests {
         let command = try #require(preview.queue.makeCommandBuffer())
         let frame = PreviewFrame(document: doc, page: 0, index: SceneIndex(doc, page: 0), paths: PreviewPaths(),
                                  hidden: hidden, background: .white, origin: origin, pixelsPerPoint: scale,
-                                 viewport: CGSize(width: side, height: side))
+                                 viewport: CGSize(width: side, height: side), lifted: lifted)
         try #require(preview.encode(frame, into: texture, command: command, settled: settled))
         command.commit()
         command.waitUntilCompleted()
@@ -170,6 +170,12 @@ struct MetalPreviewTests {
         let changed = try render(preview, doc, side: 640)
         #expect(preview.stats.hits == before.hits + 3)
         #expect(changed[(30 * 640 + 30) * 4 + 2] == 0)
+        preview.invalidate([dot.previewBounds])
+        let lifted = try render(preview, doc, side: 640, lifted: [dot.id])
+        #expect(lifted == first)
+        preview.invalidate([dot.previewBounds])
+        let restored = try render(preview, doc, side: 640)
+        #expect(restored == changed)
         let hidden = try render(preview, doc, side: 640, hidden: dot.id)
         #expect(hidden == first)
         preview.purge()

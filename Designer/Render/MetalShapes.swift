@@ -151,7 +151,7 @@ final class MetalShapes {
         var estimatedBytes: CGFloat = 0
         func collect(_ ids: [UUID], clip: CGRect) -> Bool {
             for id in ids {
-                guard id != frame.hidden, let n = frame.document.nodes[id], n.isVisible else { continue }
+                guard id != frame.hidden, !frame.lifted.contains(id), let n = frame.document.nodes[id], n.isVisible else { continue }
                 // Blurs sample whole layers and the pixels beneath them: the entire tile stays on Quartz.
                 if n.hasBlur || n.hasSurfaceEffects { return false }
                 if n.kind == .group || (n.kind == .frame && !n.clipsContent) { return false }

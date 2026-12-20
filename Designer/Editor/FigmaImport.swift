@@ -8,9 +8,6 @@ import UniformTypeIdentifiers
 enum FigmaImport {
     static var contentType: UTType { UTType(filenameExtension: "fig") ?? .data }
 
-    /// Files being converted, so a double drop doesn't import twice.
-    private static var running: Set<URL> = []
-
     // Import one document at a time. Each job can hold hundreds of MB of image data.
     private static var tail: Task<Void, Never>?
 
@@ -29,35 +26,42 @@ enum FigmaImport {
     /// `progress` reports start and finish to whoever asked (an editor shows a notice).
     static func open(_ url: URL, progress: ((String?) -> Void)? = nil) {
         let key = url.standardizedFileURL
-        guard running.insert(key).inserted else { return }
+        let library = DesignsLibrary.shared
+        guard library.enqueueImport(key) else { return }
         let previous = tail
         tail = Task {
             await previous?.value
             defer {
-                running.remove(key)
-                if running.isEmpty { tail = nil }
+                if library.imports.isEmpty { tail = nil }
                 progress?(nil)
             }
             let name = url.deletingPathExtension().lastPathComponent
             progress?("Importing \(url.lastPathComponent)…")
             do {
                 let target = DesignsFolder.freeURL(named: name)
+                library.updateImport(key, phase: .importing, target: target)
                 let prepared = try await Task.detached(priority: .userInitiated) {
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     var result = try FigmaImporter.load(Data(contentsOf: url, options: .alwaysMapped), name: name)
                     FigmaImporter.finish(&result)
+                    await library.updateImport(key, phase: .saving)
                     return try PreparedImport(result, writingTo: target)
                 }.value
 
                 // SwiftUI immediately reads the file back. Reuse our model only for the
                 // exact bytes just written. Another open or an external edit decodes normally.
+                library.updateImport(key, phase: .opening)
                 DesignFile.pendingImport = prepared
                 defer { DesignFile.pendingImport = nil }
                 let editor = try await AgentWorkspace.shared.open(target)
                 if let summary = prepared.summary { editor.showNotice(summary, detail: prepared.detail, duration: 10) }
-                for window in NSApp.windows where window.identifier?.rawValue.hasPrefix(HomeWindow.id) == true { window.close() }
+                library.finishImport(key)
+                if library.imports.isEmpty {
+                    for window in NSApp.windows where window.identifier?.rawValue.hasPrefix(HomeWindow.id) == true { window.close() }
+                }
             } catch {
+                library.finishImport(key)
                 fail(error, file: url)
             }
         }

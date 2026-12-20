@@ -15,6 +15,39 @@ final class DesignsLibrary {
         var id: URL { url }
     }
 
+    struct ImportJob: Identifiable {
+        enum Phase: String {
+            case queued = "Queued"
+            case importing = "Importing…"
+            case saving = "Saving…"
+            case opening = "Opening…"
+        }
+
+        let id: URL
+        var target: URL?
+        var phase: Phase = .queued
+        var name: String { (target ?? id).deletingPathExtension().lastPathComponent }
+    }
+
+    private(set) var imports: [ImportJob] = []
+
+    func enqueueImport(_ source: URL) -> Bool {
+        guard !imports.contains(where: { $0.id == source }) else { return false }
+        imports.append(ImportJob(id: source))
+        return true
+    }
+
+    func updateImport(_ source: URL, phase: ImportJob.Phase, target: URL? = nil) {
+        guard let i = imports.firstIndex(where: { $0.id == source }) else { return }
+        if let target { imports[i].target = target }
+        imports[i].phase = phase
+    }
+
+    func finishImport(_ source: URL) {
+        imports.removeAll { $0.id == source }
+        if didLoad { reload() }
+    }
+
     private(set) var items: [Item] = []
     private(set) var previews: [URL: NSImage] = [:]
     private(set) var didLoad = false
@@ -54,7 +87,9 @@ final class DesignsLibrary {
     func reload() {
         let keys: [URLResourceKey] = [.contentModificationDateKey]
         let urls = (try? FileManager.default.contentsOfDirectory(at: DesignsFolder.url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
-        items = urls.filter { $0.pathExtension == "design" }.map { url in
+        // The watcher may see a package before its document window opens.
+        let pending = Set(imports.compactMap { $0.target?.standardizedFileURL.path })
+        items = urls.filter { $0.pathExtension == "design" && !pending.contains($0.standardizedFileURL.path) }.map { url in
             let date = (try? url.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
             return Item(url: url.standardizedFileURL, name: url.deletingPathExtension().lastPathComponent, modified: date)
         }.sorted { $0.modified > $1.modified }
