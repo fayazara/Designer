@@ -45,7 +45,7 @@ nonisolated enum SideStrokes {
         let corners = [corner(r.topLeft, dx: d[3], dy: d[0]), corner(r.topRight, dx: d[1], dy: d[0]),
                        corner(r.bottomRight, dx: d[1], dy: d[2]), corner(r.bottomLeft, dx: d[3], dy: d[2])]
         if corners.allSatisfy({ $0.isSharp }) { return CGPath(rect: rect, transform: nil) }
-        return ShapeGeometry.roundedRect(rect, corners: corners, smooth: true)
+        return ShapeGeometry.roundedRect(rect, corners: corners, smooth: true, smoothing: n.cornerSmoothing.map { CGFloat($0) })
     }
 
     /// The painted area of a stroke, node-local. Fill it with the even-odd rule.

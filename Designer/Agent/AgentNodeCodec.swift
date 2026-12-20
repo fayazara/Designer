@@ -52,7 +52,7 @@ enum AgentNodeCodec {
     static let nodeKeys: Set<String> = [
         "id", "kind", "name", "parentID", "childIDs", "x", "y", "width", "height", "rotation", "flipX", "flipY",
         "opacity", "blendMode", "isVisible", "isLocked", "fills", "strokes", "shadows", "layerBlur", "backgroundBlur",
-        "surfaceEffects", "cornerRadius", "cornerRadii", "strokeSides", "clipsContent", "sides", "innerRadius", "arc",
+        "surfaceEffects", "cornerRadius", "cornerRadii", "cornerSmoothing", "strokeSides", "clipsContent", "sides", "innerRadius", "arc",
         "booleanOp", "path", "startMarker", "endMarker", "text", "textStyle", "textStyleID", "effectStyleID", "textRuns",
         "imageRef", "lockAspect", "isMask", "exports", "autoLayout", "layoutSizing", "layoutGrids", "constraints",
         "isComponent", "componentID", "sourceID", "overrides", "syncedMainSize", "isComponentSet", "variantProperties",

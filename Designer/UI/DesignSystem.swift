@@ -338,6 +338,8 @@ struct PanelButtonStyle: ButtonStyle {
 struct NumberField: View {
     var label: String?
     var icon: String?
+    /// A custom drawn icon, in place of `icon` or `label`.
+    var glyph: AnyView?
     var value: Double?
     var decimals = 2
     var suffix = ""
@@ -357,7 +359,9 @@ struct NumberField: View {
     var body: some View {
         HStack(spacing: DS.sm) {
             Group {
-                if let icon {
+                if let glyph {
+                    glyph
+                } else if let icon {
                     Image(icon: icon).font(.system(size: 11, weight: .regular))
                 } else if let label {
                     Text(label).font(DS.labelFont)
@@ -419,6 +423,10 @@ struct NumberField: View {
         if let v = MathExpression.evaluate(raw), v.isFinite {
             let c = clamp(v, range.lowerBound, range.upperBound)
             if c != value { onChange(c) }
+            // Show what was entered right away: `value` only catches up on the next update, and
+            // while the field keeps focus that update doesn't rewrite the text (it would stay "Mixed").
+            text = formatNumber(c, decimals: decimals) + suffix
+            return
         }
         text = display
     }

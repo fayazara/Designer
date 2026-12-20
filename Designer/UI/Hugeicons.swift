@@ -104,5 +104,7 @@ enum Hugeicons {
         "boolean.exclude": "huge.pathfinder-exclude",
         "object.flatten": "huge.pathfinder-merge",
         "object.outlineStroke": "huge.pathfinder-outline",
+        "viewfinder": "huge.full-screen",
+        "slider.vertical.3": "huge.filter-vertical",
     ]
 }

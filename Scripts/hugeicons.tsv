@@ -104,3 +104,5 @@ boolean.intersect	pathfinder-intersect
 boolean.exclude	pathfinder-exclude
 object.flatten	pathfinder-merge
 object.outlineStroke	pathfinder-outline
+viewfinder	full-screen
+slider.vertical.3	filter-vertical

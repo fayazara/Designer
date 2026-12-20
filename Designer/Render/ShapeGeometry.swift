@@ -8,7 +8,7 @@ nonisolated enum ShapeGeometry {
         switch n.kind {
         case .rectangle, .frame, .image, .text, .group:
             if n.kind.supportsIndependentCorners, n.effectiveRadii.maxValue > 0.01 {
-                return roundedRect(rect, radii: n.radii)
+                return roundedRect(rect, radii: n.radii, smoothing: n.cornerSmoothing)
             }
             return CGPath(rect: rect, transform: nil)
         case .ellipse:

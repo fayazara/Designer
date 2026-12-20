@@ -388,4 +388,63 @@ struct IndependentCornersTests {
         #expect(editor.document.nodes[layer]?.strokeSides == StrokeSides(top: 5, right: 0, bottom: 0, left: 0))
         #expect(editor.document.nodes[layer]?.cornerRadius == 3 && editor.document.nodes[layer]?.cornerRadii == nil)
     }
+
+    // MARK: Corner smoothing
+
+    @Test func zeroSmoothingIsACircularCorner() {
+        var n = Self.rect()
+        n.cornerRadius = 30
+        n.setCornerSmoothing(0)
+        let path = ShapeGeometry.path(for: n)
+        // A quarter circle of radius 30 centred on (30, 30): its 45° point is at 30 − 30/√2.
+        let k = 30 - 30 / 2.0.squareRoot()
+        #expect(!path.contains(CGPoint(x: k - 0.5, y: k - 0.5)) && path.contains(CGPoint(x: k + 0.5, y: k + 0.5)))
+        #expect(SVGExporter.d(path).hasPrefix("M30 0"))
+    }
+
+    @Test func smoothingStretchesTheCurveAlongEachEdge() {
+        for s in [0.25, 0.6, 1.0] {
+            var n = Self.rect(200, 200)
+            n.cornerRadius = 40
+            n.setCornerSmoothing(s)
+            #expect(n.cornerSmoothing == (s == 0.6 ? nil : s))
+            let path = ShapeGeometry.path(for: n)
+            #expect(Self.close(path.boundingBoxOfPath, CGRect(x: 0, y: 0, width: 200, height: 200)))
+            if s != 0.6 { #expect(SVGExporter.d(path).hasPrefix("M\(SVGExporter.f(40 * (1 + s))) 0")) }
+            // The curve stays inside the corner and is symmetric about the diagonal.
+            #expect(path.contains(CGPoint(x: 20, y: 20)) && !path.contains(CGPoint(x: 1, y: 1)))
+            #expect(path.contains(CGPoint(x: 199 - 20, y: 20)) == path.contains(CGPoint(x: 20, y: 199 - 20)))
+        }
+        // Smoothing keeps the 45° point and eases the curve further into each edge.
+        func inside(_ s: Double, _ p: CGPoint) -> Bool {
+            var n = Self.rect(200, 200); n.cornerRadius = 40; n.setCornerSmoothing(s)
+            return ShapeGeometry.path(for: n).contains(p)
+        }
+        #expect(inside(0, CGPoint(x: 30, y: 1.5)) && !inside(1, CGPoint(x: 30, y: 1.5)))
+        #expect(inside(0, CGPoint(x: 12.5, y: 12.5)) && inside(1, CGPoint(x: 12.5, y: 12.5)))
+    }
+
+    @Test func smoothingEasesOffWhenTheEdgeIsShort() {
+        // A pill: the radius takes the whole height, so there's no room left to smooth.
+        var pill = Self.rect(200, 40)
+        pill.cornerRadius = 20
+        pill.setCornerSmoothing(1)
+        let path = ShapeGeometry.path(for: pill)
+        #expect(Self.close(path.boundingBoxOfPath, CGRect(x: 0, y: 0, width: 200, height: 40)))
+        #expect(!path.contains(CGPoint(x: 2, y: 2)) && path.contains(CGPoint(x: 20, y: 20)) && path.contains(CGPoint(x: 100, y: 1)))
+        // Independent corners keep their own radii.
+        var n = Self.rounded(CornerRadii(topLeft: 30, topRight: 0, bottomRight: 10, bottomLeft: 0))
+        n.setCornerSmoothing(0.8)
+        let p = ShapeGeometry.path(for: n)
+        #expect(p.contains(CGPoint(x: 99, y: 1)) && p.contains(CGPoint(x: 1, y: 99)) && !p.contains(CGPoint(x: 3, y: 3)))
+    }
+
+    @Test func smoothingTravelsWithCopiedPropertiesAndDocuments() throws {
+        var n = Self.rect()
+        n.cornerRadius = 12
+        n.setCornerSmoothing(0.3)
+        let back = try JSONDecoder().decode(Node.self, from: JSONEncoder().encode(n))
+        #expect(back.cornerSmoothing == 0.3 && back.smoothing == 0.3)
+        #expect(Self.rect().smoothing == CornerRadii.iOSSmoothing)
+    }
 }

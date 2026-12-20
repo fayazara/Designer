@@ -17,6 +17,9 @@ nonisolated struct CornerRadii: Codable, Equatable, Sendable {
 
     init(_ all: Double) { self.init(topLeft: all, topRight: all, bottomRight: all, bottomLeft: all) }
 
+    /// The corner smoothing that matches Apple's continuous corners (the "iOS" mark).
+    static let iOSSmoothing = 0.6
+
     var isUniform: Bool { topLeft == topRight && topRight == bottomRight && bottomRight == bottomLeft }
     var maxValue: Double { max(max(topLeft, topRight), max(bottomRight, bottomLeft)) }
     var isZero: Bool { maxValue <= 0 }
@@ -122,6 +125,15 @@ extension Node {
 
     /// The corners clamped to the node's size, as they are drawn.
     nonisolated var effectiveRadii: CornerRadii { radii.clamped(toWidth: width, height: height) }
+
+    /// Corner smoothing in effect, 0–1 (nil means the default Apple-style curve, shown as 60%).
+    nonisolated var smoothing: Double { cornerSmoothing ?? CornerRadii.iOSSmoothing }
+
+    /// Sets corner smoothing; the iOS value goes back to the default curve.
+    nonisolated mutating func setCornerSmoothing(_ s: Double) {
+        let v = min(max(s, 0), 1)
+        cornerSmoothing = abs(v - CornerRadii.iOSSmoothing) < 0.005 ? nil : v
+    }
 
     nonisolated var hasIndependentCorners: Bool { kind.supportsIndependentCorners && cornerRadii != nil }
 

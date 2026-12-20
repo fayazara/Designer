@@ -20,7 +20,7 @@ final class MetalShapes {
         }
         func matches(_ n: Node) -> Bool {
             node.kind == n.kind && node.width == n.width && node.height == n.height &&
-            node.cornerRadius == n.cornerRadius && node.cornerRadii == n.cornerRadii && node.sides == n.sides && node.innerRadius == n.innerRadius && node.arc == n.arc &&
+            node.cornerRadius == n.cornerRadius && node.cornerRadii == n.cornerRadii && node.cornerSmoothing == n.cornerSmoothing && node.sides == n.sides && node.innerRadius == n.innerRadius && node.arc == n.arc &&
             node.text == n.text && node.textStyle == n.textStyle && node.textRuns == n.textRuns
         }
     }

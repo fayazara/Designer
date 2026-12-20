@@ -110,6 +110,7 @@ nonisolated enum BooleanGeometry {
         var flipX, flipY: Bool
         var cornerRadius: Double
         var cornerRadii: CornerRadii?
+        var cornerSmoothing: Double?
         var sides: Int
         var innerRadius: Double
         var arc: EllipseArc?
@@ -123,7 +124,7 @@ nonisolated enum BooleanGeometry {
             // The boolean's own bounds are derived from the result, so they never invalidate it.
             var k = Key(id: n.id, kind: n.kind, op: n.booleanOp, visible: n.isVisible,
                         x: n.x, y: n.y, width: n.width, height: n.height, rotation: n.rotation,
-                        flipX: n.flipX, flipY: n.flipY, cornerRadius: n.cornerRadius, cornerRadii: n.cornerRadii, sides: n.sides,
+                        flipX: n.flipX, flipY: n.flipY, cornerRadius: n.cornerRadius, cornerRadii: n.cornerRadii, cornerSmoothing: n.cornerSmoothing, sides: n.sides,
                         innerRadius: n.innerRadius, arc: n.arc, path: n.path, children: n.childIDs)
             if isRoot { k.x = 0; k.y = 0; k.width = 0; k.height = 0; k.visible = true }
             keys.append(k)

@@ -149,6 +149,7 @@ extension Editor {
         n.path = v
         n.cornerRadius = 0
         n.cornerRadii = nil
+        n.cornerSmoothing = nil
         n.arc = nil
         Editor.normalizePath(&n)
         let result = n

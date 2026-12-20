@@ -450,6 +450,10 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     /// Independent corner radii of a rectangle, frame or image; nil when all four corners share
     /// `cornerRadius`. Optional so older documents still decode.
     var cornerRadii: CornerRadii?
+    /// Corner smoothing of a rectangle, frame or image, 0 (circular) to 1 (fully smooth), as in
+    /// Figma. Nil is the app's Apple-style continuous corner, which the inspector shows as 60%
+    /// ("iOS"). Optional so older documents still decode.
+    var cornerSmoothing: Double?
     /// Per-side stroke widths of a rectangle, frame or image; nil is one width on every side.
     /// Optional so older documents still decode.
     var strokeSides: StrokeSides?

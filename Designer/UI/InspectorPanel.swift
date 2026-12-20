@@ -41,7 +41,7 @@ struct InspectorPanel: View {
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .ellipse }) { ArcSection(editor: editor, nodes: nodes) }
                     GroupDivider()
-                    LayerSection(editor: editor, nodes: nodes)
+                    AppearanceSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .text }) { TypographySection(editor: editor, nodes: nodes) }
                     // Plain groups have no paint of their own; a boolean owns its fills and strokes.
                     if !nodes.contains(where: { $0.kind == .group && !$0.isBoolean }) {
@@ -231,8 +231,6 @@ private struct AlignSection: View {
 private struct LayoutSection: View {
     @Bindable var editor: Editor
     let nodes: [Node]
-    /// Whether the four corner fields are open; nil follows the selection (open when any layer has unequal corners).
-    @State private var independentCorners: Bool?
 
     var body: some View {
         let single = nodes.count == 1 ? nodes.first : nil
@@ -243,20 +241,10 @@ private struct LayoutSection: View {
         let rotationDisabled = single == nil || isGroup
         let locked = single?.lockAspect ?? false
 
-        let canSplitCorners = nodes.allSatisfy { $0.kind.supportsIndependentCorners }
-        let splitCorners = canSplitCorners && (independentCorners ?? nodes.contains { $0.hasIndependentCorners })
         InspectorSection(single.map { $0.kind.displayName } ?? "\(nodes.count) Layers") {
             HStack(spacing: DS.xs) {
-                if canSplitCorners {
-                    HeaderIconButton(symbol: "rectangle.dashed", help: "Independent corners", isOn: splitCorners) {
-                        let open = !splitCorners
-                        independentCorners = open
-                        // Closing the fields gives every corner one radius again.
-                        if !open && nodes.contains(where: \.hasIndependentCorners) {
-                            editor.updateSelection(key: "", name: "Corner Radius") { $0.setCornerRadius($0.radii.maxValue) }
-                        }
-                    }
-                }
+                HeaderIconButton(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", help: "Flip Horizontal (⇧H)") { editor.flip(.horizontal) }
+                HeaderIconButton(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", help: "Flip Vertical (⇧V)") { editor.flip(.vertical) }
                 HeaderIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Scale (K)", isOn: editor.isScalePanelOpen) {
                     editor.isScalePanelOpen.toggle()
                 }
@@ -279,51 +267,8 @@ private struct LayoutSection: View {
                     }
                 }
                 LayoutSizingRow(editor: editor, nodes: nodes)
-                Columns {
-                    if nodes.allSatisfy({ $0.kind.supportsCornerRadius }) {
-                        NumberField(icon: "square.dashed", value: common(nodes) { $0.hasIndependentCorners ? nil : $0.cornerRadius }.flatMap { $0 },
-                                    range: 0...10_000) { r in
-                            editor.updateSelection(key: "radius", name: "Corner Radius") { $0.setCornerRadius(r) }
-                        }
-                        .help("Corner radius (smooth corners)")
-                    } else {
-                        Color.clear
-                    }
-                    CellButton(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", help: "Flip Horizontal (⇧H)") { editor.flip(.horizontal) }
-                    CellButton(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", help: "Flip Vertical (⇧V)") { editor.flip(.vertical) }
-                }
-                if splitCorners { CornerFields(editor: editor, nodes: nodes) }
                 if nodes.allSatisfy({ $0.kind == .frame }) { FrameRow(editor: editor, nodes: nodes) }
             }
-        }
-        .onChange(of: editor.selection) { independentCorners = nil }
-    }
-}
-
-/// The four corner radii of rectangles, frames and images, clockwise from the top left.
-private struct CornerFields: View {
-    @Bindable var editor: Editor
-    let nodes: [Node]
-
-    private func field(_ label: String, _ help: String, _ key: String, _ get: @escaping (CornerRadii) -> Double,
-                       _ set: @escaping (inout CornerRadii, Double) -> Void) -> some View {
-        NumberField(label: label, value: common(nodes) { get($0.radii) }, range: 0...10_000) { v in
-            editor.updateSelection(key: "radius" + key, name: "Corner Radius") { n in
-                var r = n.radii
-                set(&r, v)
-                n.setCornerRadii(r)
-            }
-        }
-        .help(help)
-    }
-
-    var body: some View {
-        let _ = editor.contentVersion
-        Columns(count: 4) {
-            field("↖", "Top left radius", "TL", { $0.topLeft }) { $0.topLeft = $1 }
-            field("↗", "Top right radius", "TR", { $0.topRight }) { $0.topRight = $1 }
-            field("↘", "Bottom right radius", "BR", { $0.bottomRight }) { $0.bottomRight = $1 }
-            field("↙", "Bottom left radius", "BL", { $0.bottomLeft }) { $0.bottomLeft = $1 }
         }
     }
 }
@@ -616,26 +561,238 @@ private struct ArcSection: View {
     }
 }
 
-// MARK: - Layer
+// MARK: - Appearance
 
-private struct LayerSection: View {
+/// Opacity, blend mode and corners, like Figma's Appearance section. Rectangles, frames and
+/// images can open the four corners and tune their smoothing.
+private struct AppearanceSection: View {
     @Bindable var editor: Editor
     let nodes: [Node]
+    /// Whether the four corner fields are open; nil follows the selection (open when any layer has unequal corners).
+    @State private var independentCorners: Bool?
+    @State private var showSmoothing = false
 
     var body: some View {
-        InspectorSection("Layer") {
-            Columns {
-                FieldMenu(title: common(nodes) { $0.blendMode }?.title ?? "Mixed", icon: "circle.lefthalf.filled",
-                          options: BlendMode.allCases.map { ($0, $0.title) }, selection: common(nodes) { $0.blendMode }) { mode in
+        let _ = editor.contentVersion
+        let hasRadius = nodes.allSatisfy { $0.kind.supportsCornerRadius }
+        let canSplit = nodes.allSatisfy { $0.kind.supportsIndependentCorners }
+        let split = canSplit && (independentCorners ?? nodes.contains { $0.hasIndependentCorners })
+        let visible = common(nodes) { $0.isVisible }
+        let blend = common(nodes) { $0.blendMode }
+        InspectorSection("Appearance") {
+            HStack(spacing: DS.xs) {
+                HeaderIconButton(symbol: visible == false ? "eye.slash" : "eye", help: visible == false ? "Show (⇧⌘H)" : "Hide (⇧⌘H)") {
+                    editor.toggleVisibility()
+                }
+                BlendModeMenu(selection: blend) { mode in
                     editor.updateSelection(key: "", name: "Blend Mode") { $0.blendMode = mode }
                 }
-                .span(2)
-                NumberField(icon: "drop", value: common(nodes) { ($0.opacity * 100).rounded() }, decimals: 0, suffix: "%", range: 0...100) { v in
-                    editor.updateSelection(key: "opacity", name: "Opacity") { $0.opacity = v / 100 }
+            }
+        } content: {
+            VStack(spacing: DS.rowGap) {
+                Columns {
+                    NumberField(icon: "drop", value: common(nodes) { ($0.opacity * 100).rounded() }, decimals: 0, suffix: "%", range: 0...100) { v in
+                        editor.updateSelection(key: "opacity", name: "Opacity") { $0.opacity = v / 100 }
+                    }
+                    .help("Opacity")
+                    if hasRadius {
+                        NumberField(icon: "square.dashed", value: common(nodes) { $0.hasIndependentCorners ? nil : $0.cornerRadius }.flatMap { $0 },
+                                    range: 0...10_000) { r in
+                            editor.updateSelection(key: "radius", name: "Corner Radius") { $0.setCornerRadius(r) }
+                        }
+                        .help("Corner radius")
+                    }
+                    if canSplit {
+                        // Only shows or hides the fields; closing them keeps each corner's radius
+                        // (the radius field reads "Mixed"), as in Figma.
+                        CellButton(symbol: "viewfinder", help: "Individual corners", isOn: split) {
+                            independentCorners = !split
+                        }
+                    }
                 }
-                .help("Opacity")
+                if split {
+                    CornerFields(editor: editor, nodes: nodes, showSmoothing: $showSmoothing)
+                }
             }
         }
+        .onChange(of: editor.selection) { independentCorners = nil; showSmoothing = false }
+    }
+}
+
+/// Blend mode as a header icon that opens a menu.
+private struct BlendModeMenu: View {
+    let selection: BlendMode?
+    let onSelect: (BlendMode) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let changed = selection != nil && selection != .normal
+        Menu {
+            ForEach(BlendMode.allCases, id: \.self) { mode in
+                Toggle(mode.title, isOn: Binding(get: { selection == mode }, set: { _ in onSelect(mode) }))
+            }
+        } label: {
+            Image(icon: "circle.lefthalf.filled").font(.system(size: 11, weight: .medium))
+                .foregroundStyle(changed ? Color.accentColor : hovering ? Color.primary : DS.secondary)
+                .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: DS.radiusSM, style: .continuous)
+                    .fill(changed ? Color.accentColor.opacity(0.13) : hovering ? DS.fieldFillHover : .clear))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .help("Blend mode: \(selection?.title ?? "Mixed")")
+    }
+}
+
+/// The four corner radii of rectangles, frames and images, laid out like the corners they set,
+/// with corner smoothing beside the bottom row.
+private struct CornerFields: View {
+    @Bindable var editor: Editor
+    let nodes: [Node]
+    @Binding var showSmoothing: Bool
+
+    private func field(_ corner: CornerGlyph.Corner, _ help: String, _ key: String, _ get: @escaping (CornerRadii) -> Double,
+                       _ set: @escaping (inout CornerRadii, Double) -> Void) -> some View {
+        NumberField(glyph: AnyView(CornerGlyph(corner: corner)), value: common(nodes) { get($0.radii) }, range: 0...10_000) { v in
+            editor.updateSelection(key: "radius" + key, name: "Corner Radius") { n in
+                var r = n.radii
+                set(&r, v)
+                n.setCornerRadii(r)
+            }
+        }
+        .help(help)
+    }
+
+    var body: some View {
+        let smoothing = common(nodes) { $0.smoothing }
+        VStack(spacing: DS.rowGap) {
+            Columns {
+                field(.topLeft, "Top left radius", "TL", { $0.topLeft }) { $0.topLeft = $1 }
+                field(.topRight, "Top right radius", "TR", { $0.topRight }) { $0.topRight = $1 }
+                Color.clear
+            }
+            Columns {
+                field(.bottomLeft, "Bottom left radius", "BL", { $0.bottomLeft }) { $0.bottomLeft = $1 }
+                field(.bottomRight, "Bottom right radius", "BR", { $0.bottomRight }) { $0.bottomRight = $1 }
+                CellButton(symbol: "slider.vertical.3", help: "Corner smoothing", isOn: showSmoothing) { showSmoothing.toggle() }
+                    .popover(isPresented: $showSmoothing, arrowEdge: .leading) {
+                        CornerSmoothingPopover(value: smoothing, close: { showSmoothing = false }) { v in
+                            editor.updateSelection(key: "smoothing", name: "Corner Smoothing") { $0.setCornerSmoothing(v) }
+                        }
+                    }
+            }
+        }
+    }
+}
+
+/// One corner of a rounded square, for the corner radius fields.
+struct CornerGlyph: View {
+    enum Corner { case topLeft, topRight, bottomRight, bottomLeft }
+    let corner: Corner
+
+    private struct Arc: Shape {
+        func path(in rect: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.45))
+            p.addQuadCurve(to: CGPoint(x: rect.minX + rect.width * 0.45, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            return p
+        }
+    }
+
+    var body: some View {
+        Arc()
+            .stroke(style: StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round))
+            .frame(width: 8, height: 8)
+            .scaleEffect(x: corner == .topRight || corner == .bottomRight ? -1 : 1,
+                         y: corner == .bottomLeft || corner == .bottomRight ? -1 : 1)
+    }
+}
+
+/// Figma's corner smoothing: a 0–100% slider with a detent at the iOS value, and the number.
+private struct CornerSmoothingPopover: View {
+    /// 0–1, nil when the selection differs.
+    let value: Double?
+    let close: () -> Void
+    let onChange: (Double) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Corner smoothing").font(DS.sectionFont)
+                Spacer(minLength: 0)
+                HeaderIconButton(symbol: "xmark", help: "Close", action: close)
+            }
+            .padding(.horizontal, DS.lg)
+            .padding(.vertical, DS.md)
+            Divider()
+            HStack(alignment: .top, spacing: DS.md) {
+                SmoothingSlider(value: value ?? CornerRadii.iOSSmoothing, onChange: onChange)
+                NumberField(value: value.map { ($0 * 100).rounded() }, decimals: 0, suffix: "%", range: 0...100, labelWidth: 0) { v in
+                    onChange(v / 100)
+                }
+                .frame(width: 64)
+                .help("Corner smoothing")
+            }
+            .padding(DS.lg)
+        }
+        .frame(width: 260)
+    }
+}
+
+/// A slider that snaps to the iOS mark when dragged near it.
+private struct SmoothingSlider: View {
+    let value: Double
+    let onChange: (Double) -> Void
+    @State private var dragging = false
+
+    private let knob: CGFloat = 18
+
+    var body: some View {
+        VStack(spacing: DS.xs) {
+            GeometryReader { geo in
+                let travel = geo.size.width - knob
+                let mark = knob / 2 + travel * CornerRadii.iOSSmoothing
+                ZStack(alignment: .leading) {
+                    Capsule().fill(DS.fieldFill)
+                        .overlay(Capsule().strokeBorder(DS.fieldStroke, lineWidth: 0.5))
+                        .frame(height: knob)
+                    Capsule().fill(Color.accentColor.opacity(0.18))
+                        .frame(width: knob + travel * value, height: knob)
+                    Circle().fill(DS.tertiary).frame(width: 3, height: 3)
+                        .offset(x: mark - 1.5)
+                    Circle().fill(Color.white)
+                        .overlay(Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(dragging ? 0.22 : 0.14), radius: dragging ? 2 : 1, y: 0.5)
+                        .frame(width: knob, height: knob)
+                        .offset(x: travel * value)
+                }
+                .frame(height: DS.fieldHeight)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        dragging = true
+                        var v = min(max((g.location.x - knob / 2) / max(travel, 1), 0), 1)
+                        if abs(v - CornerRadii.iOSSmoothing) < 0.04 { v = CornerRadii.iOSSmoothing }
+                        onChange((v * 100).rounded() / 100)
+                    }
+                    .onEnded { _ in dragging = false })
+                .overlay(alignment: .topLeading) {
+                    Text("iOS").font(DS.captionFont).foregroundStyle(DS.tertiary)
+                        .fixedSize()
+                        .alignmentGuide(.leading) { d in d.width / 2 - mark }
+                        .offset(y: DS.fieldHeight + 2)
+                }
+            }
+            .frame(height: DS.fieldHeight)
+            Color.clear.frame(height: 12)
+        }
+        .help("Drag to set corner smoothing; it snaps to the iOS curve")
     }
 }
 

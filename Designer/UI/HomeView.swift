@@ -168,16 +168,15 @@ private struct DesignCard: View {
                     // A hairline keeps light previews off a light window; the selection ring sits outside it.
                     shape.strokeBorder(Color.primary.opacity(hovering ? 0.16 : 0.08), lineWidth: 1)
                 }
-                .padding(isSelected ? -3 : 0)
                 .overlay {
+                    // Drawn 4pt outside the tile (2pt ring, 2pt gap) without changing the layout, with a
+                    // radius that stays concentric with the tile's corners.
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 17, style: .continuous)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .strokeBorder(Color.accentColor, lineWidth: 2)
+                            .padding(-4)
                     }
                 }
-                .padding(isSelected ? 3 : 0)
-                .shadow(color: .black.opacity(hovering ? 0.14 : 0), radius: 12, y: 4)
-                .offset(y: hovering ? -2 : 0)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name)

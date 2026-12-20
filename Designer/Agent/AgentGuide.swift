@@ -93,7 +93,8 @@ enum AgentGuide {
         surfaceEffects: {noise:{opacity, size, density}, texture:{size, radius}}.
 
         ## Shape
-        cornerRadius: number, or [topLeft, topRight, bottomRight, bottomLeft]. polygon/star: sides, innerRadius (0–1). \
+        cornerRadius: number, or [topLeft, topRight, bottomRight, bottomLeft]. cornerSmoothing (rectangle/frame/image): 0–1, \
+        0 is circular, 0.6 matches iOS (the default when unset). polygon/star: sides, innerRadius (0–1). \
         ellipse arc: arc:{start (degrees from 3 o'clock), sweep (0–1), ratio (inner radius 0–1)}. \
         clipsContent (frames). Booleans are groups with booleanOp: \(cases(BooleanOp.self)) (make them with run_command boolean_*).
         Vectors: pathData:"M0 0 L100 0 C…Z" (SVG path syntax, coordinates relative to the layer, which then hugs the path). \
