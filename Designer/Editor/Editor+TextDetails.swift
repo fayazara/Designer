@@ -31,8 +31,11 @@ extension Editor {
     /// otherwise every paragraph of the selected text layers.
     func listKinds(for nodes: [Node]) -> [TextListKind] {
         nodes.filter { $0.kind == .text }.flatMap { n -> [TextListKind] in
-            let range = editingTextID == n.id && selection == [n.id] ? editingParagraphRange(n) : nil
-            return n.resolvedRuns(in: range).map(\.list)
+            guard editingTextID == n.id, selection == [n.id] else {
+                return n.resolvedRuns(in: nil).map(\.list)
+            }
+            if let range = editingParagraphRange(n) { return n.resolvedRuns(in: range).map(\.list) }
+            return [emptyParagraphList ?? n.textSegments().last?.style.list ?? .none]
         }
     }
 
@@ -44,7 +47,16 @@ extension Editor {
 
     func setList(_ kind: TextListKind) {
         if let id = editingTextID, isEditingSingleText {
-            guard let n = document.nodes[id], let range = editingParagraphRange(n) else { return }
+            guard let n = document.nodes[id] else { return }
+            if n.textLength == 0 {
+                setTextProp(.list(kind), name: "List")
+                return
+            }
+            guard let range = editingParagraphRange(n) else {
+                emptyParagraphList = kind
+                invalidateCanvas()
+                return
+            }
             updateInGesture(affecting: [id]) { doc in
                 guard var n = doc.nodes[id] else { return }
                 n.setTextProp(.list(kind), range: range)

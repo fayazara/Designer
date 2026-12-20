@@ -88,8 +88,8 @@ extension CanvasView {
         if !editor.selection.isEmpty, editor.tool == .move || editor.tool == .hand, !editor.isPrototyping {
             if let id = editor.editingPathID, let n = doc.nodes[id] {
                 drawPathEditing(n, ctx)
-            } else if textEditingID != nil {
-                for id in editor.selection { if let n = doc.nodes[id] { strokeOutline(n, ctx, width: 1) } }
+            } else if let id = textEditingID, let node = doc.nodes[id] {
+                strokeOutline(inlineTextBox(node), ctx, width: 1)
             } else if let line = singleLine {
                 strokeOutline(line, ctx, width: 1)
                 if let v = line.path {

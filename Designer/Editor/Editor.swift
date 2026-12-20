@@ -134,6 +134,8 @@ final class Editor {
     var editingTextID: UUID?
     /// The selection inside the text being edited (UTF-16 units), for range-scoped styling.
     var editingTextRange: NSRange?
+    /// An empty final paragraph has no character on which to store a list override.
+    var emptyParagraphList: TextListKind?
     /// The vector being edited point by point (double-click a path, or Return).
     var editingPathID: UUID? {
         didSet {
@@ -210,6 +212,7 @@ final class Editor {
     @ObservationIgnored var onInvalidate: (() -> Void)?
     @ObservationIgnored var onAnimateCamera: ((Camera) -> Void)?
     @ObservationIgnored var onBeginTextEditing: ((UUID, Bool) -> Void)?
+    @ObservationIgnored var onFocusText: (() -> Void)?
     @ObservationIgnored var onFocusCanvas: (() -> Void)?
     @ObservationIgnored var onToolChange: (() -> Void)?
 

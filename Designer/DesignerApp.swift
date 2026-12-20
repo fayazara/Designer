@@ -61,6 +61,7 @@ struct DesignerCommands: Commands {
         CommandGroup(replacing: .importExport) {
             Button("Import…") { editor?.importFromPanel() }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
+            Button("Import Figma File…") { FigmaImport.chooseAndOpen() }
             Button("Export…") { editor?.isExportSheetPresented = true }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
         }

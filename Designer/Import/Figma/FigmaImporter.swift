@@ -1,0 +1,658 @@
+import CoreGraphics
+import AppKit
+import CoreText
+import Foundation
+
+/// Opens a Figma `.fig` file (File ▸ Save local copy) as a Designer document.
+///
+/// - Pages, frames, groups, sections, rectangles, ellipses (arcs and donuts), polygons, stars,
+///   lines, vectors (from their vector networks, so they stay editable), booleans, masks and text
+///   with mixed styles.
+/// - Fills (solid, every gradient with its handles, pictures with their scale mode, adjustments
+///   and opacity), strokes (alignment, caps, joins, dashes, per-side widths), corner radii and
+///   smoothing, drop and inner shadows, layer and background blur, blend modes, constraints,
+///   auto layout and export settings.
+/// - Components become main components (and component sets keep their variant values); instances
+///   are expanded from their component with overrides, component properties and Figma's resized
+///   layout applied, and linked back to the main when it is in the file.
+///
+/// What can't be carried over is listed in `Result.notes`.
+nonisolated enum FigmaImporter {
+    struct Result {
+        var document: DesignDocument
+        /// Text layers to measure on the main actor (`finish`).
+        var textIDs: [UUID]
+        /// Groups to fit to their children once text is measured, children before parents.
+        var groupIDs: [UUID]
+        /// Text layers whose line height is a percentage of the font's own line height.
+        var naturalLineHeights: [UUID: Double]
+        var notes: [String]
+        var missingFonts: [String]
+        var layerCount: Int
+
+        /// One line for the user, or nil when everything came through.
+        var summary: String? {
+            if !missingFonts.isEmpty {
+                let list = missingFonts.prefix(3).joined(separator: ", ") + (missingFonts.count > 3 ? "…" : "")
+                return "Fonts not installed: \(list)"
+            }
+            return notes.isEmpty ? nil : "Imported with some approximations"
+        }
+
+        var detail: String? {
+            let lines = (missingFonts.isEmpty ? notes : ["Another font is shown until they're installed"] + notes).prefix(3)
+            return lines.isEmpty ? nil : lines.joined(separator: " · ")
+        }
+    }
+
+    static func isFigmaFile(_ url: URL) -> Bool { url.pathExtension.lowercased() == "fig" }
+
+    /// Reads and converts a `.fig` file. Safe off the main thread; call `finish` on the main
+    /// actor before using the document.
+    static func load(_ data: Data, name: String) throws -> Result {
+        let file = try FigFile(data: data)
+        let builder = FigmaBuilder(file: file)
+        try builder.run()
+        return builder.result()
+    }
+
+    /// Measures text with the fonts on this Mac and fits groups around their content.
+    @MainActor
+    static func finish(_ r: inout Result) {
+        for id in r.textIDs {
+            guard var n = r.document.nodes[id], var style = n.textStyle else { continue }
+            if let k = r.naturalLineHeights[id] {
+                let font = TextLayout.font(style)
+                let natural = (font.ascender - font.descender + font.leading) / max(font.pointSize, 1)
+                style.lineHeight = Double(natural) * k
+                n.textStyle = style
+            }
+            if style.sizing != .fixedSize { TextLayout.fit(&n) }
+            r.document.nodes[id] = n
+        }
+        for g in r.groupIDs { r.document.fitGroup(g) }
+    }
+}
+
+/// A Figma node with its children in paint order (bottom first).
+nonisolated struct FigNode {
+    var guid: String
+    var props: [String: KiwiValue]
+    var children: [FigNode] = []
+    /// Instance contents have been filled in from the component.
+    var isExpanded = false
+    /// Properties an instance override changed (Figma field names).
+    var overridden: Set<String> = []
+
+    subscript(key: String) -> KiwiValue? { props[key] }
+    var type: String { props["type"]?.string ?? "" }
+    var name: String { props["name"]?.string ?? type.capitalized }
+    var size: CGSize { CGSize(width: props["size"]?["x"]?.double ?? 0, height: props["size"]?["y"]?.double ?? 0) }
+}
+
+/// One override of an instance's content: the path of node ids it targets and the properties it sets.
+nonisolated struct FigOverride {
+    var path: [String]
+    var props: [String: KiwiValue]
+}
+
+nonisolated final class FigmaBuilder {
+    let file: FigFile
+    let blobs: [Data]
+    var roots: [FigNode] = []
+    var byGuid: [String: FigNode] = [:]
+
+    var doc = DesignDocument()
+    var textIDs: [UUID] = []
+    var groupIDs: [UUID] = []
+    var naturalLineHeights: [UUID: Double] = [:]
+    var assetByHash: [String: UUID] = [:]
+    private var noteOrder: [String] = []
+    private var noteSet: Set<String> = []
+    private var fonts: Set<String> = []
+    private var skipped: [String: Int] = [:]
+    private var layerCount = 0
+
+    /// Main components converted onto a page: Figma id → Designer id.
+    private var mains: [String: UUID] = [:]
+    /// The layers of each main by their path of Figma ids below it, for linking instances.
+    private var mainLayers: [String: [String: UUID]] = [:]
+    /// Instance links resolved once every main exists.
+    private var pendingInstances: [(id: UUID, symbol: String)] = []
+    private var pendingMirrors: [(id: UUID, symbol: String, path: String, overrides: [OverrideKey])] = []
+
+    init(file: FigFile) {
+        self.file = file
+        blobs = (file.message["blobs"]?.array ?? []).map { $0["bytes"]?.data ?? Data() }
+    }
+
+    func note(_ s: String) {
+        if noteSet.insert(s).inserted { noteOrder.append(s) }
+    }
+
+    func usedFont(_ family: String) { fonts.insert(family) }
+
+    static func guid(_ v: KiwiValue?) -> String? {
+        guard let v, let s = v["sessionID"]?.int, let l = v["localID"]?.int else { return nil }
+        return "\(s):\(l)"
+    }
+
+    func blob(_ index: KiwiValue?) -> Data? {
+        guard let i = index?.int, i >= 0, i < blobs.count else { return nil }
+        return blobs[i]
+    }
+
+    /// The asset for a picture hash, stored once however many paints use it.
+    func asset(forHash hash: Data) -> UUID? {
+        let hex = hash.map { String(format: "%02x", $0) }.joined()
+        if let id = assetByHash[hex] { return id }
+        guard let bytes = file.images[hex] else { return nil }
+        let id = UUID()
+        doc.assets[id] = bytes
+        assetByHash[hex] = id
+        return id
+    }
+
+    // MARK: Tree
+
+    func run() throws {
+        var flat: [String: [String: KiwiValue]] = [:]
+        var order: [String] = []
+        for change in file.message["nodeChanges"]?.array ?? [] {
+            guard let o = change.object, let id = Self.guid(o["guid"]) else { continue }
+            if o["phase"]?.string == "REMOVED" { flat[id] = nil; continue }
+            if flat[id] == nil { order.append(id) }
+            flat[id, default: [:]].merge(o) { _, new in new }
+        }
+        guard !flat.isEmpty else { throw FigFile.ReadError(message: "This Figma file has no layers.") }
+        var kids: [String: [(pos: [UInt8], id: String)]] = [:]
+        var topLevel: [String] = []
+        for id in order {
+            guard let o = flat[id] else { continue }
+            if let parent = Self.guid(o["parentIndex"]?["guid"]), flat[parent] != nil {
+                kids[parent, default: []].append((Array((o["parentIndex"]?["position"]?.string ?? "").utf8), id))
+            } else {
+                topLevel.append(id)
+            }
+        }
+        func build(_ id: String, depth: Int) -> FigNode {
+            var n = FigNode(guid: id, props: flat[id] ?? [:])
+            if depth < 200 {
+                let sorted = (kids[id] ?? []).sorted { $0.pos.lexicographicallyPrecedes($1.pos) }
+                n.children = sorted.map { build($0.id, depth: depth + 1) }
+            }
+            byGuid[id] = n
+            return n
+        }
+        roots = topLevel.map { build($0, depth: 0) }
+
+        let canvases = roots.flatMap { $0.type == "DOCUMENT" ? $0.children : [$0] }.filter { $0.type == "CANVAS" }
+        var pages: [Page] = []
+        for canvas in canvases where canvas["internalOnly"]?.bool != true {
+            var page = Page(name: canvas.name)
+            if let bg = color(canvas["backgroundColor"]) { page.background = RGBA(bg.r, bg.g, bg.b, 1) }
+            for child in canvas.children {
+                if let id = convert(child, parentWorld: .identity, parent: nil, ctx: Ctx()) { page.rootIDs.append(id) }
+            }
+            pages.append(page)
+        }
+        guard !pages.isEmpty else { throw FigFile.ReadError(message: "This Figma file has no pages.") }
+        doc.pages = pages
+        linkInstances()
+    }
+
+    func result() -> FigmaImporter.Result {
+        let installed = Set(TextLayoutFonts.families)
+        let missing = fonts.filter { $0 != TextStyle.systemFamily && !installed.contains($0) }.sorted()
+        var notes = noteOrder
+        if !skipped.isEmpty {
+            let total = skipped.values.reduce(0, +)
+            let kinds = skipped.sorted { $0.value > $1.value }.prefix(3).map { $0.key }.joined(separator: ", ")
+            notes.insert("\(total) layer\(total == 1 ? "" : "s") not imported (\(kinds))", at: 0)
+        }
+        return FigmaImporter.Result(document: doc, textIDs: textIDs, groupIDs: groupIDs, naturalLineHeights: naturalLineHeights,
+                                    notes: notes, missingFonts: missing, layerCount: layerCount)
+    }
+
+    // MARK: Instances
+
+    /// Fills an instance with its component's layers, applying its overrides. Nested instances
+    /// are expanded too, with the overrides meant for them.
+    func expand(_ inst: FigNode, inherited: [FigOverride], derived: [FigOverride], depth: Int) -> FigNode {
+        var out = inst
+        out.isExpanded = true
+        let symbolID = Self.guid(inst["overriddenSymbolID"]) ?? Self.guid(inst["symbolData"]?["symbolID"])
+        guard depth < 24, let symbolID, let symbol = byGuid[symbolID] else {
+            if depth >= 24 { note("Deeply nested instances were cut short") } else { note("Instances of components from other files are flattened") }
+            out.children = []
+            return out
+        }
+        out.props["__symbol"] = .string(symbolID)
+        func parse(_ list: KiwiValue?) -> [FigOverride] {
+            (list?.array ?? []).compactMap { o in
+                guard var props = o.object else { return nil }
+                let path = (props["guidPath"]?["guids"]?.array ?? []).compactMap { Self.guid($0) }
+                guard !path.isEmpty else { return nil }
+                props["guidPath"] = nil
+                props["guid"] = nil
+                return FigOverride(path: path, props: props)
+            }
+        }
+        let overrides = parse(inst["symbolData"]?["symbolOverrides"]) + inherited
+        let derivedAll = parse(inst["derivedSymbolData"]) + derived
+        var assignments: [String: KiwiValue] = [:]
+        for a in inst["componentPropAssignments"]?.array ?? [] {
+            if let id = Self.guid(a["defID"]), let v = a["value"] { assignments[id] = v }
+        }
+        out.children = symbol.children.map { applyOverrides($0, overrides, derivedAll, assignments, depth: depth) }
+        return out
+    }
+
+    private static let derivedKeys: Set<String> = ["size", "transform", "fillGeometry", "strokeGeometry"]
+
+    private func applyOverrides(_ node: FigNode, _ overrides: [FigOverride], _ derived: [FigOverride],
+                                _ assignments: [String: KiwiValue], depth: Int) -> FigNode {
+        var n = node
+        for o in overrides where o.path.count == 1 && o.path[0] == n.guid {
+            n.props.merge(o.props) { _, new in new }
+            n.overridden.formUnion(o.props.keys)
+        }
+        for d in derived where d.path.count == 1 && d.path[0] == n.guid {
+            for (k, v) in d.props where Self.derivedKeys.contains(k) { n.props[k] = v }
+        }
+        for ref in n["componentPropRefs"]?.array ?? [] where ref["isDeleted"]?.bool != true {
+            guard let def = Self.guid(ref["defID"]), let value = assignments[def] else { continue }
+            switch ref["componentPropNodeField"]?.string {
+            case "VISIBLE":
+                if let b = value["boolValue"]?.bool { n.props["visible"] = .bool(b); n.overridden.insert("visible") }
+            case "TEXT_DATA":
+                if let chars = value["textValue"]?["characters"]?.string {
+                    var data = n["textData"]?.object ?? [:]
+                    data["characters"] = .string(chars)
+                    if (data["characterStyleIDs"]?.array.count ?? 0) > chars.utf16.count { data["characterStyleIDs"] = nil }
+                    n.props["textData"] = .object(data)
+                    n.overridden.insert("textData")
+                }
+            case "OVERRIDDEN_SYMBOL_ID":
+                if let g = value["guidValue"] { n.props["overriddenSymbolID"] = g; n.overridden.insert("overriddenSymbolID") }
+            default: break
+            }
+        }
+        if n.type == "INSTANCE" {
+            func inner(_ list: [FigOverride]) -> [FigOverride] {
+                list.filter { $0.path.count > 1 && $0.path[0] == n.guid }.map { FigOverride(path: Array($0.path.dropFirst()), props: $0.props) }
+            }
+            return expand(n, inherited: inner(overrides), derived: inner(derived), depth: depth + 1)
+        }
+        n.children = n.children.map { applyOverrides($0, overrides, derived, assignments, depth: depth) }
+        return n
+    }
+
+    /// Points instances at their mains and their layers at the layers they mirror.
+    private func linkInstances() {
+        for p in pendingInstances {
+            guard let main = mains[p.symbol], let m = doc.nodes[main], var n = doc.nodes[p.id] else { continue }
+            n.componentID = main
+            n.syncedMainSize = CGSize(width: m.width, height: m.height)
+            doc.nodes[p.id] = n
+        }
+        for p in pendingMirrors {
+            guard mains[p.symbol] != nil, let src = mainLayers[p.symbol]?[p.path], var n = doc.nodes[p.id] else { continue }
+            n.sourceID = src
+            if !p.overrides.isEmpty { n.overrides = p.overrides }
+            doc.nodes[p.id] = n
+        }
+    }
+
+    // MARK: Layers
+
+    struct Ctx {
+        /// Inside a main component: its Figma id and the path of ids from it to here.
+        var main: (symbol: String, path: [String])?
+        /// Inside an instance: the component it shows and the path of ids below it.
+        var mirror: (symbol: String, path: [String])?
+        /// The parent is an auto-layout frame in this direction.
+        var parentStack: LayoutDirection?
+        /// The parent is a component set.
+        var inComponentSet = false
+
+        func descending(_ guid: String) -> Ctx {
+            var c = self
+            c.main = main.map { ($0.symbol, $0.path + [guid]) }
+            c.mirror = mirror.map { ($0.symbol, $0.path + [guid]) }
+            c.parentStack = nil
+            c.inComponentSet = false
+            return c
+        }
+    }
+
+    private static let silentTypes: Set<String> = ["SLICE", "DOCUMENT", "CANVAS", "VARIABLE", "STYLE", "ASSISTED_LAYOUT"]
+
+    func convert(_ source: FigNode, parentWorld: CGAffineTransform, parent: UUID?, ctx: Ctx) -> UUID? {
+        var f = source
+        let type = f.type
+        if type == "INSTANCE" && !f.isExpanded { f = expand(f, inherited: [], derived: [], depth: 0) }
+
+        let baseKind: NodeKind
+        switch type {
+        case "FRAME", "SYMBOL", "INSTANCE", "COMPONENT_SET", "SECTION":
+            let looksLikeGroup = type == "FRAME" && f["resizeToFit"]?.bool == true && (f["stackMode"]?.string ?? "NONE") == "NONE"
+                && !(f["fillPaints"]?.array ?? []).contains { $0["visible"]?.bool != false }
+                && (f["strokePaints"]?.array ?? []).isEmpty
+            baseKind = looksLikeGroup ? .group : .frame
+        case "GROUP", "BOOLEAN_OPERATION": baseKind = .group
+        case "RECTANGLE", "ROUNDED_RECTANGLE": baseKind = .rectangle
+        case "ELLIPSE": baseKind = .ellipse
+        case "REGULAR_POLYGON": baseKind = .polygon
+        case "STAR": baseKind = .star
+        case "LINE": baseKind = .line
+        case "VECTOR": baseKind = .path
+        case "TEXT": baseKind = .text
+        default:
+            if !Self.silentTypes.contains(type) {
+                skipped[type.lowercased().replacingOccurrences(of: "_", with: " "), default: 0] += 1
+            }
+            return nil
+        }
+
+        let local = CGAffineTransform(fig: f["transform"]) ?? .identity
+        let world = local.concatenating(parentWorld)
+        let size = f.size
+        let place = FigPlacement(size: size, world: world)
+        // A sheared shape can't stay a native shape: it becomes a vector of Figma's outline.
+        var kind = baseKind
+        var useOutline = false
+        if place.isSkewed, [.rectangle, .ellipse, .polygon, .star].contains(kind), f["fillGeometry"]?.array.isEmpty == false {
+            kind = .path
+            useOutline = true
+        }
+        var n = Node(kind: kind, name: f.name, rect: place.rect)
+        n.parentID = parent
+        n.rotation = place.rotation
+        n.flipX = place.flipX
+        n.opacity = f["opacity"]?.double ?? 1
+        n.isVisible = f["visible"]?.bool ?? true
+        n.isLocked = f["locked"]?.bool ?? false
+        n.blendMode = blendMode(f["blendMode"]?.string)
+        if f["mask"]?.bool == true { n.isMask = true }
+        if f["proportionsConstrained"]?.bool == true { n.lockAspect = true }
+        n.constraints = constraints(f)
+        n.exports = exports(f)
+        if place.isSkewed && kind != .path { note("Skewed layers are straightened") }
+
+        switch kind {
+        case .frame:
+            n.fills = fills(f["fillPaints"])
+            applyStrokes(f, to: &n)
+            applyCorners(f, to: &n)
+            n.clipsContent = type == "SECTION" ? false : !(f["frameMaskDisabled"]?.bool ?? false)
+            applyAutoLayout(f, to: &n)
+            if type == "SYMBOL" { n.isComponent = true }
+            if type == "COMPONENT_SET" { n.isComponentSet = true }
+        case .group:
+            if type == "BOOLEAN_OPERATION" {
+                n.booleanOp = switch f["booleanOperation"]?.string {
+                case "SUBTRACT": .subtract
+                case "INTERSECT": .intersect
+                case "XOR": .exclude
+                default: .union
+                }
+                n.fills = fills(f["fillPaints"])
+                applyStrokes(f, to: &n)
+            }
+        case .rectangle:
+            n.fills = fills(f["fillPaints"])
+            applyStrokes(f, to: &n)
+            applyCorners(f, to: &n)
+        case .ellipse:
+            n.fills = fills(f["fillPaints"])
+            applyStrokes(f, to: &n)
+            if let arc = f["arcData"] {
+                let start = arc["startingAngle"]?.double ?? 0, end = arc["endingAngle"]?.double ?? 2 * .pi
+                var e = EllipseArc()
+                e.start = start * 180 / .pi
+                e.sweep = min(max((end - start) / (2 * .pi), 0), 1)
+                e.ratio = min(max(arc["innerRadius"]?.double ?? 0, 0), 1)
+                if !e.isFullEllipse { n.arc = e }
+            }
+        case .polygon, .star:
+            n.fills = fills(f["fillPaints"])
+            applyStrokes(f, to: &n)
+            n.sides = max(3, f["count"]?.int ?? (kind == .star ? 5 : 3))
+            if kind == .star { n.innerRadius = f["starInnerScale"]?.double ?? 0.382 }
+            n.cornerRadius = f["cornerRadius"]?.double ?? 0
+            n.cornerSmoothing = f["cornerSmoothing"]?.double ?? 0
+        case .line:
+            applyStrokes(f, to: &n)
+            n.height = 0
+            n.y = place.rect.midY
+            n.path = VectorPath(points: [PathPoint(.zero), PathPoint(CGPoint(x: n.width, y: 0))])
+        case .path:
+            guard vectorGeometry(f, place: place, world: world, outline: useOutline, into: &n) else { return nil }
+        case .text:
+            applyText(f, to: &n)
+            applyStrokes(f, to: &n)
+            textIDs.append(n.id)
+        case .image, .arrow:
+            break
+        }
+        applyEffects(f, to: &n)
+        applySizing(f, ctx: ctx, to: &n)
+        if ctx.inComponentSet, type == "SYMBOL" { n.variantValues = Self.variantValues(f.name) }
+
+        // Component links, resolved once every main has been converted.
+        let isInstanceRoot = type == "INSTANCE" && ctx.mirror == nil
+        if let mirror = ctx.mirror, !mirror.path.isEmpty {
+            pendingMirrors.append((n.id, mirror.symbol, mirror.path.joined(separator: "/"), overrideKeys(f.overridden)))
+        }
+        if let main = ctx.main, !main.path.isEmpty { mainLayers[main.symbol, default: [:]][main.path.joined(separator: "/")] = n.id }
+        if type == "SYMBOL" { mains[f.guid] = n.id; mainLayers[f.guid] = [:] }
+        if isInstanceRoot, let symbol = f["__symbol"]?.string { pendingInstances.append((n.id, symbol)) }
+
+        var childCtx = ctx
+        if type == "SYMBOL" { childCtx.main = (f.guid, []) }
+        if isInstanceRoot, let symbol = f["__symbol"]?.string { childCtx.mirror = (symbol, []) }
+        childCtx.inComponentSet = type == "COMPONENT_SET"
+        let stack = n.autoLayout?.direction
+        for child in f.children {
+            var c = childCtx.descending(child.guid)
+            c.parentStack = stack
+            c.inComponentSet = childCtx.inComponentSet
+            if let id = convert(child, parentWorld: world, parent: n.id, ctx: c) { n.childIDs.append(id) }
+        }
+        if n.isComponentSet == true {
+            var names: [String] = []
+            for c in n.childIDs { for k in doc.nodes[c]?.variantValues?.keys.sorted() ?? [] where !names.contains(k) { names.append(k) } }
+            n.variantProperties = names
+        }
+        if kind == .group {
+            // A group with nothing visible to hold has no geometry.
+            guard !n.childIDs.isEmpty else { return nil }
+            groupIDs.append(n.id)
+        }
+        doc.nodes[n.id] = n
+        layerCount += 1
+        return n.id
+    }
+
+    /// "Size=Large, State=Hover" → ["Size": "Large", "State": "Hover"].
+    static func variantValues(_ name: String) -> [String: String]? {
+        var out: [String: String] = [:]
+        for part in name.split(separator: ",") {
+            let kv = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if kv.count == 2, !kv[0].isEmpty { out[kv[0]] = kv[1] }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    private func overrideKeys(_ fields: Set<String>) -> [OverrideKey] {
+        var keys: [OverrideKey] = []
+        if fields.contains("fillPaints") { keys.append(.fills) }
+        if fields.contains("strokePaints") { keys.append(.strokes) }
+        if fields.contains("textData") || fields.contains("characters") { keys.append(.text) }
+        if fields.contains("visible") { keys.append(.visible) }
+        if fields.contains("effects") { keys.append(.effects) }
+        if fields.contains("overriddenSymbolID") { keys.append(.component) }
+        return keys
+    }
+
+    // MARK: Geometry
+
+    /// A vector's outline: its vector network (editable points), or the outline Figma computed.
+    private func vectorGeometry(_ f: FigNode, place: FigPlacement, world: CGAffineTransform, outline: Bool, into n: inout Node) -> Bool {
+        var contours: [Contour] = []
+        var evenOdd = false
+        let size = f.size
+        if !outline, let vd = f["vectorData"], let data = blob(vd["vectorNetworkBlob"]), let net = FigGeometry.network(data), !net.segments.isEmpty {
+            let ns = CGSize(width: vd["normalizedSize"]?["x"]?.double ?? size.width, height: vd["normalizedSize"]?["y"]?.double ?? size.height)
+            let k = CGSize(width: ns.width > 1e-9 ? size.width / ns.width : 1, height: ns.height > 1e-9 ? size.height / ns.height : 1)
+            (contours, evenOdd) = FigGeometry.contours(net, scale: k)
+        }
+        if contours.isEmpty {
+            for g in f["fillGeometry"]?.array ?? [] {
+                guard let data = blob(g["commandsBlob"]) else { continue }
+                contours += FigGeometry.contours(commands: data)
+                if g["windingRule"]?.string == "ODD" { evenOdd = true }
+            }
+        }
+        guard !contours.isEmpty else { return false }
+        n.fills = fills(f["fillPaints"])
+        applyStrokes(f, to: &n)
+        if !outline { n.cornerRadius = f["cornerRadius"]?.double ?? 0 }
+        if place.isSkewed {
+            // Bake the whole transform into the points; the layer itself stays upright.
+            contours = contours.map { $0.applying(world) }
+            guard let box = FigGeometry.bounds(contours) else { return false }
+            contours = contours.map { $0.applying(CGAffineTransform(translationX: -box.minX, y: -box.minY)) }
+            n.x = box.minX; n.y = box.minY; n.width = max(box.width, 0.01); n.height = max(box.height, 0.01)
+            n.rotation = 0; n.flipX = false
+        } else if place.scale != CGSize(width: 1, height: 1) {
+            contours = contours.map { $0.applying(CGAffineTransform(scaleX: place.scale.width, y: place.scale.height)) }
+        }
+        guard let path = FigGeometry.path(contours, evenOdd: evenOdd) else { return false }
+        n.path = path
+        return true
+    }
+
+    private func applyCorners(_ f: FigNode, to n: inout Node) {
+        let r = f["cornerRadius"]?.double ?? 0
+        let tl = f["rectangleTopLeftCornerRadius"]?.double, tr = f["rectangleTopRightCornerRadius"]?.double
+        let br = f["rectangleBottomRightCornerRadius"]?.double, bl = f["rectangleBottomLeftCornerRadius"]?.double
+        if f["rectangleCornerRadiiIndependent"]?.bool == true || tl != nil {
+            let radii = CornerRadii(topLeft: tl ?? r, topRight: tr ?? r, bottomRight: br ?? r, bottomLeft: bl ?? r)
+            if radii.isUniform { n.cornerRadius = radii.topLeft } else { n.cornerRadius = radii.maxValue; n.cornerRadii = radii }
+        } else {
+            n.cornerRadius = r
+        }
+        // Figma's default is plain circular corners; Designer's unset value means iOS-style.
+        n.cornerSmoothing = f["cornerSmoothing"]?.double ?? 0
+    }
+
+    private func blendMode(_ s: String?) -> BlendMode {
+        let map: [String: BlendMode] = [
+            "MULTIPLY": .multiply, "SCREEN": .screen, "OVERLAY": .overlay, "DARKEN": .darken, "LIGHTEN": .lighten,
+            "COLOR_DODGE": .colorDodge, "COLOR_BURN": .colorBurn, "SOFT_LIGHT": .softLight, "HARD_LIGHT": .hardLight,
+            "DIFFERENCE": .difference, "EXCLUSION": .exclusion,
+        ]
+        guard let s, !["NORMAL", "PASS_THROUGH", "UNSET"].contains(s) else { return .normal }
+        if let m = map[s] { return m }
+        note("Some blend modes aren't supported")
+        return .normal
+    }
+
+    private func constraints(_ f: FigNode) -> NodeConstraints? {
+        func k(_ s: String?) -> ConstraintKind {
+            switch s {
+            case "MAX": .end
+            case "CENTER": .center
+            case "STRETCH": .both
+            case "SCALE": .scale
+            default: .start
+            }
+        }
+        let c = NodeConstraints(horizontal: k(f["horizontalConstraint"]?.string), vertical: k(f["verticalConstraint"]?.string))
+        return c.isDefault ? nil : c
+    }
+
+    private func exports(_ f: FigNode) -> [ExportSetting] {
+        (f["exportSettings"]?.array ?? []).compactMap { e in
+            var s = ExportSetting()
+            switch e["imageType"]?.string {
+            case "JPEG": s.format = .jpg
+            case "SVG": s.format = .svg
+            case "PDF": s.format = .pdf
+            default: s.format = .png
+            }
+            s.suffix = e["suffix"]?.string ?? ""
+            if e["constraint"]?["type"]?.string == "CONTENT_SCALE" { s.scale = e["constraint"]?["value"]?.double ?? 1 }
+            return s
+        }
+    }
+
+    // MARK: Auto layout
+
+    private func applyAutoLayout(_ f: FigNode, to n: inout Node) {
+        let mode = f["stackMode"]?.string ?? "NONE"
+        guard mode == "HORIZONTAL" || mode == "VERTICAL" else {
+            if mode == "GRID" { note("Grid auto layout became a plain frame") }
+            return
+        }
+        var a = AutoLayout()
+        a.direction = mode == "HORIZONTAL" ? .horizontal : .vertical
+        a.gap = f["stackSpacing"]?.double ?? 0
+        let pad = f["stackPadding"]?.double ?? 0
+        a.paddingLeft = f["stackHorizontalPadding"]?.double ?? pad
+        a.paddingTop = f["stackVerticalPadding"]?.double ?? pad
+        a.paddingRight = f["stackPaddingRight"]?.double ?? a.paddingLeft
+        a.paddingBottom = f["stackPaddingBottom"]?.double ?? a.paddingTop
+        switch f["stackPrimaryAlignItems"]?.string ?? f["stackJustify"]?.string {
+        case "CENTER": a.primary = .center
+        case "MAX": a.primary = .end
+        case "SPACE_BETWEEN", "SPACE_EVENLY", "SPACE_AROUND": a.spaceBetween = true
+        default: a.primary = .start
+        }
+        switch f["stackCounterAlignItems"]?.string ?? f["stackCounterAlign"]?.string {
+        case "CENTER": a.counter = .center
+        case "MAX": a.counter = .end
+        case "BASELINE": a.counter = .start; a.alignBaseline = true
+        default: a.counter = .start
+        }
+        a.wrap = f["stackWrap"]?.string == "WRAP"
+        if let g = f["stackCounterSpacing"]?.double, a.wrap { a.crossGap = g }
+        a.firstOnTop = f["stackReverseZIndex"]?.bool ?? false
+        a.includeStrokes = f["strokesIncludedInLayout"]?.bool ?? false
+        n.autoLayout = a
+        func hugs(_ s: String?) -> Bool { s == "RESIZE_TO_FIT" || s == "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" }
+        let primaryHug = hugs(f["stackPrimarySizing"]?.string), counterHug = hugs(f["stackCounterSizing"]?.string)
+        if primaryHug || counterHug {
+            var s = n.layoutSizing ?? LayoutSizing()
+            let horizontal = a.direction == .horizontal
+            if horizontal ? primaryHug : counterHug { s.horizontal = .hug }
+            if horizontal ? counterHug : primaryHug { s.vertical = .hug }
+            n.layoutSizing = s
+        }
+    }
+
+    /// How a child sits in its auto-layout parent: fill, absolute, and min / max sizes.
+    private func applySizing(_ f: FigNode, ctx: Ctx, to n: inout Node) {
+        var s = n.layoutSizing ?? LayoutSizing()
+        if let dir = ctx.parentStack {
+            let horizontal = dir == .horizontal
+            if (f["stackChildPrimaryGrow"]?.double ?? 0) > 0 { if horizontal { s.horizontal = .fill } else { s.vertical = .fill } }
+            if f["stackChildAlignSelf"]?.string == "STRETCH" { if horizontal { s.vertical = .fill } else { s.horizontal = .fill } }
+            if f["stackPositioning"]?.string == "ABSOLUTE" { s.absolute = true }
+            if n.kind == .text, n.textStyle?.sizing == .autoWidth, s.horizontal == .fixed { s.horizontal = .hug }
+        }
+        if let m = f["minSize"] { s.minWidth = m["value"]?["x"]?.double ?? m["x"]?.double; s.minHeight = m["value"]?["y"]?.double ?? m["y"]?.double }
+        if let m = f["maxSize"] { s.maxWidth = m["value"]?["x"]?.double ?? m["x"]?.double; s.maxHeight = m["value"]?["y"]?.double ?? m["y"]?.double }
+        if s != LayoutSizing() || n.layoutSizing != nil { n.layoutSizing = s }
+    }
+}
+
+/// Font families on this Mac, readable off the main thread.
+nonisolated enum TextLayoutFonts {
+    static let families: [String] = {
+        let names = CTFontManagerCopyAvailableFontFamilyNames() as? [String] ?? []
+        return names
+    }()
+}

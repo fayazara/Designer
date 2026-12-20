@@ -57,6 +57,31 @@ struct MetalPreviewTests {
         #expect(Double(large) / count < 0.01)
     }
 
+    @Test func listMarkersSurviveLeavingInlineEditing() throws {
+        _ = NSApplication.shared
+        var doc = DesignDocument()
+        var node = Node(kind: .text, name: "List", rect: .zero)
+        node.fills = [Paint(.black)]
+        node.text = "First\nSecond"
+        node.textStyle = TextStyle(list: .bullet)
+        node.setTextProp(.list(.number), range: NSRange(location: 6, length: 6))
+        TextLayout.fit(&node)
+        doc.insert(node, parent: nil, pageIndex: 0)
+        let preview = try #require(MetalPreview())
+        _ = try render(preview, doc, scale: 2, hidden: node.id)
+        let pixels = try render(preview, doc, scale: 2)
+        let markers = TextLayout.layout(node).markers
+        #expect(markers.count == 2)
+        for marker in markers {
+            let baseline = Int(marker.baseline * 2)
+            var ink = 0
+            for y in (baseline - 24)..<baseline {
+                for x in 0..<44 where pixels[(y * 256 + x) * 4] < 128 { ink += 1 }
+            }
+            #expect(ink > 10, "Missing marker \(marker.text)")
+        }
+    }
+
     @Test func nativeEffectsAndTransforms() throws {
         let doc = Scene.rosette.document()
         var star = try #require(doc.nodes.values.first { $0.kind == .star })

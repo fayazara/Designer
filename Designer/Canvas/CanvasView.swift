@@ -199,6 +199,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         editor.onAnimateCamera = { [weak self] in self?.animateCamera(to: $0) }
         editor.onBeginTextEditing = { [weak self] id, isNew in self?.beginTextEditing(id, isNew: isNew) }
         editor.commitTextEditingHandler = { [weak self] in self?.endTextEditing() }
+        editor.onFocusText = { [weak self] in
+            guard let view = self?.textView else { return }
+            let selection = view.selectedRange()
+            view.window?.makeFirstResponder(view)
+            view.setSelectedRange(selection)
+        }
         editor.onFocusCanvas = { [weak self] in
             guard let self, self.textView == nil else { return }
             self.window?.makeFirstResponder(self)
@@ -364,11 +370,33 @@ final class CanvasTextView: NSTextView {
 
     override func cancelOperation(_ sender: Any?) { onCommit?() }
 
+    var emptyLineAttributes: [NSAttributedString.Key: Any]?
+
+    /// TextKit has no glyph for the empty paragraph after Return. Measure a space
+    /// separately so the marker never changes the string, selection or undo history.
+    var listMarkers: [ListMarker] {
+        guard let manager = layoutManager, let storage = textStorage, let container = textContainer else { return [] }
+        manager.ensureLayout(for: container)
+        var markers = TextLayout.markers(manager: manager, storage: storage)
+        if let attributes = emptyLineAttributes {
+            let line = TextLayout.LineLayout(NSAttributedString(string: " ", attributes: attributes), width: 1_000_000)
+            if var marker = line.markers.first {
+                marker.paragraph = NSRange(location: storage.length, length: 0)
+                marker.baseline += manager.extraLineFragmentRect.minY
+                if marker.kind == .number, let previous = markers.last, NSMaxRange(previous.paragraph) == storage.length {
+                    marker.number = previous.number + 1
+                    marker.text = "\(marker.number)."
+                }
+                markers.append(marker)
+            }
+        }
+        return markers
+    }
+
     /// List markers aren't part of the text, so the overlay paints them over its own glyphs.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard let manager = layoutManager, let storage = textStorage else { return }
-        TextLayout.drawMarkers(TextLayout.markers(manager: manager, storage: storage), origin: textContainerOrigin)
+        TextLayout.drawMarkers(listMarkers, origin: textContainerOrigin)
     }
 
     override func keyDown(with event: NSEvent) {

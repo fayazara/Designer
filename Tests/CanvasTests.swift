@@ -143,3 +143,45 @@ extension CanvasTests {
         }
     }
 }
+
+extension CanvasTests {
+    @Test func listMarkerAppearsBeforeTyping() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        var doc = DesignDocument()
+        var node = Node(kind: .text, name: "List", rect: CGRect(x: 50, y: 50, width: 10, height: 20))
+        node.text = ""
+        node.textStyle = TextStyle()
+        TextLayout.fit(&node)
+        doc.insert(node, parent: nil, pageIndex: 0)
+        let editor = Editor(document: doc)
+        let canvas = CanvasView(editor: editor)
+        window.contentView = canvas
+        defer { window.contentView = nil }
+        editor.beginTextEditing(node.id, isNew: true)
+        let view = try #require(canvas.textView)
+        editor.toggleList(.bullet)
+        #expect(view.listMarkers.map(\.text) == ["•"])
+        #expect(view.string.isEmpty)
+        view.insertText("First", replacementRange: view.selectedRange())
+        view.insertNewline(nil)
+        #expect(view.listMarkers.map(\.text) == ["•", "•"])
+        let blank = try #require(view.listMarkers.last)
+        #expect(blank.baseline > view.listMarkers[0].baseline)
+        editor.toggleList(.number)
+        #expect(editor.listKinds(for: editor.selectedNodes) == [.number])
+        #expect(view.listMarkers.map(\.text) == ["•", "1."])
+        view.insertText("Second", replacementRange: view.selectedRange())
+        #expect(view.listMarkers.last?.baseline == blank.baseline)
+        view.insertNewline(nil)
+        #expect(view.listMarkers.map(\.text) == ["•", "1.", "2."])
+        editor.toggleList(.number)
+        #expect(view.listMarkers.map(\.text) == ["•", "1."])
+        view.insertText("Plain", replacementRange: view.selectedRange())
+        #expect(view.listMarkers.map(\.text) == ["•", "1."])
+        #expect(view.string == "First\nSecond\nPlain")
+        canvas.endTextEditing()
+        #expect(TextLayout.layout(try #require(editor.document.nodes[node.id])).markers.map(\.text) == ["•", "1."])
+    }
+}

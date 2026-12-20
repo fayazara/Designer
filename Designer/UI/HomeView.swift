@@ -53,6 +53,10 @@ struct HomeView: View {
                     Label("Show in Finder", systemImage: "folder")
                 }
                 .help("Show the Designer folder in Finder")
+                Button { FigmaImport.chooseAndOpen() } label: {
+                    Label("Import Figma File", systemImage: "square.and.arrow.down")
+                }
+                .help("Import a Figma file (.fig)")
                 Button { newDesign() } label: {
                     Label("New Design", systemImage: "plus")
                 }

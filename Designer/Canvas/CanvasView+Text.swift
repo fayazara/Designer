@@ -77,7 +77,7 @@ extension CanvasView {
         }
         tv.defaultParagraphStyle = base[.paragraphStyle] as? NSParagraphStyle
         tv.needsDisplay = true  // list markers are drawn by the view
-        textEdit.signature = TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor)
+        textEdit.signature = TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor, emptyList: editor.emptyParagraphList)
         updateTypingAttributes()
     }
 
@@ -90,16 +90,16 @@ extension CanvasView {
         let segments = n.textSegments()
         let at = max(0, loc - 1)
         var resolved = (segments.first { NSLocationInRange(at, $0.range) } ?? segments[segments.count - 1]).style
-        var attrs = TextLayout.attributes(style, color: n.baseTextColor.nsColor)
         if let pending = textEdit.typing {
             var s = TextRunStyle(fontFamily: resolved.fontFamily, weight: resolved.weight, fontSize: resolved.fontSize,
                                  italic: resolved.italic, color: resolved.color, letterSpacing: resolved.letterSpacing,
-                                 underline: resolved.underline, strikethrough: resolved.strikethrough)
+                                 underline: resolved.underline, strikethrough: resolved.strikethrough, list: resolved.list)
             s.overlay(pending)
             resolved = ResolvedRun(base: style, color: resolved.color, run: s)
         }
-        for (k, v) in TextLayout.runAttributes(resolved, like: style) { attrs[k] = v }
-        tv.typingAttributes = attrs
+        var typing = resolved.textStyle(like: style)
+        if loc == n.textLength, let list = editor.emptyParagraphList { typing.list = list }
+        tv.typingAttributes = TextLayout.attributes(typing, color: resolved.color.nsColor)
     }
 
     /// ⌘B / ⌘I / ⌘U / ⌘⇧X: the highlighted range, or the style of what's typed next.
@@ -118,17 +118,30 @@ extension CanvasView {
         }
     }
 
+    /// Measure the pending paragraph just as it will be after the first character.
+    /// Keep the provisional width out of the document and its undo history.
+    func inlineTextBox(_ node: Node) -> Node {
+        guard let list = editor.emptyParagraphList, node.textStyle?.sizing == .autoWidth else { return node }
+        var box = node
+        let end = NSRange(location: box.textLength, length: 0)
+        box.replaceText(range: end, newLength: 1, with: (box.text ?? "") + " ")
+        box.setTextProp(.list(list), range: NSRange(location: end.location, length: 1))
+        TextLayout.fit(&box)
+        return box
+    }
+
     func layoutTextEditor() {
         guard let tv = textView, let id = textEditingID, let n = editor.document.nodes[id] else { return }
-        if textEdit.signature != TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor) {
+        if textEdit.signature != TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor, emptyList: editor.emptyParagraphList) {
             applyTextAttributes()
         }
         // Scale the completed layout. Resolving a new font at the screen size changes
         // optical sizing, glyph advances and baseline rounding as editing begins.
-        let width = TextLayout.layoutWidth(n)
+        let box = inlineTextBox(n)
+        let width = TextLayout.layoutWidth(box)
         let padding = 4 / zoom
-        let size = CGSize(width: n.width + 2 * padding, height: n.height + 2 * padding)
-        let center = editor.camera.toScreen(n.center)
+        let size = CGSize(width: box.width + 2 * padding, height: box.height + 2 * padding)
+        let center = editor.camera.toScreen(box.center)
         tv.frameCenterRotation = 0
         tv.frame = CGRect(x: center.x - size.width * zoom / 2, y: center.y - size.height * zoom / 2,
                           width: size.width * zoom, height: size.height * zoom)
@@ -136,11 +149,25 @@ extension CanvasView {
         tv.textContainer?.widthTracksTextView = false
         tv.textContainer?.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
         tv.textContainerInset = NSSize(width: padding, height: padding + TextLayout.verticalOffset(n))
+        tv.emptyLineAttributes = nil
+        if (n.text ?? "").isEmpty || n.text?.hasSuffix("\n") == true, let tail = n.textSegments().last?.style {
+            var trailing = tail.textStyle(like: n.textStyle ?? TextStyle())
+            if let list = editor.emptyParagraphList { trailing.list = list }
+            if trailing.currentList != .none {
+                tv.emptyLineAttributes = TextLayout.attributes(trailing, color: tail.color.nsColor)
+            }
+        }
         if n.rotation != 0 { tv.frameCenterRotation = CGFloat(-n.rotation) }
     }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        textEdit.pending = (affectedCharRange, replacementString?.utf16.count ?? 0, textEdit.typing, replacementString)
+        var typing = textEdit.typing
+        if affectedCharRange.location == textView.string.utf16.count, let list = editor.emptyParagraphList {
+            var override = typing ?? TextRunStyle()
+            override.list = list
+            typing = override
+        }
+        textEdit.pending = (affectedCharRange, replacementString?.utf16.count ?? 0, typing, replacementString)
         return true
     }
 
@@ -156,6 +183,7 @@ extension CanvasView {
         var text = tv.string
         let edit = textEdit.pending
         textEdit.pending = nil
+        editor.emptyParagraphList = nil
         textEdit.signature = nil
         editor.updateInGesture(affecting: [id]) { doc in
             guard var n = doc.nodes[id] else { return }
@@ -192,6 +220,7 @@ extension CanvasView {
         textEditingID = nil
         editor.editingTextID = nil
         editor.editingTextRange = nil
+        editor.emptyParagraphList = nil
         textEdit = TextEditState()
         tv.delegate = nil
         tv.removeFromSuperview()
@@ -218,6 +247,7 @@ struct TextEditState {
         var style: TextStyle?
         var runs: [TextRun]?
         var color: RGBA
+        var emptyList: TextListKind?
     }
     var signature: Signature?
     /// A style toggled at the caret, applied to the next characters typed.

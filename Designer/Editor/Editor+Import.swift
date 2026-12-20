@@ -44,7 +44,7 @@ extension Editor {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ImportKit.contentTypes
         panel.allowsMultipleSelection = true
-        panel.message = "Import SVG, PNG, JPEG or PDF files"
+        panel.message = "Import SVG, PNG, JPEG, PDF or Figma files"
         panel.prompt = "Import"
         guard panel.runModal() == .OK else { return }
         let center = camera.toPage(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))
@@ -56,6 +56,14 @@ extension Editor {
     /// Reads each file off the main thread and places it, one at a time and in order. Files beyond
     /// the first are offset so a stack of drops stays readable.
     func importFiles(_ urls: [URL], placement: ImportPlacement) {
+        // A Figma file is a whole document: it opens as a design of its own.
+        for url in urls where FigmaImporter.isFigmaFile(url) {
+            FigmaImport.open(url) { [weak self] message in
+                if let message { self?.showNotice(message, isProgress: true) } else { self?.dismissNotice() }
+            }
+        }
+        let urls = urls.filter { !FigmaImporter.isFigmaFile($0) }
+        guard !urls.isEmpty else { return }
         let page = currentPageID
         let spacing = 24 / camera.zoom
         Task { [weak self] in

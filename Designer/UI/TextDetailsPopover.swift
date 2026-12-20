@@ -3,9 +3,15 @@ import SwiftUI
 /// Figma's "Type details": the advanced text options, kept out of the compact Typography section.
 struct TextDetailsPopover: View {
     @Bindable var editor: Editor
-    let nodes: [Node]
+    private var nodes: [Node] { editor.selectedNodes }
     /// A layer linked to a shared text style gets spacing and case from it.
     var linked: Bool
+    var resumeEditing: () -> Void
+
+    private func toggleList(_ kind: TextListKind) {
+        editor.toggleList(kind)
+        if editor.editingTextID != nil { resumeEditing() }
+    }
 
     private func style<T: Equatable>(_ f: @escaping (TextStyle) -> T) -> T? { common(nodes) { f($0.textStyle ?? TextStyle()) } }
 
@@ -45,8 +51,8 @@ struct TextDetailsPopover: View {
             }
             row("List") {
                 IconToggles(items: [
-                    (list == .bullet, "list.bullet", "Bulleted list", { editor.toggleList(.bullet) }),
-                    (list == .number, "list.number", "Numbered list", { editor.toggleList(.number) }),
+                    (list == .bullet, "list.bullet", "Bulleted list", { toggleList(.bullet) }),
+                    (list == .number, "list.number", "Numbered list", { toggleList(.number) }),
                 ])
                 .frame(width: 84)
             }

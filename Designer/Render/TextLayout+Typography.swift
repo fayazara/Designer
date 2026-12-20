@@ -82,9 +82,10 @@ extension TextLayout {
         ctx.saveGState()
         ctx.textMatrix = gc.isFlipped ? CGAffineTransform(scaleX: 1, y: -1) : .identity
         for m in markers {
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: m.text, attributes: [.font: m.font]))
+            // Core Text defaults to black, which is transparent in the Metal glyph mask.
+            let line = CTLineCreateWithAttributedString(NSAttributedString(
+                string: m.text, attributes: [.font: m.font, .foregroundColor: m.color]))
             let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            ctx.setFillColor(m.color.cgColor)
             ctx.textPosition = CGPoint(x: origin.x + m.rightEdge - width, y: origin.y + m.baseline)
             CTLineDraw(line, ctx)
         }

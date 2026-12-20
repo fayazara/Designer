@@ -73,10 +73,13 @@ nonisolated enum ImportKit {
     static let maxPictureSide: CGFloat = 1200
 
     /// File types File ▸ Import and drops accept.
-    static var contentTypes: [UTType] { [.svg, .png, .jpeg, .gif, .tiff, .bmp, .heic, .webP, .pdf, .image] }
+    static var contentTypes: [UTType] {
+        [.svg, .png, .jpeg, .gif, .tiff, .bmp, .heic, .webP, .pdf, .image] + [UTType(filenameExtension: "fig")].compactMap { $0 }
+    }
 
     /// True for files Designer can import.
     static func isSupported(_ url: URL) -> Bool {
+        if FigmaImporter.isFigmaFile(url) { return true }
         guard let type = UTType(filenameExtension: url.pathExtension.lowercased()) else { return false }
         return type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .svg)
     }

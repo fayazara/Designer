@@ -884,7 +884,10 @@ private struct TypographySection: View {
                     HStack(spacing: DS.xs) {
                         IconButton(symbol: "ellipsis", help: "Type details", isOn: showDetails) { showDetails.toggle() }
                             .popover(isPresented: $showDetails, arrowEdge: .leading) {
-                                TextDetailsPopover(editor: editor, nodes: nodes, linked: linked != nil)
+                                TextDetailsPopover(editor: editor, linked: linked != nil) {
+                                    showDetails = false
+                                    DispatchQueue.main.async { editor.onFocusText?() }
+                                }
                             }
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
