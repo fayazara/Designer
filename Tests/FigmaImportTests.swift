@@ -235,6 +235,42 @@ struct FigmaImportTests {
         #expect(FigmaBuilder.fontStyle("Regular") == (400, false))
     }
 
+    @Test func missingFontUsesSavedGlyphsUntilEdited() throws {
+        var data = Data()
+        for (op, x, y) in [(1, 0, 0), (2, 1, 0), (2, 0, 1)] {
+            data.append(UInt8(op))
+            for v in [x, y] { withUnsafeBytes(of: Float(v).bitPattern.littleEndian) { data.append(contentsOf: $0) } }
+        }
+        data.append(0)
+        let glyph = Self.obj(["commandsBlob": .int(0), "position": Self.vec(2, 16), "fontSize": Self.num(12)])
+        var result = try Self.build([Self.node(2, "TEXT", parent: 1, name: "Label", [
+            "textData": Self.obj(["characters": .string("A")]), "textAutoResize": .enumCase("WIDTH_AND_HEIGHT"),
+            "fontName": Self.obj(["family": .string("Missing Fixture Family")]),
+            "derivedTextData": Self.obj(["glyphs": .array([glyph])]),
+        ])], blobs: [data])
+        FigmaImporter.finish(&result)
+        var label = try #require(Self.named(result, "Label"))
+        let saved = try #require(label.importedGlyphs)
+        #expect(label.width == 100 && saved.matches(label))
+        #expect(saved.path().boundingBoxOfPath == CGRect(x: 2, y: 4, width: 12, height: 12))
+        label.text = "B"
+        #expect(!saved.matches(label))
+    }
+
+    @Test func bakedTransformMovesGradientAlongWithVector() throws {
+        let t = CGAffineTransform(a: 0, b: 1, c: -1, d: 0.1, tx: 100, ty: 20)
+        let stop = Self.obj(["position": Self.num(0), "color": Self.solid(1, 0, 0)["color"]!])
+        let paint = Self.obj(["type": .enumCase("GRADIENT_LINEAR"), "transform": Self.matrix(.identity), "stops": .array([stop])])
+        let result = try Self.build([Self.node(2, "VECTOR", parent: 1, name: "V", size: CGSize(width: 30, height: 10), transform: t, [
+            "vectorData": Self.obj(["vectorNetworkBlob": .int(0)]), "fillPaints": .array([paint]),
+        ])], blobs: [Self.network()])
+        let n = try #require(Self.named(result, "V"))
+        let h = try #require(n.fills.first?.handles)
+        let points = GradientMath.localPoints(h, size: n.rect.size)
+        #expect(Self.close(points.start.applying(n.transform), CGPoint(x: 0, y: 5).applying(t)))
+        #expect(Self.close(points.end.applying(n.transform), CGPoint(x: 30, y: 5).applying(t)))
+    }
+
     // MARK: A real file
 
     static var sample: URL? { ProcessInfo.processInfo.environment["DESIGNER_FIG"].map { URL(fileURLWithPath: $0) } }

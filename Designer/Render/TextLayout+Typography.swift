@@ -4,11 +4,11 @@ import CoreText
 /// Paragraph options, list markers and OpenType features of the text pipeline.
 extension NSAttributedString.Key {
     /// Marks the paragraphs that are list items; the value is a `TextListKind` raw value.
-    static let designerList = NSAttributedString.Key("designer.list")
+    nonisolated static let designerList = NSAttributedString.Key("designer.list")
 }
 
 /// A list marker positioned by the layout: drawn right-aligned to `rightEdge`, on `baseline`.
-struct ListMarker {
+nonisolated struct ListMarker {
     var text: String
     var kind: TextListKind
     /// 1-based position among consecutive numbered paragraphs (0 for bullets).
@@ -20,7 +20,7 @@ struct ListMarker {
     var color: NSColor
 }
 
-extension TextLayout {
+nonisolated extension TextLayout {
     // MARK: Paragraphs
 
     /// Width reserved for a list marker, as a multiple of the font size.
@@ -95,7 +95,7 @@ extension TextLayout {
     // MARK: Vertical alignment
 
     /// How far a fixed-size layer's text sits below the top of the box.
-    static func verticalOffset(_ n: Node) -> CGFloat {
+    @MainActor static func verticalOffset(_ n: Node) -> CGFloat {
         guard n.kind == .text, let s = n.textStyle, s.sizing == .fixedSize, let align = s.verticalAlign, align != .top else { return 0 }
         let size = measure(n.text ?? "", style: s, runs: n.textRuns, width: CGFloat(n.width))
         return max(0, CGFloat(n.height) - size.height) * align.factor
@@ -135,10 +135,10 @@ extension TextLayout {
         }
     }
 
-    private static var selectorCache: [String: Set<Int>] = [:]
+    @MainActor private static var selectorCache: [String: Set<Int>] = [:]
 
     /// (type << 16 | selector) pairs the font reports through Core Text.
-    private static func selectors(of font: NSFont) -> Set<Int> {
+    @MainActor private static func selectors(of font: NSFont) -> Set<Int> {
         if let hit = selectorCache[font.fontName] { return hit }
         var out = Set<Int>()
         let features = CTFontCopyFeatures(font as CTFont) as? [[String: Any]] ?? []
@@ -153,7 +153,7 @@ extension TextLayout {
         return out
     }
 
-    private static func supports(_ feature: Feature, in font: NSFont) -> Bool {
+    @MainActor private static func supports(_ feature: Feature, in font: NSFont) -> Bool {
         let available = selectors(of: font)
         if feature == .ligatures { return available.contains(1 << 16 | 2) || available.contains(1 << 16 | 3) }
         return available.contains(feature.aat.type << 16 | feature.aat.selector)
@@ -161,7 +161,7 @@ extension TextLayout {
 
     /// The OpenType features Core Text can apply to the font `style` resolves to. Anything
     /// else must not be offered.
-    static func supportedFeatures(for style: TextStyle) -> Set<Feature> {
+    @MainActor static func supportedFeatures(for style: TextStyle) -> Set<Feature> {
         var plain = style
         plain.openType = nil
         let f = font(plain)
@@ -169,7 +169,7 @@ extension TextLayout {
     }
 
     /// Core Text feature settings for `features`, limited to what `font` supports.
-    static func featureSettings(_ features: OpenTypeFeatures, for font: NSFont) -> [[NSFontDescriptor.FeatureKey: Int]] {
+    @MainActor static func featureSettings(_ features: OpenTypeFeatures, for font: NSFont) -> [[NSFontDescriptor.FeatureKey: Int]] {
         var wanted: [(Feature, Int)] = []
         switch features.numbers {
         case .tabular: wanted.append((.tabularNumbers, Feature.tabularNumbers.aat.selector))
@@ -190,7 +190,7 @@ extension TextLayout {
         }
     }
 
-    static func applying(_ features: OpenTypeFeatures, to font: NSFont) -> NSFont {
+    @MainActor static func applying(_ features: OpenTypeFeatures, to font: NSFont) -> NSFont {
         let settings = featureSettings(features, for: font)
         guard !settings.isEmpty else { return font }
         let descriptor = font.fontDescriptor.addingAttributes([.featureSettings: settings])

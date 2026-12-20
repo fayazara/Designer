@@ -211,7 +211,7 @@ nonisolated enum TextRuns {
 
 extension Node {
     /// The colour text is drawn in where no run overrides it.
-    var baseTextColor: RGBA { fills.first { $0.isEnabled }?.color ?? .black }
+    nonisolated var baseTextColor: RGBA { fills.first { $0.isEnabled }?.color ?? .black }
 
     var textLength: Int { (text ?? "").utf16.count }
 

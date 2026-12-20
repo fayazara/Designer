@@ -96,7 +96,7 @@ nonisolated enum SideStrokes {
     }
 }
 
-extension Renderer {
+nonisolated extension Renderer {
     /// Draws a stroke of a node that has per-side widths. Returns false when the node has
     /// none, so the caller strokes the outline as usual.
     func drawSideStroke(_ n: Node, _ s: Stroke, in ctx: CGContext) -> Bool {

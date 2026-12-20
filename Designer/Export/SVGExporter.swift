@@ -382,7 +382,14 @@ enum SVGExporter {
                 strokeElements(n, d: shape, indent: indent + 1)
                 body += "\(p)</g>\n"
             case .text:
-                text(n, indent: indent)
+                if let saved = n.importedGlyphs, saved.matches(n) {
+                    let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
+                    body += "\(p)<g\(commonAttrs(n))\(transformAttr(n))\(filter)>\n"
+                    shapeElements(localNode(n), d: d(saved.path()), indent: indent + 1, filter: "", strokes: false)
+                    body += "\(p)</g>\n"
+                } else {
+                    text(n, indent: indent)
+                }
             case .image:
                 image(n, indent: indent)
                 noiseOverlay(n, indent: indent)

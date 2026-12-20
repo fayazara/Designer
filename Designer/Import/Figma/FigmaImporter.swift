@@ -40,7 +40,7 @@ nonisolated enum FigmaImporter {
         }
 
         var detail: String? {
-            let lines = (missingFonts.isEmpty ? notes : ["Another font is shown until they're installed"] + notes).prefix(3)
+            let lines = (missingFonts.isEmpty ? notes : ["Saved glyphs are used where available. Editing uses a substitute font."] + notes).prefix(3)
             return lines.isEmpty ? nil : lines.joined(separator: " · ")
         }
     }
@@ -67,7 +67,9 @@ nonisolated enum FigmaImporter {
                 style.lineHeight = Double(natural) * k
                 n.textStyle = style
             }
-            if style.sizing != .fixedSize { TextLayout.fit(&n) }
+            if n.importedGlyphs != nil {
+                n.importedGlyphs?.style = style
+            } else if style.sizing != .fixedSize { TextLayout.fit(&n) }
             r.document.nodes[id] = n
         }
         for g in r.groupIDs { r.document.fitGroup(g) }
@@ -585,6 +587,20 @@ nonisolated final class FigmaBuilder {
             contours = contours.map { $0.applying(CGAffineTransform(translationX: -box.minX, y: -box.minY)) }
             n.x = box.minX; n.y = box.minY; n.width = max(box.width, 0.01); n.height = max(box.height, 0.01)
             n.rotation = 0; n.flipX = false
+            // The path now lives in a different local rectangle. Its paint must undergo
+            // the same change of basis, including any reflection and rotation.
+            func rebase(_ p: GradientPoint) -> GradientPoint {
+                let q = CGPoint(x: p.x * size.width, y: p.y * size.height).applying(world)
+                return GradientPoint((q.x - box.minX) / n.width, (q.y - box.minY) / n.height)
+            }
+            func rebased(_ paint: Paint) -> Paint {
+                guard let h = paint.handles else { return paint }
+                var result = paint
+                result.handles = GradientHandles(start: rebase(h.start), end: rebase(h.end), width: rebase(h.width))
+                return result
+            }
+            n.fills = n.fills.map(rebased)
+            for i in n.strokes.indices { n.strokes[i].paint = n.strokes[i].paint.map(rebased) }
         } else if place.scale != CGSize(width: 1, height: 1) {
             contours = contours.map { $0.applying(CGAffineTransform(scaleX: place.scale.width, y: place.scale.height)) }
         }

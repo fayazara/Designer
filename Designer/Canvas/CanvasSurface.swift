@@ -32,7 +32,14 @@ final class CanvasSurface {
     private var pressure: DispatchSourceMemoryPressure?
     private var dirty = true
     private var refine = false
+    /// Tiles are still being filled in after the last frame; come back quickly.
+    private var filling = false
+    /// Seconds a frame may spend drawing new tiles while the camera moves, and at rest. A
+    /// moving frame stretches what is cached instead (see `MetalPreview.encode`).
+    private static let movingBudget = 0.006
+    private static let restingBudget = 0.008
     private(set) var presenting = false
+    var hasMissingTiles: Bool { preview?.incomplete == true }
     var statistics: MetalPreview.Stats? { preview?.stats }
     private let overlay = CanvasOverlay()
 
@@ -45,6 +52,10 @@ final class CanvasSurface {
         guard ProcessInfo.processInfo.environment["DESIGNER_QUARTZ"] != "1",
               let renderer = MetalPreview() else { return }
         preview = renderer
+        renderer.onTileReady = { [weak self, weak canvas] in
+            self?.dirty = true
+            canvas?.needsDisplay = true
+        }
         renderer.onPhotoReady = { [weak self, weak canvas] region in
             self?.invalidate([region])
             canvas?.needsDisplay = true
@@ -110,6 +121,7 @@ final class CanvasSurface {
         guard dirty || refine || state != last else { return }
         idle?.cancel()
         let settle = refine || last == nil || last?.backing != backing || last?.page != state.page
+        let moving = !settle && last?.camera != state.camera
         refine = false
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -119,7 +131,8 @@ final class CanvasSurface {
         if metal.drawableSize != size { metal.drawableSize = size }
         metal.isHidden = false
         guard let drawable = metal.nextDrawable(), let command = preview.queue.makeCommandBuffer(),
-              preview.encode(frame(canvas, state), into: drawable.texture, command: command, settled: settle) else {
+              preview.encode(frame(canvas, state), into: drawable.texture, command: command, settled: settle,
+                             budget: moving ? Self.movingBudget : Self.restingBudget) else {
             metal.isHidden = true
             presenting = false
             dirty = true
@@ -141,19 +154,22 @@ final class CanvasSurface {
         presenting = true
         dirty = false
         last = state
+        let quick = filling && !moving
         idle = Task { [weak self, weak canvas] in
-            try? await Task.sleep(for: .milliseconds(110))
+            // Wait for the camera to rest; keep filling straight away once it has.
+            try? await Task.sleep(for: .milliseconds(quick ? 1 : 110))
             guard !Task.isCancelled, let self, let canvas, canvas.window != nil else { return }
             if !preview.isAtScale(state.camera.zoom * backing) {
-                while !Task.isCancelled && !self.dirty && self.last == state &&
-                      preview.prepareResolution(self.frame(canvas, state)) {
-                    try? await Task.sleep(for: .milliseconds(2))
-                }
-                guard !Task.isCancelled, !self.dirty, self.last == state else { return }
+                // Switch to the exact resolution now: what isn't drawn yet is stood in for by
+                // the level on screen, and sharpens tile by tile below.
                 self.refine = true
+                self.filling = true
                 canvas.needsDisplay = true
                 return
             }
+            self.filling = false
+            // Worker completion requests display. Never poll or draw Quartz tiles here.
+            if preview.fillMissing(self.frame(canvas, state)) || preview.incomplete { return }
             while !Task.isCancelled && !self.dirty && self.last == state &&
                   canvas.window?.occlusionState.contains(.visible) == true &&
                   preview.prefetch(self.frame(canvas, state)) {

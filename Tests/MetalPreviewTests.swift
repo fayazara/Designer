@@ -286,3 +286,61 @@ extension MetalPreviewTests {
         #expect(preview.photoUploads == 3)
     }
 }
+
+extension MetalPreviewTests {
+    @Test func backgroundTilesDiscardStaleEdits() async throws {
+        let preview = try #require(MetalPreview())
+        var doc = DesignDocument()
+        var node = Node(kind: .rectangle, name: "Blurred card", rect: CGRect(x: 8, y: 8, width: 180, height: 180))
+        node.layerBlur = Blur(radius: 12)
+        node.fills = [Paint(.black)]
+        doc.insert(node, parent: nil, pageIndex: 0)
+        var updates = 0
+        preview.onTileReady = { updates += 1 }
+        func waitForUpdate(_ count: Int) async throws {
+            for _ in 0..<500 where updates < count { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(updates == count)
+        }
+        _ = try render(preview, doc)
+        _ = try render(preview, doc)
+        #expect(preview.incomplete && preview.stats.rasterized == 0)
+        doc.nodes[node.id]?.fills = [Paint(RGBA(1, 0, 0))]
+        preview.invalidate([node.rect])
+        try await waitForUpdate(1)
+        #expect(preview.byteCount == 0)
+        _ = try render(preview, doc)
+        try await waitForUpdate(2)
+        let actual = try render(preview, doc)
+        #expect(!preview.incomplete && preview.stats.rasterized == 1)
+        #expect(actual[(80 * 256 + 80) * 4] == 0 && actual[(80 * 256 + 80) * 4 + 2] == 255)
+    }
+
+    @Test func alphaMaskAppliesOnceToOverlappingSiblings() throws {
+        var doc = DesignDocument()
+        let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
+        var mask = Node(kind: .rectangle, name: "Half", rect: rect)
+        mask.fills = [Paint(RGBA(0, 0, 0, 0.5))]
+        mask.isMask = true
+        mask.maskType = .alpha
+        doc.insert(mask, parent: nil, pageIndex: 0)
+        for _ in 0..<2 {
+            var card = Node(kind: .rectangle, name: "Black", rect: rect)
+            card.fills = [Paint(.black)]
+            doc.insert(card, parent: nil, pageIndex: 0)
+        }
+        let pixels = try render(try #require(MetalPreview()), doc)
+        #expect((126...129).contains(pixels[(64 * 256 + 64) * 4]))
+    }
+}
+
+extension MetalPreviewTests {
+    @Test func shadowSpreadDoesNotPaintTheOpaqueCaster() throws {
+        var doc = DesignDocument()
+        var card = Node(kind: .rectangle, name: "Paper", rect: CGRect(x: 40, y: 40, width: 80, height: 80))
+        card.fills = [Paint(.white)]
+        card.shadows = [Shadow(color: RGBA(0, 0, 0, 0.25), y: 0, blur: 0, spread: 8)]
+        doc.insert(card, parent: nil, pageIndex: 0)
+        let pixels = try render(try #require(MetalPreview()), doc)
+        #expect((189...193).contains(pixels[(80 * 256 + 36) * 4]))
+    }
+}

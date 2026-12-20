@@ -2,9 +2,11 @@ import AppKit
 
 /// Font resolution, attributed strings and measurement for text nodes, with small caches so
 /// the canvas never rebuilds fonts while panning.
-enum TextLayout {
-    private static var fontCache: [String: NSFont] = [:]
-    private static var measureCache: [String: CGSize] = [:]
+nonisolated enum TextLayout {
+    private static let fontLock = NSLock()
+    nonisolated(unsafe) private static var fontCache: [String: NSFont] = [:]
+    private static let measureCacheLock = NSLock()
+    nonisolated(unsafe) private static var measureCache: [String: CGSize] = [:]
 
     static let weights: [(Int, String)] = [
         (100, "Thin"), (200, "Extra Light"), (300, "Light"), (400, "Regular"), (500, "Medium"),
@@ -16,7 +18,16 @@ enum TextLayout {
     static func font(_ s: TextStyle, scale: CGFloat = 1) -> NSFont {
         let size = max(1, CGFloat(s.fontSize) * scale)
         let key = "\(s.fontFamily)|\(s.weight)|\(s.italic)|\(size)|\(s.openType.map { "\($0.hashValue)" } ?? "")"
-        if let f = fontCache[key] { return f }
+        if let f = fontLock.withLock({ fontCache[key] }) { return f }
+        // NSFontManager belongs to AppKit. Only a cold lookup needs the main thread.
+        if Thread.isMainThread {
+            let face: CTFont = MainActor.assumeIsolated { resolve(s, size: size, key: key) as CTFont }
+            return face as NSFont
+        }
+        return DispatchQueue.main.sync { resolve(s, size: size, key: key) }
+    }
+
+    @MainActor private static func resolve(_ s: TextStyle, size: CGFloat, key: String) -> NSFont {
         var font: NSFont
         if s.fontFamily == TextStyle.systemFamily {
             font = NSFont.systemFont(ofSize: size, weight: systemWeight(s.weight))
@@ -29,8 +40,10 @@ enum TextLayout {
             font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
         }
         if let features = s.openType, !features.isEmpty { font = applying(features, to: font) }
-        if fontCache.count > 512 { fontCache.removeAll() }
-        fontCache[key] = font
+        fontLock.withLock {
+            if fontCache.count > 512 { fontCache.removeAll() }
+            fontCache[key] = font
+        }
         return font
     }
 
@@ -171,6 +184,7 @@ enum TextLayout {
                 container.lineBreakMode = .byTruncatingTail
                 container.maximumNumberOfLines = max(0, maxLines)
             }
+            manager.backgroundLayoutEnabled = false
             manager.addTextContainer(container)
             storage.addLayoutManager(manager)
             manager.ensureLayout(for: container)
@@ -203,7 +217,7 @@ enum TextLayout {
     /// Size of `text`; `width` constrains wrapping for fixed-width text.
     static func measure(_ text: String, style: TextStyle, runs: [TextRun]? = nil, width: CGFloat?) -> CGSize {
         let key = "\(text.hashValue)|\(text.count)|\(style.hashValue)|\(width ?? -1)|\(runs.map { "\($0.hashValue)" } ?? "")"
-        if let s = measureCache[key] { return s }
+        if let s = measureCacheLock.withLock({ measureCache[key] }) { return s }
         var t = text.isEmpty ? " " : text
         if t.hasSuffix("\n") { t += " " }
         let hasLists = runs?.contains { $0.style.list != nil } ?? false
@@ -225,14 +239,17 @@ enum TextLayout {
             let height = style.lineHeight > 0 || runs?.isEmpty == false ? LineLayout(attr, width: width ?? ceil(r.width + 3)).height : r.height
             size = CGSize(width: width ?? ceil(r.width + 1), height: ceil(height))
         }
-        if measureCache.count > 4096 { measureCache.removeAll() }
-        measureCache[key] = size
+        measureCacheLock.withLock {
+            if measureCache.count > 4096 { measureCache.removeAll() }
+            measureCache[key] = size
+        }
         return size
     }
 
     /// Resizes a text node to fit its content.
     static func fit(_ n: inout Node) {
         guard n.kind == .text, let style = n.textStyle else { return }
+        if n.importedGlyphs?.matches(n) == true { return }
         let center = n.center
         let oldW = n.width, oldH = n.height
         let size = measure(n.text ?? "", style: style, runs: n.textRuns, width: style.sizing.wraps ? CGFloat(n.width) : nil)
@@ -255,7 +272,7 @@ enum TextLayout {
         }
     }
 
-    static var availableFamilies: [String] = {
+    @MainActor static var availableFamilies: [String] = {
         [TextStyle.systemFamily] + NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }
     }()
 }

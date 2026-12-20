@@ -228,3 +228,49 @@ extension PreviewBenchmark {
         }
     }
 }
+
+extension PreviewBenchmark {
+    /// A pinch zoom across a real heavy design (DESIGNER_BENCH_DOC, e.g. an imported Figma file),
+    /// frame by frame as the canvas drives it: every frame's main-thread time, with tiles drawn
+    /// in the frame (budget ∞) and with the canvas's moving budget (stand-ins while moving).
+    @Test func heavyDocumentZoom() throws {
+        guard let path = ProcessInfo.processInfo.environment["DESIGNER_BENCH_DOC"] else { return }
+        _ = NSApplication.shared
+        let doc = try JSONDecoder().decode(DesignDocument.self, from: try Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped))
+        let page = Int(ProcessInfo.processInfo.environment["DESIGNER_BENCH_PAGE"] ?? "0") ?? 0
+        let index = SceneIndex(doc, page: page), paths = PreviewPaths()
+        let area = doc.pages[page].rootIDs.reduce(CGRect.null) { $0.union(doc.visualBounds($1)) }
+        let viewport = CGSize(width: 2880, height: 1800)
+        let preview = try #require(MetalPreview())
+        for budget in [Double.infinity, Double.infinity, 0.006] {
+            preview.purge()
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Int(viewport.width), height: Int(viewport.height), mipmapped: false)
+            desc.usage = .renderTarget
+            let target = try #require(preview.device.makeTexture(descriptor: desc))
+            let fit = min(viewport.width / area.width, viewport.height / area.height)
+            func draw(_ ppp: CGFloat, settled: Bool, budget: Double) throws -> Double {
+                let center = CGPoint(x: area.midX, y: area.midY)
+                let frame = PreviewFrame(document: doc, page: page, index: index, paths: paths, hidden: nil, background: .white,
+                    origin: CGPoint(x: center.x - viewport.width / 2 / ppp, y: center.y - viewport.height / 2 / ppp),
+                    pixelsPerPoint: ppp, viewport: viewport)
+                let command = try #require(preview.queue.makeCommandBuffer())
+                let start = CACurrentMediaTime()
+                try #require(preview.encode(frame, into: target, command: command, settled: settled, budget: budget))
+                let elapsed = CACurrentMediaTime() - start
+                command.commit()
+                command.waitUntilCompleted()
+                return elapsed * 1000
+            }
+            _ = try draw(fit, settled: true, budget: .infinity)
+            // 90 frames: zoom in 16× and back out, like a long pinch.
+            var times: [Double] = []
+            for i in 0..<90 {
+                let t = Double(i < 45 ? i : 90 - i) / 45
+                times.append(try draw(fit * CGFloat(pow(16, t)), settled: false, budget: budget))
+            }
+            let sorted = times.sorted()
+            print(String(format: "heavy zoom budget %@: median %.1f ms, p95 %.1f ms, worst %.1f ms, frames over 16 ms: %d",
+                         budget.isInfinite ? "∞" : "6 ms", sorted[45], sorted[85], sorted[89], times.filter { $0 > 16 }.count))
+        }
+    }
+}

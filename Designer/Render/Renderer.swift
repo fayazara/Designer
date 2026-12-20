@@ -1,19 +1,41 @@
 import AppKit
 import CoreGraphics
+import ImageIO
 
 /// AppKit and Quartz share one evictable entry per asset. Charge by decoded
 /// dimensions, since a small compressed file can hold a very large bitmap.
-enum ImageCache {
+nonisolated enum ImageCache {
     struct Picture {
         let image: CGImage
         let size: CGSize
     }
 
     private final class Entry {
+        let lock = NSLock()
         let source: NSImage
+        @MainActor var displayImage: NSImage?
         var picture: Picture?
-        init(_ source: NSImage) { self.source = source }
+        let size: CGSize
+        let longest: Int
+        init(_ source: NSImage) {
+            self.source = source
+            size = source.size
+            longest = source.representations.map { max($0.pixelsWide, $0.pixelsHigh) }.max() ?? 0
+        }
     }
+
+    private final class Reduced {
+        let picture: Picture
+        init(_ picture: Picture) { self.picture = picture }
+    }
+
+    /// Smaller copies, by asset and longest side. Kept apart from the full pictures so they
+    /// survive those being evicted: a page of big pictures zoomed out needs only these.
+    private static let reduced: NSCache<NSString, Reduced> = {
+        let cache = NSCache<NSString, Reduced>()
+        cache.totalCostLimit = 256 * 1024 * 1024
+        return cache
+    }()
 
     private static let cache: NSCache<NSUUID, Entry> = {
         let cache = NSCache<NSUUID, Entry>()
@@ -22,7 +44,11 @@ enum ImageCache {
         return cache
     }()
 
-    static func remove(_ ref: UUID) { cache.removeObject(forKey: ref as NSUUID) }
+    static func remove(_ ref: UUID) {
+        cache.removeObject(forKey: ref as NSUUID)
+        // Reduced copies are keyed by side too; they go with the cache's own eviction, and a
+        // removed asset's id is never reused, so stale ones are only ever unreachable.
+    }
 
     private static func entry(_ ref: UUID?, in doc: DesignDocument) -> Entry? {
         guard let ref, let data = doc.assets[ref] else { return nil }
@@ -36,33 +62,69 @@ enum ImageCache {
 
     static func picture(_ ref: UUID?, in doc: DesignDocument) -> Picture? {
         guard let entry = entry(ref, in: doc) else { return nil }
+        entry.lock.lock()
+        defer { entry.lock.unlock() }
         if let picture = entry.picture { return picture }
         guard let cg = entry.source.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let picture = Picture(image: cg, size: entry.source.size)
+        let picture = Picture(image: cg, size: entry.size)
         entry.picture = picture
         return picture
     }
 
-    static func image(_ ref: UUID?, in doc: DesignDocument) -> NSImage? {
-        entry(ref, in: doc)?.source
+    /// The picture at no more than about twice `pixels` along its longest side. Zoomed out, a
+    /// 4000-pixel photo filling a 40-pixel spot is decoded and resampled on every tile drawn;
+    /// a reduced copy (made once per power of two) makes that nearly free.
+    static func picture(_ ref: UUID?, in doc: DesignDocument, pixels: CGFloat) -> Picture? {
+        guard let ref, let entry = entry(ref, in: doc) else { return nil }
+        // The header gives the size; only a full-size draw needs the full decode.
+        let longest = entry.longest
+        guard pixels.isFinite, pixels > 0 else { return picture(ref, in: doc) }
+        let side = max(64, 1 << Int(ceil(log2(Double(pixels)))))
+        guard side * 2 <= longest else { return picture(ref, in: doc) }
+        let key = "\(ref.uuidString)#\(side)" as NSString
+        if let hit = reduced.object(forKey: key) { return hit.picture }
+        guard let data = doc.assets[ref], let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceThumbnailMaxPixelSize: side,
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as CFDictionary) else { return picture(ref, in: doc) }
+        let picture = Picture(image: thumb, size: entry.size)
+        reduced.setObject(Reduced(picture), forKey: key, cost: thumb.width * thumb.height * 4)
+        return picture
+    }
+
+    /// The picture's size in points, from its header (no decode).
+    static func size(_ ref: UUID?, in doc: DesignDocument) -> CGSize? {
+        entry(ref, in: doc)?.size
+    }
+
+    @MainActor static func image(_ ref: UUID?, in doc: DesignDocument) -> NSImage? {
+        guard let entry = entry(ref, in: doc) else { return nil }
+        // Keep a stable UI object separate from the worker decoder.
+        if entry.displayImage == nil {
+            entry.displayImage = entry.lock.withLock { entry.source.copy() as? NSImage }
+        }
+        return entry.displayImage
     }
 }
 
 /// Paints document nodes into any CGContext whose user space is page space with y pointing down.
 /// The same code drives the canvas, raster export, PDF export and clipboard images.
-struct Renderer {
+nonisolated struct Renderer {
     let doc: DesignDocument
     var hidden: Set<UUID> = []
     /// Page-space rect; nodes entirely outside are skipped.
     var cull: CGRect?
     var index: SceneIndex?
+    var snapshot: SceneIndex.Snapshot?
     var paths: PreviewPaths?
     /// What blurs need to find the pixels beneath a layer; see `BlurOptions`.
     var blur = BlurOptions()
 
     func visible(_ ids: [UUID], parent: UUID?) -> [UUID] {
-        guard let cull, let index else { return ids }
-        return index.candidates(ids, parent: parent, in: cull)
+        guard let cull else { return ids }
+        return (snapshot ?? index?.snapshot)?.candidates(ids, parent: parent, in: cull) ?? ids
     }
 
     // Quartz shadows use base-space units. AppKit already applies the display's
@@ -109,9 +171,15 @@ struct Renderer {
         // but never the masks.
         let shown: Set<UUID>? = uniform && cull != nil ? Set(visible(ids, parent: parent)) : nil
         func reaches(_ box: CGRect) -> Bool { !box.isNull && (cull.map { box.intersects($0) } ?? true) }
-        if uniform {
+        // Apply a soft mask to the composited stack once. Clipping each child
+        // independently makes overlaps progressively more opaque.
+        if uniform || ids.allSatisfy({ doc.nodes[$0]?.parentID == parent }) {
             ctx.saveGState()
-            defer { ctx.restoreGState() }
+            var layers = 0
+            defer {
+                for _ in 0..<layers { ctx.endTransparencyLayer() }
+                ctx.restoreGState()
+            }
             for id in ids {
                 guard let n = doc.nodes[id] else { continue }
                 if n.isActiveMask {
@@ -119,6 +187,10 @@ struct Renderer {
                     // Nothing above an empty or off-screen mask can show.
                     guard reaches(clip.bounds) else { return }
                     clip.apply(to: ctx)
+                    if case .image = clip {
+                        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                        layers += 1
+                    }
                 } else if shown?.contains(id) ?? true {
                     draw(id, in: ctx)
                 }
@@ -379,7 +451,8 @@ struct Renderer {
         defer { ctx.restoreGState() }
         ctx.addPath(path)
         ctx.clip()
-        guard let base = ImageCache.picture(paint.imageRef, in: doc), let ref = paint.imageRef else {
+        // The size comes from the file's header; the pixels are decoded below, at the size shown.
+        guard let ref = paint.imageRef, let size = ImageCache.size(ref, in: doc) else {
             // The asset is missing or unreadable: show a neutral placeholder.
             ctx.setFillColor(CGColor(gray: 0.85, alpha: 1))
             ctx.fill(rect)
@@ -387,19 +460,20 @@ struct Renderer {
         }
         ctx.interpolationQuality = .high
         let turns = paint.rotationDegrees
-        let logical = turns == 90 || turns == 270 ? CGSize(width: base.size.height, height: base.size.width) : base.size
+        let logical = turns == 90 || turns == 270 ? CGSize(width: size.height, height: size.width) : size
         let layout = ImageFillLayout.layout(mode: paint.fillMode, imageSize: logical, in: rect, scale: paint.tileScale, crop: paint.imageCrop)
-        // Adjusted or turned pictures come from a cache, sized for what is shown.
-        var picture = base
-        if paint.needsProcessedImage {
-            let shown: CGSize
-            switch layout {
-            case .single(let r): shown = r.size
-            case .tiled(let size, _): shown = size
-            }
-            let pixels = max(shown.width, shown.height) * Self.scale(of: ctx)
-            picture = ImageAdjustCache.picture(ref, adjust: paint.adjustments, rotation: turns, pixels: pixels, in: doc) ?? base
+        // Adjusted or turned pictures come from a cache, sized for what is shown; plain ones
+        // from a reduced copy when shown much smaller than they are.
+        let shown: CGSize
+        switch layout {
+        case .single(let r): shown = r.size
+        case .tiled(let size, _): shown = size
         }
+        let pixels = max(shown.width, shown.height) * Self.scale(of: ctx)
+        let found = paint.needsProcessedImage
+            ? ImageAdjustCache.picture(ref, adjust: paint.adjustments, rotation: turns, pixels: pixels, in: doc)
+            : ImageCache.picture(ref, in: doc, pixels: pixels)
+        guard let picture = found ?? ImageCache.picture(ref, in: doc) else { return }
         let faded = paint.imageAlpha < 0.999
         if faded {
             // Composite with the layer's own alpha, then fade the picture inside it.
@@ -514,12 +588,18 @@ struct Renderer {
             let caster = s.caster(path)
             let box = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
             ctx.saveGState()
-            applyShadow(s, of: n, in: ctx)
+            // Keep the opaque caster outside the clip. Clipping it against its own
+            // antialiased edge leaves a dark hairline, or a black rim with spread.
+            let shift = box.width + reach
+            var displaced = s
+            displaced.x -= shift
+            applyShadow(displaced, of: n, in: ctx)
             if let mode = s.blendMode { ctx.setBlendMode(mode.cgBlendMode) }
             if s.isInner {
                 // Clip to the shape, then fill everything *outside* it so its shadow falls inward.
                 ctx.addPath(path)
                 ctx.clip()
+                ctx.translateBy(x: shift, y: 0)
                 ctx.addRect(box)
                 ctx.addPath(caster)
                 ctx.setFillColor(CGColor(gray: 0, alpha: 1))
@@ -530,6 +610,7 @@ struct Renderer {
                 ctx.addRect(box)
                 ctx.addPath(path)
                 ctx.clip(using: .evenOdd)
+                ctx.translateBy(x: shift, y: 0)
                 ctx.addPath(caster)
                 ctx.setFillColor(CGColor(gray: 0, alpha: 1))
                 ctx.fillPath()
@@ -542,7 +623,7 @@ struct Renderer {
 
     private func drawImage(_ n: Node, path: CGPath, in ctx: CGContext) {
         let rect = n.localRect
-        guard let image = ImageCache.image(n.imageRef, in: doc) else {
+        guard let size = ImageCache.size(n.imageRef, in: doc) else {
             ctx.addPath(path)
             ctx.setFillColor(CGColor(gray: 0.85, alpha: 1))
             ctx.fillPath()
@@ -551,21 +632,27 @@ struct Renderer {
         ctx.saveGState()
         ctx.addPath(path)
         ctx.clip()
-        let size = image.size
         let scale = max(rect.width / max(size.width, 1), rect.height / max(size.height, 1))
         let drawSize = CGSize(width: size.width * scale, height: size.height * scale)
         let drawRect = CGRect(x: rect.midX - drawSize.width / 2, y: rect.midY - drawSize.height / 2, width: drawSize.width, height: drawSize.height)
-        withAppKitContext(ctx) {
-            image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        // Shown much smaller than it is: draw a reduced copy rather than resampling it all.
+        let pixels = max(drawRect.width, drawRect.height) * Self.scale(of: ctx)
+        if let picture = ImageCache.picture(n.imageRef, in: doc, pixels: pixels) {
+            ctx.interpolationQuality = .high
+            Self.draw(picture.image, in: drawRect, ctx)
         }
         ctx.restoreGState()
     }
 
     private func drawText(_ n: Node, in ctx: CGContext) {
-        let style = n.textStyle ?? TextStyle()
         let width = TextLayout.layoutWidth(n)
         if let s = n.shadows.first(where: { $0.isEnabled && !$0.isInner }) {
             applyShadow(s, of: n, in: ctx)
+        }
+        if let saved = n.importedGlyphs, saved.matches(n) {
+            let path = saved.path()
+            for paint in n.fills where paint.isEnabled { fill(paint, path: path, rect: n.localRect, in: ctx) }
+            return
         }
         withAppKitContext(ctx) {
             // NSString drawing compresses custom line heights with baseline offsets, and knows

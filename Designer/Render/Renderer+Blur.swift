@@ -4,14 +4,14 @@ import Foundation
 
 /// Where a backdrop render stops. Painting everything beneath a layer means painting the
 /// scene in order until the layer comes up; the flag is shared by every copy of the renderer.
-final class BackdropStop {
+nonisolated final class BackdropStop {
     let id: UUID
     var reached = false
     init(_ id: UUID) { self.id = id }
 }
 
 /// What blur effects need from the surrounding render.
-struct BlurOptions {
+nonisolated struct BlurOptions {
     var previewBackdrops: PreviewBackdrops?
     /// What lies under the page: the canvas colour on screen, the chosen background of a JPEG
     /// export, white in a PDF or SVG. Nil is transparent, as in a PNG without a background.
@@ -30,7 +30,7 @@ struct BlurOptions {
 }
 
 /// A bitmap that covers a page rect at a known density, with the page → pixel transform set.
-struct EffectBitmap {
+nonisolated struct EffectBitmap {
     let ctx: CGContext
     let rect: CGRect
     let scale: CGFloat
@@ -41,7 +41,7 @@ struct EffectBitmap {
 /// A uniform blur suppresses fine detail. Once its deviation reaches ten pixels,
 /// keep its sampling grid fixed in page space across tiles and zoom levels.
 /// Cache small panels only, and keep huge surfaces local to the visible tile.
-final class PreviewBackdrops {
+nonisolated final class PreviewBackdrops {
     private var panels: [UUID: EffectBitmap] = [:]
     private var bytes = 0
 
@@ -65,7 +65,7 @@ final class PreviewBackdrops {
     }
 }
 
-extension Renderer {
+nonisolated extension Renderer {
     /// Bitmaps beyond this many pixels are rendered at a lower density. The blurs they carry
     /// are too soft to show the difference.
     private static let maxEffectPixels: CGFloat = 24_000_000
@@ -79,7 +79,7 @@ extension Renderer {
         // A tile needs only the layer's reach beyond itself, not the whole of a huge frame.
         if let cull { region = region.intersection(cull.insetBy(dx: -b.reach, dy: -b.reach)) }
         guard !region.isNull, region.width > 0, region.height > 0,
-              let bitmap = effectBitmap(covering: region, in: ctx) else { return }
+              let bitmap = effectBitmap(covering: region, in: ctx, scale: reducedScale(for: b, of: n, in: ctx)) else { return }
 
         var plain = n
         plain.layerBlur = nil
@@ -147,7 +147,7 @@ extension Renderer {
     func blurredBackdrop(of n: Node, _ b: Blur, visible: CGRect, in ctx: CGContext?, scale: CGFloat? = nil) -> EffectBitmap? {
         guard let roots = blur.roots else { return nil }
         let region = visible.insetBy(dx: -b.reach, dy: -b.reach)
-        guard let bitmap = effectBitmap(covering: region, in: ctx, scale: scale) else { return nil }
+        guard let bitmap = effectBitmap(covering: region, in: ctx, scale: scale ?? reducedScale(for: b, of: n, in: ctx)) else { return nil }
         if let base = blur.base {
             bitmap.ctx.setFillColor(base.cgColor)
             bitmap.ctx.fill(bitmap.rect)
@@ -159,6 +159,19 @@ extension Renderer {
         below.drawSiblings(roots, parent: nil, uniform: false, in: bitmap.ctx)
         Self.blur(bitmap, b, for: n)
         return bitmap
+    }
+
+    /// A wide blur keeps no fine detail, so it is drawn and blurred where its deviation is about
+    /// sixteen pixels, then scaled up: the same picture for a fraction of the work. A 200-point
+    /// blur on a Retina canvas otherwise filters a full-resolution bitmap hundreds of pixels wide
+    /// on every tile it touches. The layer itself stays at least 32 pixels across, so a small
+    /// shape under a huge blur keeps its weight. Nil keeps the destination's own resolution.
+    func reducedScale(for b: Blur, of n: Node, in ctx: CGContext?) -> CGFloat? {
+        guard blur.resolution == nil, let ctx else { return nil }
+        let density = Self.scale(of: ctx)
+        let sigma = CGFloat(min(b.radius, b.ramp?.endRadius ?? b.radius)) / 2
+        let scale = max(16 / max(sigma, 0.001), 32 / max(min(n.width, n.height), 1))
+        return scale < density * 0.75 ? scale : nil
     }
 
     // MARK: Bitmaps

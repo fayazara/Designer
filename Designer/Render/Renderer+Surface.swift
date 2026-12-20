@@ -119,7 +119,7 @@ nonisolated struct SplitMix64 {
 
 // MARK: - Noise drawing
 
-extension Renderer {
+nonisolated extension Renderer {
     /// Paints noise inside `path`. `ctx` is in the layer's own space, so the grain moves with
     /// the layer. `alpha` is the layer's own opacity where it is not applied by a group.
     func drawNoise(_ e: NoiseEffect, path: CGPath, alpha: CGFloat, in ctx: CGContext) {
@@ -150,7 +150,7 @@ extension Renderer {
 
 // MARK: - Texture
 
-extension Renderer {
+nonisolated extension Renderer {
     /// Roughens the layer: it is drawn into a bitmap, every pixel of which is then fetched from a
     /// nearby position chosen by a cached noise field (an approximation of Figma's Texture; the
     /// displacement runs on the CPU rather than through a Core Image filter, so the result is
@@ -224,7 +224,7 @@ extension Renderer {
 
 // MARK: - Blur dispatch and progressive blur
 
-extension Renderer {
+nonisolated extension Renderer {
     /// The most blur levels a progressive blur mixes. Cost is that many Gaussian blurs of the
     /// bitmap plus one pass per level, however far apart the two radii are.
     static let maxBlurLevels = 6

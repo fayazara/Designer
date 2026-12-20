@@ -517,6 +517,7 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var effectStyleID: UUID?
     /// Per-range overrides of `textStyle` (and the first fill's colour); see `TextRuns`.
     var textRuns: [TextRun]?
+    var importedGlyphs: ImportedGlyphs?
 
     var imageRef: UUID?
     var lockAspect = false
@@ -633,5 +634,37 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
         // A texture that isn't clipped to the shape roughens the edge outward.
         if let texture = activeTexture { outset += texture.reach }
         return outset
+    }
+}
+
+/// A missing font's saved appearance. Keep the editable string and style authoritative.
+/// Store the compact font-unit commands once per distinct glyph in this label.
+nonisolated struct ImportedGlyphs: Codable, Equatable, Sendable {
+    struct Glyph: Codable, Equatable, Sendable {
+        var index: Int
+        var origin: CGPoint
+        var size: Double
+    }
+    var text: String
+    var style: TextStyle
+    var size: CGSize
+    var commands: [Data] = []
+    var glyphs: [Glyph] = []
+
+    func matches(_ node: Node) -> Bool {
+        node.text == text && node.textStyle == style && node.textRuns == nil && node.rect.size == size
+    }
+
+    func path() -> CGPath {
+        let paths = commands.map { data in
+            FigGeometry.path(FigGeometry.contours(commands: data), evenOdd: false).map { ShapeGeometry.vector($0) }
+        }
+        let result = CGMutablePath()
+        for g in glyphs {
+            guard paths.indices.contains(g.index), let path = paths[g.index] else { continue }
+            let t = CGAffineTransform(translationX: g.origin.x, y: g.origin.y).scaledBy(x: g.size, y: -g.size)
+            result.addPath(path, transform: t)
+        }
+        return result
     }
 }

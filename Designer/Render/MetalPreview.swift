@@ -5,7 +5,7 @@ import os
 
 /// Page-space tiles stay anchored while the camera moves. Two extra texels per
 /// edge allow filtering across tile boundaries without seams during a pinch.
-struct PreviewTile: Hashable {
+nonisolated struct PreviewTile: Hashable, Sendable {
     static let side = 512
     static let border = 2
     static let pixels = side + 2 * border
@@ -73,6 +73,15 @@ final class MetalPreview {
     private var background: RGBA?
     private var page: UUID?
     private var hidden: UUID?
+    /// A low-resolution level covering the whole page (at most `overviewPixels` across), kept
+    /// until other levels have been evicted. It covers gaps while sharper tiles are drawn.
+    private var overview: CGFloat?
+    private var overviewArea: CGRect = .null
+    static let overviewPixels: CGFloat = 2048
+    /// How long a tile has recently taken to draw, in seconds: whether another fits a frame.
+    private var tileCost: Double = 0
+    /// The last frame left visible tiles undrawn; `fillMissing` draws them.
+    private(set) var incomplete = false
     var photoUploads: Int { shapes?.photos.uploads ?? 0 }
     var onPhotoReady: ((CGRect) -> Void)? {
         didSet { shapes?.photos.onReady = onPhotoReady }
@@ -101,29 +110,45 @@ final class MetalPreview {
     }
 
     func invalidate(_ regions: [CGRect]? = nil) {
-        if regions?.isEmpty != true { backdrops = PreviewBackdrops() }
+        guard regions?.isEmpty != true else { return }
+        revision &+= 1
+        backdrops = PreviewBackdrops()
         guard let regions, regions.count < 128 else {
             checkAssets = true
             cache.removeAll()
             byteCount = 0
+            overview = nil
             return
         }
-        guard !regions.isEmpty else { return }
         let dirty = cache.keys.filter { key in regions.contains { $0.intersects(key.padded) } }
         for key in dirty { remove(key) }
     }
 
-    // Prepare the next resolution a tile at a time while the previous level
-    // remains visible. Swap only once the full viewport is ready.
-    func prepareResolution(_ frame: PreviewFrame) -> Bool {
-        guard !frame.document.pages[frame.page].rootIDs.isEmpty, scale != frame.pixelsPerPoint else { return false }
-        let keys = PreviewTile.covering(frame.bounds, scale: frame.pixelsPerPoint)
-        guard keys.count * 2 * 1024 * 1024 < budget,
-              let key = keys.first(where: { cache[$0] == nil }) else { return false }
+    /// Draws one tile the last frame had to stand in for: the visible ones first, then the page
+    /// overview. False once there is nothing left to draw.
+    func fillMissing(_ frame: PreviewFrame) -> Bool {
+        guard !frame.document.pages[frame.page].rootIDs.isEmpty, let scale else { return false }
+        let visible = PreviewTile.covering(frame.bounds, scale: scale)
+        if visible.count * 2 * 1024 * 1024 < budget, let key = visible.first(where: { cache[$0] == nil }) {
+            return prepare(key, frame: frame)
+        }
+        guard let level = overview,
+              let key = PreviewTile.covering(overviewArea, scale: level).first(where: { cache[$0] == nil }) else { return false }
         return prepare(key, frame: frame)
     }
 
+    /// The overview level for this page: a power of two so its tiles are found again.
+    private func setUpOverview(_ frame: PreviewFrame) {
+        guard overview == nil else { return }
+        let roots = frame.document.pages[frame.page].rootIDs
+        let area = roots.reduce(CGRect.null) { $0.union(frame.document.visualBounds($1)) }
+        guard !area.isNull, area.width > 0 || area.height > 0 else { return }
+        overview = exp2(floor(log2(Self.overviewPixels / max(area.width, area.height, 1))))
+        overviewArea = area
+    }
+
     private func prepare(_ key: PreviewTile, frame: PreviewFrame) -> Bool {
+        if onTileReady != nil { return enqueue(key, frame: frame) }
         generation &+= 1
         guard let command = queue.makeCommandBuffer(), tile(key, frame: frame, command: command) != nil else { return false }
         command.addCompletedHandler { [weak self] completed in
@@ -147,13 +172,22 @@ final class MetalPreview {
         if let old = cache.removeValue(forKey: key) { byteCount -= old.texture.allocatedSize }
     }
 
+    /// Least recently used first; the overview only when nothing else is left to give up.
     private func trim() {
         guard byteCount > budget else { return }
-        for (key, _) in cache.sorted(by: { $0.value.lastUse < $1.value.lastUse }) {
+        let order = cache.sorted { ($0.key.scale == overview ? 1 : 0, $0.value.lastUse) < ($1.key.scale == overview ? 1 : 0, $1.value.lastUse) }
+        for (key, _) in order {
             if byteCount <= budget { break }
             remove(key)
             stats.evictions += 1
         }
+    }
+
+    private func makeTexture() -> MTLTexture? {
+        let size = PreviewTile.pixels
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size, height: size, mipmapped: false)
+        desc.usage = [.shaderRead, .renderTarget]
+        return device.makeTexture(descriptor: desc)
     }
 
     private func tile(_ key: PreviewTile, frame: PreviewFrame, command: MTLCommandBuffer) -> MTLTexture? {
@@ -162,15 +196,20 @@ final class MetalPreview {
             stats.hits += 1
             return entry.texture
         }
-        let size = PreviewTile.pixels
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: size, height: size, mipmapped: false)
-        desc.usage = [.shaderRead, .renderTarget]
-        guard let texture = device.makeTexture(descriptor: desc) else { return nil }
+        if onTileReady != nil && pending.count >= 3 { return nil }
+        guard let texture = makeTexture() else { return nil }
+        let start = CACurrentMediaTime()
+        // Rises at once, falls slowly: one expensive tile keeps the next ones out of moving frames.
+        defer { tileCost = max(CACurrentMediaTime() - start, tileCost * 0.7) }
         let ids = frame.index.candidates(frame.document.pages[frame.page].rootIDs, parent: nil, in: key.padded)
-        if shapes?.encode(ids, frame: frame, tile: key, target: texture, generation: generation, command: command) == true {
+        if shapes?.encode(ids, frame: frame, tile: key, target: texture, generation: generation, command: command, primitivesOnly: onTileReady != nil) == true {
             stats.native += 1
         } else {
-            guard rasterize(ids, frame: frame, key: key, into: texture) else { return nil }
+            if onTileReady != nil {
+                _ = enqueue(key, frame: frame, target: texture)
+                return nil
+            }
+            guard RasterJob(frame, key).draw(into: texture, paths: frame.paths, backdrops: backdrops) else { return nil }
             stats.rasterized += 1
         }
         cache[key] = Entry(texture: texture, lastUse: generation)
@@ -178,32 +217,89 @@ final class MetalPreview {
         return texture
     }
 
-    private func rasterize(_ ids: [UUID], frame: PreviewFrame, key: PreviewTile, into texture: MTLTexture) -> Bool {
-        let size = PreviewTile.pixels
-        guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
-        ctx.setFillColor(frame.background.cgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
-        ctx.translateBy(x: 0, y: CGFloat(size))
-        ctx.scaleBy(x: key.scale, y: -key.scale)
-        ctx.translateBy(x: -key.padded.minX, y: -key.padded.minY)
-        var renderer = Renderer(document: frame.document, shadowScale: key.scale)
-        renderer.index = frame.index
-        renderer.paths = frame.paths
-        renderer.cull = key.padded
-        renderer.blur = BlurOptions(previewBackdrops: backdrops, base: frame.background, roots: frame.document.pages[frame.page].rootIDs)
-        if let id = frame.hidden { renderer.hidden = [id] }
-        // Whole page, so a mask outside this tile still clips what is inside it.
-        renderer.drawPage(frame.page, in: ctx)
-        guard let data = ctx.data else { return false }
-        texture.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, withBytes: data, bytesPerRow: ctx.bytesPerRow)
+    /// Immutable scene data only. The editor's mutable paths, text layouts and backdrop
+    /// contexts never cross queues. A worker owns its texture until the upload completes.
+    private nonisolated struct RasterJob: Sendable {
+        let document: DesignDocument
+        let page: Int
+        let index: SceneIndex.Snapshot
+        let hidden: UUID?
+        let background: RGBA
+        let key: PreviewTile
+
+        @MainActor init(_ frame: PreviewFrame, _ key: PreviewTile) {
+            document = frame.document
+            page = frame.page
+            index = frame.index.snapshot
+            hidden = frame.hidden
+            background = frame.background
+            self.key = key
+        }
+
+        func draw(into texture: MTLTexture, paths: PreviewPaths, backdrops: PreviewBackdrops) -> Bool {
+            let size = PreviewTile.pixels
+            guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
+            ctx.setFillColor(background.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+            ctx.translateBy(x: 0, y: CGFloat(size))
+            ctx.scaleBy(x: key.scale, y: -key.scale)
+            ctx.translateBy(x: -key.padded.minX, y: -key.padded.minY)
+            var renderer = Renderer(document: document, shadowScale: key.scale)
+            renderer.snapshot = index
+            renderer.paths = paths
+            renderer.cull = key.padded
+            renderer.blur = BlurOptions(previewBackdrops: backdrops, base: background, roots: document.pages[page].rootIDs)
+            if let id = hidden { renderer.hidden = [id] }
+            // Whole page, so a mask outside this tile still clips what is inside it.
+            renderer.drawPage(page, in: ctx)
+            guard let data = ctx.data else { return false }
+            texture.replace(region: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0, withBytes: data, bytesPerRow: ctx.bytesPerRow)
+            return true
+        }
+    }
+
+    /// Limit outstanding work even across rapid edits. A stale completion frees its slot
+    /// and requests a new frame, but cannot repopulate a region that was invalidated.
+    private var pending = Set<PreviewTile>()
+    private var revision = 0
+    var onTileReady: (() -> Void)?
+    private static let workers = DispatchQueue(label: "Designer.tiles", qos: .userInitiated, attributes: .concurrent)
+
+    private func enqueue(_ key: PreviewTile, frame: PreviewFrame, target: MTLTexture? = nil) -> Bool {
+        guard pending.count < 3, !pending.contains(key), let texture = target ?? makeTexture() else { return false }
+        pending.insert(key)
+        let job = RasterJob(frame, key)
+        let version = revision
+        Self.workers.async { [weak self] in
+            let ok = autoreleasepool {
+                job.draw(into: texture, paths: PreviewPaths(), backdrops: PreviewBackdrops())
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pending.remove(key)
+                if ok && version == self.revision && self.cache[key] == nil {
+                    self.cache[key] = Entry(texture: texture, lastUse: self.generation)
+                    self.byteCount += texture.allocatedSize
+                    self.stats.rasterized += 1
+                    self.trim()
+                }
+                self.onTileReady?()
+            }
+        }
         return true
     }
 
     /// Keep the previous resolution during short zoom bursts. At rest every
     /// backing pixel maps to one tile texel, even at fractional document zoom.
-    func encode(_ frame: PreviewFrame, into target: MTLTexture, command: MTLCommandBuffer, settled: Bool) -> Bool {
+    ///
+    /// `budget` caps the seconds spent drawing new tiles. Tiles that don't fit are stood in for
+    /// by any cached level, stretched (the overview at worst), and `incomplete` asks the caller
+    /// to come back through `fillMissing`. Big documents stay fluid while zooming: like a
+    /// browser scaling an already-composited layer, the pixels move now and sharpen after.
+    func encode(_ frame: PreviewFrame, into target: MTLTexture, command: MTLCommandBuffer, settled: Bool,
+                budget seconds: Double = .infinity) -> Bool {
         os_signpost(.begin, log: Self.log, name: "Preview")
         defer { os_signpost(.end, log: Self.log, name: "Preview") }
         let pageID = frame.document.pages[frame.page].id
@@ -218,6 +314,7 @@ final class MetalPreview {
         // textures and skip building a viewport (and idle margin) of solid tiles.
         if frame.document.pages[frame.page].rootIDs.isEmpty {
             purge()
+            incomplete = false
             frame.paths.purge()
             scale = frame.pixelsPerPoint
             let pass = MTLRenderPassDescriptor()
@@ -247,16 +344,41 @@ final class MetalPreview {
         }
         let keys = PreviewTile.covering(frame.bounds, scale: scale!)
         guard !keys.isEmpty else { return false }
+        setUpOverview(frame)
         generation &+= 1
+        let start = CACurrentMediaTime()
         var tiles: [(PreviewTile, MTLTexture)] = []
+        var missing = false
         for key in keys {
-            guard let texture = tile(key, frame: frame, command: command) else { purge(); return false }
+            if cache[key] == nil, CACurrentMediaTime() - start + (onTileReady == nil ? tileCost : 0) > seconds {
+                missing = true
+                continue
+            }
+            if pending.contains(key) { missing = true; continue }
+            guard let texture = tile(key, frame: frame, command: command) else {
+                if onTileReady != nil { missing = true; continue }
+                purge()
+                return false
+            }
             tiles.append((key, texture))
+        }
+        incomplete = missing
+        if missing {
+            // Stand-ins beneath: every other cached level in view, farthest resolution first so
+            // the closest one wins. Tiles are opaque, so the current level covers them where drawn.
+            let view = frame.bounds
+            let current = scale!
+            let others = cache.filter { $0.key.scale != current && $0.key.rect.intersects(view) }
+                .sorted { abs(log2($0.key.scale / current)) > abs(log2($1.key.scale / current)) }
+            tiles = others.map { ($0.key, $0.value.texture) } + tiles
         }
         trim()
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .dontCare
+        // Stand-ins may not cover everything; what nothing covers shows the page background.
+        pass.colorAttachments[0].loadAction = missing ? .clear : .dontCare
+        let bg = frame.background
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(bg.r, bg.g, bg.b, bg.a)
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { purge(); return false }
         encoder.setRenderPipelineState(composite)

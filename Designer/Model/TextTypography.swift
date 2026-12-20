@@ -81,7 +81,7 @@ nonisolated struct OpenTypeFeatures: Codable, Hashable, Sendable {
     }
 }
 
-extension TextStyle {
+nonisolated extension TextStyle {
     var spacingBetweenParagraphs: Double { paragraphSpacing ?? 0 }
     var firstLineIndent: Double { paragraphIndent ?? 0 }
     var currentCase: TextCase { textCase ?? .original }
@@ -99,7 +99,7 @@ extension TextStyle {
     var usesLineLayout: Bool { lineHeight > 0 || usesTypeDetails }
 }
 
-extension Node {
+nonisolated extension Node {
     /// Text that must be laid out with TextKit: custom line height, paragraph options, lists
     /// (per-paragraph), truncation or a fixed box.
     var needsLineLayout: Bool {

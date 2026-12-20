@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// Angular and diamond gradients have no Quartz shading, so they are generated as a bitmap of the
 /// layer's local rect and drawn into it. The bitmap is cached per paint, rect and size bucket, so
 /// a frame costs one image draw; PDF embeds it and SVG export wraps it in a `<pattern>`.
-enum GradientRaster {
+nonisolated enum GradientRaster {
     /// A fixed-size ramp of the stops, premultiplied RGBA, so each pixel is a table lookup.
     static let lutSize = 1024
 
@@ -72,9 +72,11 @@ enum GradientRaster {
         return cache
     }()
 
-    private(set) static var hits = 0
-    private(set) static var misses = 0
-    static func resetCounters() { hits = 0; misses = 0 }
+    private static let counterLock = NSLock()
+    nonisolated(unsafe) private static var counts = (hits: 0, misses: 0)
+    static var hits: Int { counterLock.withLock { counts.hits } }
+    static var misses: Int { counterLock.withLock { counts.misses } }
+    static func resetCounters() { counterLock.withLock { counts = (0, 0) } }
     static func removeAll() { cache.removeAllObjects() }
 
     /// The longer side, in pixels, to generate for a layer shown at `pixels` on screen: a power of
@@ -94,8 +96,8 @@ enum GradientRaster {
         let key = Key(kind: paint.kind, stops: paint.sortedStops.map(StopKey.init), handles: paint.resolvedHandles(size: size),
                       width: w, height: h, rectWidth: size.width, rectHeight: size.height)
         let box = KeyBox(key)
-        if let hit = cache.object(forKey: box) { hits += 1; return hit }
-        misses += 1
+        if let hit = cache.object(forKey: box) { counterLock.withLock { counts.hits += 1 }; return hit }
+        counterLock.withLock { counts.misses += 1 }
         let px = pixels(paint, size: size, width: w, height: h)
         let data = px.withUnsafeBufferPointer { Data(buffer: $0) }
         guard let provider = CGDataProvider(data: data as CFData),

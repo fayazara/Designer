@@ -1,7 +1,8 @@
 import AppKit
 
-extension TextLayout {
-    private static var baselines: [String: Double] = [:]
+nonisolated extension TextLayout {
+    private static let baselinesLock = NSLock()
+    nonisolated(unsafe) private static var baselines: [String: Double] = [:]
 
     /// Distance from the top of a text layer to its first line's baseline (what Figma's
     /// "Align baselines" lines up). Independent of the layer's width.
@@ -9,7 +10,7 @@ extension TextLayout {
         let style = n.textStyle ?? TextStyle()
         let text = n.text ?? ""
         let key = "\(text.hashValue)|\(text.count)|\(style.hashValue)|\(n.textRuns.map { "\($0.hashValue)" } ?? "")"
-        if let v = baselines[key] { return v }
+        if let v = baselinesLock.withLock({ baselines[key] }) { return v }
         let attr = attributed(text.isEmpty ? " " : text, style: style, runs: n.textRuns, color: .black)
         let layout = LineLayout(attr, width: 1_000_000)
         let m = layout.manager
@@ -21,8 +22,10 @@ extension TextLayout {
             value = Double(font(style).ascender)
         }
         value = max(value, 0)
-        if baselines.count > 2048 { baselines.removeAll() }
-        baselines[key] = value
+        baselinesLock.withLock {
+            if baselines.count > 2048 { baselines.removeAll() }
+            baselines[key] = value
+        }
         return value
     }
 }

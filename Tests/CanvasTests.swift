@@ -44,7 +44,17 @@ struct CanvasTests {
             canvas.updateLayer()
             CATransaction.flush()
         }
-        display()
+        // Only compare cache statistics after visible worker jobs have been presented.
+        func displayCompleteFrame() async throws {
+            display()
+            let deadline = ContinuousClock.now + .seconds(5)
+            while canvas.surface.hasMissingTiles && .now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+                display()
+            }
+            try #require(!canvas.surface.hasMissingTiles)
+        }
+        try await displayCompleteFrame()
         try #require(canvas.surface.presenting)
         let initial = try #require(canvas.surface.statistics)
         let id = try #require(editor.document.nodes.values.first { $0.kind == .star }?.id)
@@ -58,7 +68,7 @@ struct CanvasTests {
         #expect(pan.hits > initial.hits)
         #expect(pan.submissions == initial.submissions + 1)
         editor.setPosition(x: 40, y: 40)
-        display()
+        try await displayCompleteFrame()
         let edit = try #require(canvas.surface.statistics)
         #expect(edit.native + edit.rasterized > pan.native + pan.rasterized)
         #expect(edit.hits > pan.hits)

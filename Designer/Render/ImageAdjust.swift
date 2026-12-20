@@ -2,7 +2,7 @@ import AppKit
 import CoreImage
 
 /// Applies `ImageAdjustments` and a quarter-turn to a bitmap with Core Image.
-enum ImageAdjuster {
+nonisolated enum ImageAdjuster {
     private static let context = CIContext(options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
         .outputColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -92,7 +92,7 @@ enum ImageAdjuster {
 /// Adjusted and rotated pictures for image fills, so a frame never re-filters the bitmap.
 /// Entries are keyed by asset, adjustments, rotation and a power-of-two size bucket, and charged
 /// by pixel count.
-enum ImageAdjustCache {
+nonisolated enum ImageAdjustCache {
     struct Key: Hashable {
         let asset: UUID
         let adjust: ImageAdjustments
@@ -120,9 +120,11 @@ enum ImageAdjustCache {
     }
 
     /// Cache hits and misses since launch (or `resetCounters()`), for tests.
-    private(set) static var hits = 0
-    private(set) static var misses = 0
-    static func resetCounters() { hits = 0; misses = 0 }
+    private static let counterLock = NSLock()
+    nonisolated(unsafe) private static var counts = (hits: 0, misses: 0)
+    static var hits: Int { counterLock.withLock { counts.hits } }
+    static var misses: Int { counterLock.withLock { counts.misses } }
+    static func resetCounters() { counterLock.withLock { counts = (0, 0) } }
     static func removeAll() { cache.removeAllObjects() }
 
     /// The smallest power of two ≥ `pixels`, within 256…`native`, so small zoom changes share an
@@ -136,12 +138,13 @@ enum ImageAdjustCache {
     /// The picture for an image fill, adjusted and rotated, large enough for `pixels` on screen.
     /// `size` stays in the unrotated picture's points, turned with it.
     static func picture(_ ref: UUID, adjust: ImageAdjustments, rotation: Int, pixels: CGFloat, in doc: DesignDocument) -> ImageCache.Picture? {
-        guard let base = ImageCache.picture(ref, in: doc) else { return nil }
+        // Start from a reduced copy when the picture is shown small: no full decode per size.
+        guard let base = ImageCache.picture(ref, in: doc, pixels: pixels) else { return nil }
         let native = max(base.image.width, base.image.height)
         let key = Key(asset: ref, adjust: adjust.clamped, rotation: ((rotation / 90) % 4 + 4) % 4 * 90, bucket: bucket(pixels: pixels, native: native))
         let box = KeyBox(key)
-        if let hit = cache.object(forKey: box) { hits += 1; return hit.picture }
-        misses += 1
+        if let hit = cache.object(forKey: box) { counterLock.withLock { counts.hits += 1 }; return hit.picture }
+        counterLock.withLock { counts.misses += 1 }
         guard let image = ImageAdjuster.apply(base.image, key.adjust, rotation: key.rotation, maxPixel: key.bucket) else { return nil }
         let turned = key.rotation == 90 || key.rotation == 270
         let size = turned ? CGSize(width: base.size.height, height: base.size.width) : base.size

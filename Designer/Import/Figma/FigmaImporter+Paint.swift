@@ -180,7 +180,10 @@ extension FigmaBuilder {
                 if blend != .normal { s.blendMode = blend }
                 n.shadows.append(s)
             case "FOREGROUND_BLUR":
-                n.layerBlur = blur(e, visible: visible)
+                // The three box passes in our uniform blur spread farther than Figma's
+                // foreground blur. Calibrated against exported, overlapping colour fields.
+                let effect = blur(e, visible: visible)
+                n.layerBlur = effect.isProgressive ? effect : effect.scaled(by: 0.82)
             case "BACKGROUND_BLUR":
                 n.backgroundBlur = blur(e, visible: visible)
             case "GLASS":
@@ -322,6 +325,25 @@ extension FigmaBuilder {
         n.textStyle = style
         n.fills = fills(f["fillPaints"])
         n.textRuns = runs(data, base: style, baseFill: n.fills.first, length: (n.text ?? "").utf16.count)
+        guard !TextLayoutFonts.families.contains(style.fontFamily), n.textRuns == nil,
+              !style.underline, style.strikethrough != true, !f.overridden.contains("textData"),
+              let text = n.text, !text.isEmpty, let glyphs = f["derivedTextData"]?["glyphs"]?.array,
+              !glyphs.isEmpty else { return }
+        var saved = ImportedGlyphs(text: text, style: style, size: n.rect.size)
+        var indices: [Int: Int] = [:]
+        for g in glyphs {
+            guard let key = g["commandsBlob"]?.int, let x = g["position"]?["x"]?.double,
+                  let y = g["position"]?["y"]?.double, let size = g["fontSize"]?.double,
+                  (g["rotation"]?.double ?? 0) == 0, size > 0 else { return }
+            let index = indices[key] ?? saved.commands.count
+            if indices[key] == nil {
+                guard let data = blob(g["commandsBlob"]) else { return }
+                indices[key] = index
+                saved.commands.append(data)
+            }
+            saved.glyphs.append(.init(index: index, origin: CGPoint(x: x, y: y), size: size))
+        }
+        n.importedGlyphs = saved
     }
 
     /// Figma keeps a style id per character and a table of what each id overrides.

@@ -142,7 +142,7 @@ final class MetalShapes {
     }
 
     func encode(_ ids: [UUID], frame: PreviewFrame, tile: PreviewTile, target: MTLTexture, generation: Int,
-                command: MTLCommandBuffer) -> Bool {
+                command: MTLCommandBuffer, primitivesOnly: Bool = false) -> Bool {
         // Masks clip with arbitrary outlines; leave such pages to Quartz.
         guard !frame.index.hasMasks else { return false }
         let scale = tile.scale
@@ -171,7 +171,7 @@ final class MetalShapes {
                 // A monochrome mask cannot represent color emoji, multi-paint text
                 // or the full range of font fallback. Keep those on AppKit.
                 if n.kind == .text {
-                    guard !n.hasColorRuns, paints.first?.kind == .solid, paints.first?.color.a == 1,
+                    guard n.importedGlyphs == nil, !n.hasColorRuns, paints.first?.kind == .solid, paints.first?.color.a == 1,
                           effects.count <= 1, effects.first?.isInner != true,
                           n.text?.unicodeScalars.allSatisfy({ $0.value < 0x2000 || $0.value == 0x2022 }) == true
                     else { return false }
@@ -189,6 +189,9 @@ final class MetalShapes {
                 let plainEllipse = n.kind == .ellipse && n.arc?.isFullEllipse ?? true
                 let primitive = (regular || n.kind == .image || n.kind == .rectangle || n.kind == .frame || plainEllipse) &&
                     n.cornerRadius == 0 && n.cornerRadii == nil && effects.isEmpty
+                // Complex masks use CPU drawing. On the live canvas let a tile worker
+                // handle them, keeping only direct GPU primitives on the UI thread.
+                if primitivesOnly && !primitive { return false }
                 let overhang = n.kind == .text ? n.maxFontSize * scale : 0
                 if !primitive && max(n.width, n.height) * scale < 64 && effects.isEmpty { return false }
                 let pad = primitive ? 0 : ceil((effects.map(\.blur).max() ?? 0) * 1.5 * scale + overhang) + 2

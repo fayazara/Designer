@@ -3,9 +3,9 @@ import CoreGraphics
 
 /// Broad phase shared by picking and tile rendering. Buckets store sibling indices,
 /// so queries always preserve painter's order, including inside frames.
-final class SceneIndex {
-    private struct Cell: Hashable { let x, y: Int }
-    private final class Grid {
+nonisolated final class SceneIndex {
+    fileprivate struct Cell: Hashable { let x, y: Int }
+    fileprivate struct Grid: Sendable {
         let span: CGFloat
         init(_ ids: [UUID], doc: DesignDocument) {
             // Dense icon sheets need much smaller cells than artboard layouts.
@@ -27,7 +27,7 @@ final class SceneIndex {
             return result
         }
 
-        func update(_ n: Node, at i: Int) {
+        mutating func update(_ n: Node, at i: Int) {
             for cell in membership.removeValue(forKey: i) ?? [] {
                 cells[cell]?.remove(i)
                 if cells[cell]?.isEmpty == true { cells[cell] = nil }
@@ -59,8 +59,7 @@ final class SceneIndex {
 
     init(_ doc: DesignDocument, page: Int) {
         func build(_ ids: [UUID], parent: UUID?) {
-            let grid = ids.count >= 64 ? Grid(ids, doc: doc) : nil
-            grids[parent] = grid
+            var grid = ids.count >= 64 ? Grid(ids, doc: doc) : nil
             for (i, id) in ids.enumerated() {
                 guard let n = doc.nodes[id] else { continue }
                 if parent == nil && n.kind == .frame { frames.append(id) }
@@ -68,16 +67,27 @@ final class SceneIndex {
                 grid?.update(n, at: i)
                 if !n.childIDs.isEmpty { build(n.childIDs, parent: id) }
             }
+            grids[parent] = grid
         }
         build(doc.pages[page].rootIDs, parent: nil)
     }
 
     func update(_ ids: [UUID], in doc: DesignDocument) {
         for id in ids {
-            guard let node = doc.nodes[id], let grid = grids[node.parentID], let i = grid.order[id] else { continue }
-            grid.update(node, at: i)
+            guard let node = doc.nodes[id], let i = grids[node.parentID]?.order[id] else { continue }
+            grids[node.parentID]?.update(node, at: i)
         }
     }
+
+    // Arrays, sets and dictionaries stay shared until an edit changes a grid.
+    struct Snapshot: Sendable {
+        fileprivate let grids: [UUID?: Grid]
+        func candidates(_ ids: [UUID], parent: UUID?, in rect: CGRect) -> [UUID] {
+            grids[parent]?.query(ids, rect) ?? ids
+        }
+    }
+
+    var snapshot: Snapshot { Snapshot(grids: grids) }
 
     func candidates(_ ids: [UUID], parent: UUID?, in rect: CGRect) -> [UUID] {
         grids[parent]?.query(ids, rect) ?? ids
@@ -92,7 +102,7 @@ extension Node {
 }
 
 /// The key includes only geometry, so a translation or paint edit reuses the path.
-final class PreviewPaths {
+nonisolated final class PreviewPaths {
     private struct Entry {
         let source: Node
         let path: CGPath

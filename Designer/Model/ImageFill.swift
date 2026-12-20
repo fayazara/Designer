@@ -71,8 +71,8 @@ nonisolated enum ImageFillLayout: Equatable {
 }
 
 extension Paint {
-    var fillMode: ImageFillMode { imageMode ?? .fill }
-    var tileScale: Double { imageScale ?? 1 }
+    nonisolated var fillMode: ImageFillMode { imageMode ?? .fill }
+    nonisolated var tileScale: Double { imageScale ?? 1 }
 
     /// An image fill for an asset already stored in the document.
     static func image(_ ref: UUID, mode: ImageFillMode = .fill) -> Paint {
@@ -94,7 +94,7 @@ extension Node {
     }
 
     /// True for a layer that currently clips the siblings above it.
-    var isActiveMask: Bool { isMask == true && isVisible }
+    nonisolated var isActiveMask: Bool { isMask == true && isVisible }
 }
 
 extension DesignDocument {
