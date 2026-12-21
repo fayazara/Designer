@@ -27,5 +27,27 @@
       Newest release goes on top.
     -->
 
+    <item>
+      <title>Version 0.1.0</title>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>27.2</sparkle:minimumSystemVersion>
+      <pubDate>Mon, 21 Dec 2026 04:51:55 +0000</pubDate>
+      <description><![CDATA[
+        <h2>What's New in 0.1.0</h2>
+        <ul>
+          <li>Create and edit designs with frames, shapes, text, images, masks, and blend modes.</li>
+          <li>Import Figma .fig files as editable designs.</li>
+          <li>Browse previews of your designs in the Home window and save your work as .design packages.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/fayazara/Designer/releases/download/v0.1.0/Designer.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="vF/lPam8eNMWoG2HZg6raS82qD6NAh1qSUtENHVnQUCVFFS5/2bCw1wjbgHPwo8g5SzPYtm7VuJ/sGDhxUCSBg=="
+        length="8482887"
+      />
+    </item>
+
   </channel>
 </rss>
