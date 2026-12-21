@@ -28,6 +28,26 @@
     -->
 
     <item>
+      <title>Version 0.1.1</title>
+      <sparkle:version>3</sparkle:version>
+      <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>27.2</sparkle:minimumSystemVersion>
+      <pubDate>Mon, 21 Dec 2026 05:05:41 +0000</pubDate>
+      <description><![CDATA[
+        <h2>What's New in 0.1.1</h2>
+        <ul>
+          <li>Fixed a brief flash of the whole canvas when you start editing text.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/fayazara/Designer/releases/download/v0.1.1/Designer.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="w/h9dQxP2tfnyslGNMAlfWp9z4OYZEmwyaB1nGoHBL+8PjFXeCItw0j+S6SY8MFaYIEvYE7golW5ysAVC+ajAw=="
+        length="8482634"
+      />
+    </item>
+
+    <item>
       <title>Version 0.1.0</title>
       <sparkle:version>2</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
