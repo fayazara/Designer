@@ -352,7 +352,7 @@ extension MetalPreviewTests {
 }
 
 extension MetalPreviewTests {
-    @Test func liftingAndDroppingKeepNeighbourTilesVisible() async throws {
+    @Test func dragAndInlineEditingKeepNeighbourTilesVisible() async throws {
         let preview = try #require(MetalPreview())
         var doc = DesignDocument()
         // Four tiles with a seam through the dragged layer. The blur forces
@@ -369,10 +369,10 @@ extension MetalPreviewTests {
         var updates = 0
         preview.onTileReady = { updates += 1 }
 
-        func settle(_ lifted: Set<UUID>, holding previous: [UInt8]? = nil) async throws -> [UInt8] {
+        func settle(_ lifted: Set<UUID>, hidden: UUID? = nil, holding previous: [UInt8]? = nil) async throws -> [UInt8] {
             for _ in 0..<12 {
                 let count = updates
-                let pixels = try render(preview, doc, side: 640, lifted: lifted)
+                let pixels = try render(preview, doc, side: 640, hidden: hidden, lifted: lifted)
                 if !preview.incomplete {
                     #expect(!preview.holdingPreviousFrame)
                     return pixels
@@ -399,6 +399,13 @@ extension MetalPreviewTests {
         preview.invalidate()
         let dropped = try await settle([], holding: lifted)
         #expect(dropped[destination] == 0 && dropped[source] == lifted[source])
+
+        // The inline editor takes over drawing one node, then returns it.
+        // Changing hidden alone must preserve the last complete canvas both ways.
+        let editing = try await settle([], hidden: item.id, holding: dropped)
+        #expect(editing[destination] > 100)
+        let committed = try await settle([], holding: editing)
+        #expect(committed == dropped)
 
         // Never carry a previous page into a cold page or resurrect a purged texture.
         doc.pages[0].id = UUID()

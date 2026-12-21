@@ -324,8 +324,11 @@ final class MetalPreview {
         defer { os_signpost(.end, log: Self.log, name: "Preview") }
         let pageID = frame.document.pages[frame.page].id
         if page != pageID { shapes?.photos.purge() }
-        if page != pageID || frame.background != background || frame.hidden != hidden {
-            discardDisplay()
+        let sceneChanged = page != pageID || frame.background != background
+        if sceneChanged || frame.hidden != hidden {
+            // Inline text editing changes which layer the canvas draws. Keep the
+            // current page visible until the replacement tiles are ready.
+            if sceneChanged { discardDisplay() }
             invalidate()
             page = pageID
             background = frame.background
