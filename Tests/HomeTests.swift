@@ -29,7 +29,6 @@ struct HomeTests {
         }
 
         func item(_ name: String) throws -> DesignsLibrary.Item { try #require(library.items.first { $0.name == name }) }
-        func project(_ name: String) throws -> DesignsLibrary.Project { try #require(library.projects.first { $0.name == name }) }
         deinit { try? FileManager.default.removeItem(at: root) }
     }
 
@@ -52,60 +51,47 @@ struct HomeTests {
 
     // MARK: Folder
 
-    @Test func foldersAreProjects() async throws {
+    @Test func everyDesignIsListedNewestFirst() async throws {
         let place = try Place()
         try place.add("Loose.design", age: 50)
         try place.add("Work/Landing.design", age: 10)
         try place.add("Work/Old/Archive.design", age: 90)
-        try FileManager.default.createDirectory(at: place.designs.appending(path: "Empty"), withIntermediateDirectories: true)
-        let exports = place.designs.appending(path: "Exports")
-        try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
-        try Data([1]).write(to: exports.appending(path: "a.png"))
+        try Data([1]).write(to: place.designs.appending(path: "a.png"))
         await place.library.refresh()
         #expect(place.library.items.map(\.name) == ["Landing", "Loose", "Archive"])
-        #expect(place.library.items.map(\.projectName) == ["Work", "", "Work"])
-        // A folder of pictures is not a project; an empty one is.
-        #expect(place.library.projects.map(\.name) == ["Empty", "Work"])
-        #expect(try place.project("Work").designs.map(\.name) == ["Landing", "Archive"])
     }
 
-    @Test func designsMoveBetweenProjects() async throws {
+    @Test func renamingKeepsTheFrameItWasLeftAt() async throws {
         let place = try Place()
-        let url = try place.add("Card.design")
-        try place.add("Shop/Card.design")
-        await place.library.refresh()
-        let loose = try #require(place.library.items.first { $0.project == nil })
-        place.recents.record(.init(frame: UUID(), name: "A", page: "P", path: url.path, edited: Date()), image: nil)
-        #expect(place.library.move([loose.url], to: try place.project("Shop")))
-        await place.library.refresh()
-        // Nothing is overwritten.
-        #expect(try Set(place.project("Shop").designs.map(\.name)) == ["Card", "Card 2"])
-        #expect(place.recents.entries.map(\.path) == [place.designs.appending(path: "Shop/Card 2.design").path])
-        // Moving it where it is does nothing.
-        #expect(!place.library.move([try place.item("Card 2").url], to: try place.project("Shop")))
-        #expect(place.library.move([try place.item("Card 2").url], to: nil))
-        await place.library.refresh()
-        #expect(try place.item("Card 2").project == nil)
-    }
-
-    @Test func projectsAreMadeAndRenamed() async throws {
-        let place = try Place()
-        let made = try #require(place.library.newProject(named: " Web/Site "))
-        #expect(made.name == "Web-Site")
-        #expect(place.library.newProject(named: "Web-Site")?.name == "Web-Site 2")
-        #expect(place.library.newProject(named: " .. ") == nil)
-        let url = try place.add("Web-Site/Home.design")
+        let url = try place.add("Work/Card.design")
+        try place.add("Work/Shop.design", age: 5)
         await place.library.refresh()
         place.recents.record(.init(frame: UUID(), name: "A", page: "P", path: url.path, edited: Date()), image: nil)
-        let renamed = try #require(place.library.rename(try place.project("Web-Site"), to: "web-site"))
-        #expect(renamed.name == "web-site")
-        #expect(place.library.rename(renamed, to: "Shop")?.name == "Shop")
+        place.library.rename(try place.item("Card"), to: " Shop ")
         await place.library.refresh()
-        #expect(place.library.projects.map(\.name) == ["Shop", "Web-Site 2"])
-        #expect(place.recents.resolved(in: place.library.items).map(\.item.projectName) == ["Shop"])
+        // Nothing is overwritten, and it stays in its folder.
+        #expect(Set(place.library.items.map(\.name)) == ["Shop", "Shop 2"])
+        let renamed = try place.item("Shop 2")
+        #expect(renamed.url.path == place.designs.appending(path: "Work/Shop 2.design").path)
+        #expect(place.recents.byDesign(place.library.items)[renamed.url]?.map(\.name) == ["A"])
+        place.library.rename(renamed, to: " .. ")
+        await place.library.refresh()
+        #expect(try place.item("Shop 2") == renamed)
     }
 
-    @Test func theWatcherSeesInsideProjects() async throws {
+    @Test func designsAreGroupedByDay() throws {
+        let now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 1)))
+        func design(_ hours: Double) -> HomeDesign {
+            HomeDesign(item: .init(url: URL(filePath: "/\(hours).design"), name: "\(hours)", modified: now.addingTimeInterval(-hours * 3600)))
+        }
+        let designs = [0.5, 3, 4, 30, 24 * 40, 24 * 400].map(design)
+        let headings = HomeDate.headings(designs, now: now)
+        #expect(designs.map { headings[$0.id] } == ["Today", "Yesterday", nil, "Earlier in December", "November", "November 2025"])
+        #expect(HomeDate.ago(now.addingTimeInterval(-3 * 3600), now: now) == "3h ago")
+        #expect(HomeDate.ago(now.addingTimeInterval(-10 * 3600), now: now) == "Yesterday")
+    }
+
+    @Test func theWatcherSeesInsideFolders() async throws {
         let place = try Place()
         try place.add("Work/One.design")
         var bursts = 0
@@ -124,13 +110,13 @@ struct HomeTests {
         let place = try Place()
         let url = try place.add("A.design", document([CGRect(x: 0, y: 0, width: 800, height: 500)]).doc, age: 100)
         await place.library.refresh()
-        let first = try #require(await place.library.cover(try place.item("A")))
-        #expect(first.width == 720 && first.height == 450)
+        let first = try #require(await place.library.cover(try place.item("A"), .tile))
+        #expect(first.width == 560 && first.height == 350)
         #expect(pixel(first, 0.5, 0.5).r > 0.9 && pixel(first, 0.5, 0.5).g < 0.3)
         try FileManager.default.removeItem(at: url)
         try place.add("A.design", document([CGRect(x: 0, y: 0, width: 800, height: 500)], color: RGBA(hex: "0000FF")!).doc)
         await place.library.refresh()
-        let second = try #require(await place.library.cover(try place.item("A")))
+        let second = try #require(await place.library.cover(try place.item("A"), .tile))
         #expect(pixel(second, 0.5, 0.5).b > 0.9)
 
         // Room for two: going through ten keeps no more than that.
@@ -140,34 +126,50 @@ struct HomeTests {
             let url = try place.add("Many/\(i).design", document([CGRect(x: 0, y: 0, width: 400, height: 250)]).doc)
             paths.append(url.path)
             let key = DesignCovers.Key(path: url.path, modified: Date(timeIntervalSince1970: 1))
-            let made = await small.cover(key) { nil }
+            let made = await small.cover(key, .tile) { nil }
             #expect(made != nil)
         }
-        #expect(paths.filter { small.recent($0) != nil }.count <= 2)
+        #expect(paths.filter { small.recent($0, .tile) != nil }.count <= 2)
     }
 
-    @Test func picturesShowScreensFromTheTopAndSmallThingsWhole() throws {
+    @Test func picturesAreTheFrameAndNothingElse() throws {
         // Red above, blue below the first screenful.
-        var (doc, ids) = document([CGRect(x: 100, y: 100, width: 400, height: 4000), CGRect(x: 5000, y: 0, width: 24, height: 24)])
-        var low = Node(kind: .rectangle, name: "Low", rect: CGRect(x: 0, y: 1000, width: 400, height: 3000))
+        var (doc, ids) = document([CGRect(x: 100, y: 100, width: 400, height: 4000), CGRect(x: 5000, y: 0, width: 24, height: 24), CGRect(x: 6000, y: 0, width: 300, height: 600)])
+        var low = Node(kind: .rectangle, name: "Low", rect: CGRect(x: 100, y: 1200, width: 400, height: 2800))
         low.fills = [Paint(RGBA(hex: "0000FF")!)]
         doc.insert(low, parent: ids[0], pageIndex: 0)
         let tall = try #require(DesignPicture.frame(ids[0], on: doc.pages[0], in: doc))
-        #expect(tall.width == 1120 && tall.height == 700)
-        for y in [0.02, 0.5, 0.98] { #expect(pixel(tall, 0.5, y).r > 0.9 && pixel(tall, 0.5, y).b < 0.3) }
+        #expect(tall.height == 1400 && abs(CGFloat(tall.height) / CGFloat(tall.width) - DesignPicture.tallest) < 0.01)
+        for y in [0.01, 0.5, 0.98] { #expect(pixel(tall, 0.5, y).r > 0.9 && pixel(tall, 0.5, y).b < 0.3) }
         let icon = try #require(DesignPicture.frame(ids[1], on: doc.pages[0], in: doc))
-        #expect(pixel(icon, 0.5, 0.5).g < 0.3)
-        #expect(pixel(icon, 0.05, 0.5).g > 0.9)
+        #expect(icon.width == icon.height && icon.width == 960)
+        for at in [0.02, 0.98] { #expect(pixel(icon, at, at).g < 0.3) }
+        // Round corners stay clear, also in the file.
+        doc.nodes[ids[2]]?.cornerRadius = 60
+        let phone = try #require(DesignPicture.frame(ids[2], on: doc.pages[0], in: doc))
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).heic")
+        defer { try? FileManager.default.removeItem(at: url) }
+        DesignPicture.write(phone, to: url)
+        let read = try #require(DesignPicture.read(url, .tile))
+        #expect(read.width == 280 && read.height == 560)
+        let bitmap = NSBitmapImageRep(cgImage: read)
+        #expect(try #require(bitmap.colorAt(x: 1, y: 1)).alphaComponent < 0.1)
+        #expect(try #require(bitmap.colorAt(x: 140, y: 280)).alphaComponent > 0.9)
+        // Without a fill, it is seen on its page.
+        doc.nodes[ids[2]]?.fills = []
+        #expect(pixel(try #require(DesignPicture.frame(ids[2], on: doc.pages[0], in: doc)), 0.5, 0.5).g > 0.9)
     }
 
-    @Test func aBusyPageIsShownByItsFirstFrame() throws {
-        let many = document((0..<200).map { CGRect(x: CGFloat($0 % 20) * 900, y: CGFloat($0 / 20) * 600, width: 800, height: 500) }).doc
+    @Test func aDesignIsShownByItsFirstProperFrame() throws {
+        let many = document([CGRect(x: 0, y: -900, width: 210, height: 210)] + (0..<200).map { CGRect(x: CGFloat($0 % 20) * 900, y: CGFloat($0 / 20) * 600, width: 800, height: 500) }).doc
         let image = try #require(DesignPicture.cover(of: many))
-        // One frame from edge to edge, not two hundred specks on the page's grey.
-        for (x, y) in [(0.02, 0.02), (0.5, 0.5), (0.98, 0.98)] { #expect(pixel(image, x, y).g < 0.3) }
-        let few = document([CGRect(x: 0, y: 0, width: 400, height: 400), CGRect(x: 600, y: 0, width: 400, height: 400)]).doc
-        #expect(pixel(try #require(DesignPicture.cover(of: few)), 0.5, 0.5).g > 0.9)
-        #expect(DesignPicture.cover(of: DesignDocument()) != nil)
+        #expect(image.width == 1400 && image.height == 875)
+        #expect(pixel(image, 0.02, 0.02).g < 0.3)
+        // Only small things: all of them together.
+        let icons = document([CGRect(x: 0, y: 0, width: 24, height: 24), CGRect(x: 48, y: 0, width: 24, height: 24)]).doc
+        let both = try #require(DesignPicture.cover(of: icons))
+        #expect(pixel(both, 0.5, 0.5).g > 0.9 && pixel(both, 0.2, 0.5).g < 0.3 && pixel(both, 0.8, 0.5).g < 0.3)
+        #expect(DesignPicture.cover(of: DesignDocument()) == nil)
     }
 
     // MARK: Recent frames
@@ -195,25 +197,30 @@ struct HomeTests {
         for i in 0..<30 {
             place.recents.record(.init(frame: UUID(), name: "\(i)", page: "P", path: url.path, edited: Date(timeIntervalSinceNow: Double(i) - 100)), image: nil)
         }
-        #expect(place.recents.entries.count == RecentFrames.limit)
-        #expect(place.recents.entries.first?.name == "29")
+        #expect(place.recents.entries.map(\.name) == ["29", "28", "27", "26"])
 
         // Noted while quitting, so without a picture: drawn when Home asks.
         place.recents.record(.init(frame: made.ids[0], name: "Real", page: "P", path: url.path, edited: Date()), image: nil)
         let again = RecentFrames(folder: place.recents.folder)
-        let found = try #require(again.resolved(in: place.library.items).first)
-        #expect(found.entry.name == "Real" && found.entry.picture == nil)
-        let drawn = await again.image(found.entry, of: found.item)
-        #expect(drawn != nil)
+        let item = try place.item("A")
+        let entry = try #require(again.byDesign(place.library.items)[item.url]?.first)
+        #expect(entry.name == "Real" && entry.picture == nil)
+        #expect(await again.image(entry, of: item, .tile) != nil)
         #expect(again.entries.first?.picture != nil)
 
         // Moved in the Finder.
         try FileManager.default.moveItem(at: url, to: place.designs.appending(path: "A.design"))
         await place.library.refresh()
-        #expect(again.resolved(in: place.library.items).first?.item.project == nil)
-        #expect(!again.resolved(in: place.library.items).isEmpty)
+        #expect(again.byDesign(place.library.items)[try place.item("A").url]?.count == 4)
+        // Only the real frame is in the design.
+        again.keep(only: { made.doc.nodes.contains($0) }, in: url)
+        #expect(again.entries.map(\.name) == ["Real"])
         again.forget(url)
         #expect(again.entries.isEmpty)
+        for i in 0..<700 {
+            again.record(.init(frame: UUID(), name: "", page: "", path: "/\(i).design", edited: Date(timeIntervalSinceNow: Double(i))), image: nil)
+        }
+        #expect(again.entries.count == RecentFrames.limit)
     }
 
     // MARK: Deep designs

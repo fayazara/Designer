@@ -12,19 +12,19 @@ enum FigmaImport {
     private static var tail: Task<Void, Never>?
 
     /// File ▸ Import Figma File…
-    static func chooseAndOpen(into project: URL? = nil) {
+    static func chooseAndOpen() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [contentType]
         panel.allowsMultipleSelection = true
         panel.message = "Choose a Figma file saved with File ▸ Save local copy…"
         panel.prompt = "Import"
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls { open(url, into: project) }
+        for url in panel.urls { open(url) }
     }
 
     /// Converts `url` off the main thread, saves the design next to the others and opens it.
     /// `progress` reports start and finish to whoever asked (an editor shows a notice).
-    static func open(_ url: URL, into project: URL? = nil, progress: ((String?) -> Void)? = nil) {
+    static func open(_ url: URL, progress: ((String?) -> Void)? = nil) {
         let key = url.standardizedFileURL
         let library = DesignsLibrary.shared
         guard library.enqueueImport(key) else { return }
@@ -38,7 +38,7 @@ enum FigmaImport {
             let name = url.deletingPathExtension().lastPathComponent
             progress?("Importing \(url.lastPathComponent)…")
             do {
-                let target = DesignsFolder.freeURL(named: name, in: project)
+                let target = DesignsFolder.freeURL(named: name)
                 library.updateImport(key, phase: .importing, target: target)
                 let prepared = try await Task.detached(priority: .userInitiated) {
                     let scoped = url.startAccessingSecurityScopedResource()

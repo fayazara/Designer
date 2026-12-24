@@ -1,272 +1,333 @@
 import SwiftUI
 
-/// Home's picture shape: rounded, with a hairline that keeps light pictures off a light window.
-struct HomeTile<Content: View>: View {
+/// A design as Home shows it: with the frames last worked on in it.
+struct HomeDesign: Identifiable {
+    let item: DesignsLibrary.Item
+    /// Newest first; empty when it hasn't been edited here.
+    var frames: [RecentFrames.Entry] = []
+    var id: URL { item.url }
+}
+
+// MARK: - Pictures
+
+/// The ground pictures lie on: the export sheet's stage.
+struct HomeStage<Content: View>: View {
+    var radius: CGFloat = DS.radiusLG
     var isSelected = false
-    var radius: CGFloat = 12
+    var isHovered = false
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        Color(nsColor: .quaternarySystemFill)
-            .aspectRatio(DesignPicture.aspect, contentMode: .fit)
+        shape.fill(isHovered ? DS.fieldFillHover : DS.fieldFill)
             .overlay { content() }
             .clipShape(shape)
-            .overlay { shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 1) }
             .overlay {
-                // Drawn 4pt outside the tile (2pt ring, 2pt gap) without changing the layout, with a
-                // radius that stays concentric with the tile's corners.
-                if isSelected {
-                    RoundedRectangle(cornerRadius: radius + 4, style: .continuous)
-                        .strokeBorder(Color.accentColor, lineWidth: 2)
-                        .padding(-4)
-                }
+                shape.strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.07), lineWidth: isSelected ? 2 : 1)
             }
+            .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }
 
-/// A picture filling whatever space it gets.
-struct FillPicture: View {
-    let image: CGImage?
+/// The frame a design was left at, or its cover: whole, and centred on whatever it lies on.
+struct HomePicture: View {
+    let design: HomeDesign
+    var frame: RecentFrames.Entry?
+    var size = DesignPicture.Size.tile
+    @State private var image: CGImage?
+
+    private struct Key: Hashable { var cover: DesignCovers.Key?, picture: UUID?, frame: String? }
+    /// A frame's picture doesn't change when its design is saved again.
+    private var key: Key { frame.map { Key(cover: nil, picture: $0.picture, frame: $0.id) } ?? Key(cover: design.item.key) }
+
+    private func known(_ size: DesignPicture.Size) -> CGImage? {
+        frame.map { RecentFrames.shared.cached($0, size) } ?? DesignsLibrary.shared.recentCover(design.item, size)
+    }
 
     var body: some View {
-        Color.clear.overlay {
-            if let image {
-                Image(decorative: image, scale: 2)
+        GeometryReader { space in
+            // The last one seen, or a smaller one, stays up while a better one is on its way.
+            if let image = image ?? known(size) ?? known(.tile) {
+                let fit = Self.fit(CGSize(width: image.width, height: image.height), in: space.size, size)
+                Image(decorative: image, scale: 1)
                     .resizable()
                     .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
+                    .clipShape(RoundedRectangle(cornerRadius: size == .large ? 6 : fit.height < 60 ? 2 : 3, style: .continuous))
+                    // A hairline that follows the frame's own corners, for white on near-white.
+                    .shadow(color: .black.opacity(0.22), radius: 0.5)
+                    .frame(width: fit.width, height: fit.height)
+                    .position(x: space.size.width / 2, y: space.size.height / 2)
                     .transition(.opacity)
             }
         }
-        .clipped()
-    }
-}
-
-/// The cover of a design, asked for when it comes on screen.
-struct DesignCover: View {
-    let item: DesignsLibrary.Item
-    @State private var image: CGImage?
-
-    var body: some View {
-        // The last one seen stays up while a newer one is drawn, so nothing flashes.
-        FillPicture(image: image ?? DesignsLibrary.shared.recentCover(item))
-            .task(id: item.key) {
-                let new = await DesignsLibrary.shared.cover(item)
-                guard !Task.isCancelled, let new else { return }
-                withAnimation(.easeOut(duration: 0.15)) { image = new }
-            }
-    }
-}
-
-struct FrameCover: View {
-    let entry: RecentFrames.Entry
-    let item: DesignsLibrary.Item
-    @State private var image: CGImage?
-
-    var body: some View {
-        FillPicture(image: image ?? RecentFrames.shared.cached(entry))
-            .task(id: entry) {
-                let new = await RecentFrames.shared.image(entry, of: item)
-                guard !Task.isCancelled, let new else { return }
-                withAnimation(.easeOut(duration: 0.15)) { image = new }
-            }
-    }
-}
-
-/// The lines under a tile.
-struct HomeCaption: View {
-    let title: String
-    let detail: Text
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            detail
-                .font(.system(size: 11.5))
-                .foregroundStyle(DS.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
+        .task(id: key) {
+            let new = if let frame { await RecentFrames.shared.image(frame, of: design.item, size) }
+                      else { await DesignsLibrary.shared.cover(design.item, size) }
+            guard !Task.isCancelled, let new else { return }
+            withAnimation(.easeOut(duration: known(.tile) == nil ? 0.15 : 0)) { image = new }
         }
-        .padding(.horizontal, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityHidden(true)
+    }
+
+    /// Wide, tall and square pictures get about the same weight, not the same width.
+    static func fit(_ picture: CGSize, in space: CGSize, _ size: DesignPicture.Size) -> CGSize {
+        guard picture.width > 0, picture.height > 0, space.width > 0, space.height > 0 else { return .zero }
+        let ratio = picture.width / picture.height
+        var height: CGFloat
+        if size == .large {
+            height = min(space.height - 64, 760, min(space.width - 72, 960) / ratio)
+        } else {
+            height = min(space.height * 0.78, space.width * 0.8 / ratio)
+            if ratio > 0.8, ratio < 1.25 { height = min(height, space.height * 0.67) }
+        }
+        height = max(1, height)
+        return CGSize(width: max(1, height * ratio), height: height)
     }
 }
 
-/// A design: its cover, its name, and when it was last edited.
-struct DesignCard: View {
-    let item: DesignsLibrary.Item
-    var isSelected = false
-    var showsProject = true
-    let origin: ZoomOrigin
+// MARK: - Words
+
+/// "Header 22 · 4m ago", or who is at work in it.
+struct HomeDetail: View {
+    let design: HomeDesign
+    var frame: RecentFrames.Entry?
+    var showsDate = true
 
     var body: some View {
-        let library = DesignsLibrary.shared
-        VStack(alignment: .leading, spacing: 9) {
-            HomeTile(isSelected: isSelected) {
-                DesignCover(item: item)
-                    .overlay(alignment: .bottomLeading) {
-                        if let agent = library.agents[item.url.path] { AgentBadge(name: agent).padding(8) }
-                    }
-                    .overlay { if library.opening == item.url { OpeningVeil() } }
+        TimelineView(.everyMinute) { context in
+            HStack(spacing: 5) {
+                if DesignsLibrary.shared.opening == design.id {
+                    Text("Opening…")
+                } else if let agent = DesignsLibrary.shared.agents[design.item.url.path] {
+                    AgentLogo(agent: agent, size: 11)
+                    Text("\(agent) is editing")
+                } else {
+                    let ago = HomeDate.ago(design.item.modified, now: context.date)
+                    let parts = [frame?.name, showsDate ? ago : nil].compactMap(\.self)
+                    if !parts.isEmpty { Text(parts.joined(separator: " · ")) }
+                }
             }
-            .background(ZoomAnchor(origin: origin))
-            TimelineView(.everyMinute) { context in
-                HomeCaption(title: item.name, detail: Text(verbatim: HomeDate.edited(item.modified, now: context.date)
-                    + (showsProject && item.project != nil ? "  ·  \(item.projectName)" : "")))
+        }
+        .font(.system(size: 12).monospacedDigit())
+        .foregroundStyle(DS.secondary)
+        .lineLimit(1)
+        .truncationMode(.middle)
+    }
+}
+
+enum HomeDate {
+    /// "Just now", "3m ago", "2h ago", "Yesterday", then a date.
+    static func ago(_ date: Date, now: Date) -> String {
+        let seconds = now.timeIntervalSince(date)
+        switch seconds {
+        case ..<60: return "Just now"
+        case ..<3600: return "\(Int(seconds / 60))m ago"
+        case ..<86_400 where Calendar.current.isDate(date, inSameDayAs: now) || seconds < 6 * 3600: return "\(Int(seconds / 3600))h ago"
+        default: return isYesterday(date, now) ? "Yesterday" : day(date, now: now)
+        }
+    }
+
+    static func day(_ date: Date, now: Date) -> String {
+        date.formatted(Calendar.current.isDate(date, equalTo: now, toGranularity: .year)
+            ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
+    }
+
+    private static func isYesterday(_ date: Date, _ now: Date) -> Bool {
+        Calendar.current.date(byAdding: .day, value: -1, to: now).map { Calendar.current.isDate(date, inSameDayAs: $0) } ?? false
+    }
+
+    /// "Today", "Yesterday", "Earlier in December", "November", "August 2025".
+    static func period(_ date: Date, now: Date) -> String {
+        let calendar = Calendar.current
+        if date > now || calendar.isDate(date, inSameDayAs: now) { return "Today" }
+        if isYesterday(date, now) { return "Yesterday" }
+        if calendar.isDate(date, equalTo: now, toGranularity: .month) { return "Earlier in " + date.formatted(.dateTime.month(.wide)) }
+        return date.formatted(calendar.isDate(date, equalTo: now, toGranularity: .year) ? .dateTime.month(.wide) : .dateTime.month(.wide).year())
+    }
+
+    /// Those titles, by the first of the designs under each. The designs come newest first.
+    static func headings(_ designs: [HomeDesign], now: Date = Date()) -> [URL: String] {
+        var titles: [URL: String] = [:], last = ""
+        for design in designs {
+            let title = period(design.item.modified, now: now)
+            if title != last { titles[design.id] = title }
+            last = title
+        }
+        return titles
+    }
+}
+
+// MARK: - Grid
+
+struct DesignCard: View {
+    let design: HomeDesign
+    let isSelected: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HomeStage(isSelected: isSelected, isHovered: hovering) {
+                HomePicture(design: design, frame: design.frames.first)
+            }
+            .aspectRatio(4 / 3, contentMode: .fit)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(design.item.name).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                HomeDetail(design: design, frame: design.frames.first)
             }
         }
         .contentShape(Rectangle())
-        .help(item.url.path)
+        .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
-/// Shows when a design takes long enough to open that a click could seem lost.
-struct OpeningVeil: View {
-    @State private var isLate = false
-
-    var body: some View {
-        ZStack {
-            if isLate {
-                Rectangle().fill(.ultraThinMaterial)
-                ProgressView().controlSize(.small)
-            }
-        }
-        .task {
-            try? await Task.sleep(for: .milliseconds(300))
-            withAnimation(.easeOut(duration: 0.15)) { isLate = !Task.isCancelled }
-        }
-    }
-}
-
-struct AgentBadge: View {
-    let name: String
-
-    var body: some View {
-        HStack(spacing: 5) {
-            AgentLogo(agent: name, size: 12)
-            Text("\(name) is editing").font(.system(size: 11, weight: .medium))
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 22)
-        .background(.regularMaterial, in: Capsule())
-    }
-}
-
-/// A project: its three latest designs side by side.
-struct ProjectCard: View {
-    let project: DesignsLibrary.Project
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HomeTile {
-                GeometryReader { space in
-                    let gap: CGFloat = 2, designs = Array(project.designs.prefix(3))
-                    let wide = designs.count == 3 ? (space.size.width - gap) * 0.64 : (space.size.width - gap) / 2
-                    switch designs.count {
-                    case 0:
-                        Image(icon: "folder")
-                            .font(.system(size: 26, weight: .light))
-                            .foregroundStyle(DS.tertiary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    case 1:
-                        DesignCover(item: designs[0])
-                    default:
-                        HStack(spacing: gap) {
-                            DesignCover(item: designs[0]).frame(width: wide)
-                            VStack(spacing: gap) { ForEach(designs.dropFirst()) { DesignCover(item: $0) } }
-                        }
-                    }
-                }
-            }
-            TimelineView(.everyMinute) { context in
-                HomeCaption(title: project.name, detail: detail(now: context.date))
-            }
-        }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-
-    private func detail(now: Date) -> Text {
-        guard let last = project.designs.first else { return Text("No designs yet") }
-        return Text("^[\(project.designs.count) design](inflect: true)  ·  \(HomeDate.ago(last.modified, now: now))")
-    }
-}
-
-enum HomeDate {
-    static func edited(_ date: Date, now: Date) -> String { "Edited " + ago(date, now: now) }
-
-    /// "just now", "3m ago", "2h ago", "yesterday", then a date.
-    static func ago(_ date: Date, now: Date) -> String {
-        let seconds = now.timeIntervalSince(date)
-        switch seconds {
-        case ..<60: return "just now"
-        case ..<3600: return "\(Int(seconds / 60))m ago"
-        case ..<86_400: return "\(Int(seconds / 3600))h ago"
-        default:
-            if Calendar.current.isDateInYesterday(date) { return "yesterday" }
-            if seconds < 7 * 86_400 { return "\(Int(seconds / 86_400))d ago" }
-            let sameYear = Calendar.current.isDate(date, equalTo: now, toGranularity: .year)
-            return date.formatted(sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
-        }
-    }
-
-    enum Period: String, CaseIterable, Identifiable {
-        case week = "This week", month = "This month", quarter = "Last three months", older = "Older"
-        var id: String { rawValue }
-    }
-
-    /// Items by how long ago they were edited, leaving out periods without any.
-    static func periods(_ items: [DesignsLibrary.Item], now: Date = Date()) -> [(period: Period, items: [DesignsLibrary.Item])] {
-        let groups = Dictionary(grouping: items) { item -> Period in
-            switch now.timeIntervalSince(item.modified) / 86_400 {
-            case ..<7: .week
-            case ..<30: .month
-            case ..<91: .quarter
-            default: .older
-            }
-        }
-        return Period.allCases.compactMap { p in groups[p].map { (p, $0) } }
-    }
-}
-
-/// A quiet dot display in the same footprint as a finished preview. Only the
-/// active job animates, so a batch of queued designs costs no animation frames.
+/// A Figma file on its way in. Only the active job animates, so a batch of queued ones costs
+/// no animation frames.
 struct ImportCard: View {
     let job: DesignsLibrary.ImportJob
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let paused = reduceMotion || job.phase == .queued
-        VStack(alignment: .leading, spacing: 9) {
-            Color(white: colorScheme == .dark ? 22 / 255 : 248 / 255)
-                .aspectRatio(16 / 10, contentMode: .fit)
-                .overlay {
-                    ImportSweep(paused: paused)
-                        .opacity(job.phase == .queued ? 0.45 : 1)
-                }
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(job.name)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(job.phase.rawValue)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(DS.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HomeStage {
+                ImportSweep(paused: reduceMotion || job.phase == .queued).opacity(job.phase == .queued ? 0.45 : 1)
             }
-            .padding(.horizontal, 2)
+            .aspectRatio(4 / 3, contentMode: .fit)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(job.name).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Text(job.phase.rawValue).font(.system(size: 12)).foregroundStyle(DS.secondary)
+            }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(job.name)
-        .accessibilityValue(job.phase.rawValue)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Rows
+
+/// A name in the list beside the preview.
+struct DesignListRow: View {
+    let design: HomeDesign
+    let isSelected: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: DS.md) {
+            Text(design.item.name).font(.system(size: 13, weight: isSelected ? .medium : .regular)).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            if let agent = DesignsLibrary.shared.agents[design.item.url.path] {
+                AgentLogo(agent: agent, size: 12).help("\(agent) is editing")
+            } else {
+                TimelineView(.everyMinute) { context in
+                    Text(HomeDate.ago(design.item.modified, now: context.date).replacingOccurrences(of: " ago", with: ""))
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(isSelected ? DS.secondary : DS.tertiary)
+                        .fixedSize()
+                }
+            }
+        }
+        .padding(.horizontal, DS.md)
+        .frame(height: 32)
+        .rowFill(selected: isSelected, hovering: hovering)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// A line of the index: a small picture, two lines of words, and something at the end.
+struct IndexRow<Picture: View, Detail: View>: View {
+    let title: String
+    var date: Date?
+    /// Under a heading with the day.
+    var isGrouped = false
+    var isSelected = false
+    @ViewBuilder var picture: () -> Picture
+    @ViewBuilder var detail: () -> Detail
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            HomeStage(radius: DS.radiusMD) { picture() }.frame(width: 64, height: 48)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                detail()
+            }
+            Spacer(minLength: DS.lg)
+            if let date {
+                TimelineView(.everyMinute) { context in
+                    let ago = HomeDate.ago(date, now: context.date)
+                    Text(isGrouped && ago == "Yesterday" ? date.formatted(date: .omitted, time: .shortened) : ago)
+                }
+                .font(.system(size: 12).monospacedDigit()).foregroundStyle(DS.tertiary).fixedSize()
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, DS.md)
+        .background(RoundedRectangle(cornerRadius: DS.radiusLG, style: .continuous)
+            .fill(isSelected ? Color.accentColor.opacity(0.14) : hovering ? Color.primary.opacity(0.04) : .clear))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+// MARK: - Toolbar
+
+enum HomeLayout: String, CaseIterable {
+    case grid, preview, index
+
+    var title: String {
+        switch self {
+        case .grid: "Grid"
+        case .preview: "List and Preview"
+        case .index: "Index"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .grid: "square.grid.2x2"
+        case .preview: "sidebar.squares.leading"
+        case .index: "list.bullet.rectangle"
+        }
+    }
+}
+
+/// The export sheet's sliding picker, with icons.
+struct HomeLayoutPicker: View {
+    @Binding var layout: HomeLayout
+    @Namespace private var thumb
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(HomeLayout.allCases, id: \.self) { choice in
+                let isOn = choice == layout
+                Button { withAnimation(.snappy(duration: 0.22)) { layout = choice } } label: {
+                    Image(icon: choice.icon)
+                        .font(.system(size: 13))
+                        .foregroundStyle(isOn ? Color.primary : DS.secondary)
+                        .frame(width: 32, height: 26)
+                        .background {
+                            if isOn {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(DS.panel)
+                                    .shadow(color: .black.opacity(0.1), radius: 1.5, y: 0.5)
+                                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
+                                    .matchedGeometryEffect(id: "thumb", in: thumb)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(choice.title)
+                .accessibilityLabel(choice.title)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(DS.fieldFill))
     }
 }

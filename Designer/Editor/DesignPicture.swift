@@ -1,78 +1,67 @@
 import AppKit
 import CryptoKit
+import UniformTypeIdentifiers
 
-/// The pictures Home is made of. All share one shape, so frames of any size line up.
+/// The pictures Home is made of: a frame, whole and with nothing around it, in its own shape.
 nonisolated enum DesignPicture {
-    static let aspect: CGFloat = 16 / 10
-    /// A design's card at 2×.
-    static let coverSize = CGSize(width: 720, height: 450)
-    /// A frame large enough for the top of Home at 2×.
-    static let frameSize = CGSize(width: 1120, height: 700)
+    /// How large a picture is needed, by its longer side in pixels. Files hold the large one.
+    enum Size: Int { case tile = 560, large = 1400 }
+
+    /// A page much taller than this is shown from its top: whole, it would be a sliver.
+    static let tallest: CGFloat = 2.4
 
     // MARK: Drawing
 
-    /// What stands for a whole design: the first page that has something on it. A few layers are
-    /// shown together. Where that would make specks of them, the first proper frame stands in.
-    static func cover(of doc: DesignDocument, size: CGSize = coverSize) -> CGImage? {
-        func shown(_ page: Page) -> [UUID] { page.rootIDs.filter { doc.nodes.isVisible($0) == true } }
-        guard let page = doc.pages.first(where: { !shown($0).isEmpty }) ?? doc.pages.first else { return nil }
-        let ids = shown(page)
-        let frames = ids.compactMap { id -> (id: UUID, rect: CGRect)? in
-            guard doc.nodes.kind(of: id) == .frame, let n = doc.nodes[id], isScreen(n.aabb) else { return nil }
-            return (id, n.aabb)
-        }
-        if ids.count == 1, let only = frames.first { return frame(only.id, on: page, in: doc, size: size) }
-        let box = Exporter.bounds(ids, in: doc)
-        if let box, !frames.isEmpty {
-            let scale = fit(box, in: size)
-            let widest = frames.map { max($0.rect.width, $0.rect.height) * scale }.max() ?? 0
-            if widest < size.width * 0.2 {
+    /// What stands for a design no one has edited here yet: its first proper frame, or all of the
+    /// first page's layers if it has none. Nil if there is nothing in it.
+    static func cover(of doc: DesignDocument) -> CGImage? {
+        for page in doc.pages {
+            let ids = page.rootIDs.filter { doc.nodes.isVisible($0) == true }
+            if ids.isEmpty { continue }
+            let frames = ids.compactMap { id -> (id: UUID, rect: CGRect)? in
+                guard doc.nodes.kind(of: id) == .frame, let rect = doc.nodes[id]?.aabb,
+                      min(rect.width, rect.height) >= 200, rect.width / rect.height < 4 else { return nil }
+                return (id, rect)
+            }
+            if !frames.isEmpty {
+                // Not a label or a divider that happens to come first.
                 let areas = frames.map { $0.rect.width * $0.rect.height }.sorted()
-                let usual = areas[areas.count / 2]
-                let proper = frames.filter { $0.rect.width * $0.rect.height >= usual / 2 }
-                if let first = FrameOrder.readingOrder(proper).first { return frame(first, on: page, in: doc, size: size) }
+                let proper = frames.filter { $0.rect.width * $0.rect.height >= areas[areas.count / 2] / 2 }
+                if let first = FrameOrder.readingOrder(proper).first { return frame(first, on: page, in: doc) }
+            }
+            if let box = Exporter.bounds(ids, in: doc), box.width > 0 || box.height > 0 {
+                let margin = max(box.width, box.height) * 0.08
+                return paint(ids, showing: box.insetBy(dx: -margin, dy: -margin), onPage: true, page, in: doc)
             }
         }
-        return paint(ids, showing: box, scale: box.map { fit($0, in: size) } ?? 1, fromTop: false, on: page, in: doc, size: size)
+        return nil
     }
 
-    /// One frame. A screen fills the picture, from its top; anything small or very long is shown
-    /// whole on the page's colour.
-    static func frame(_ id: UUID, on page: Page, in doc: DesignDocument, size: CGSize = frameSize) -> CGImage? {
-        guard let rect = doc.nodes[id]?.aabb, rect.width > 0, rect.height > 0 else { return nil }
-        if isScreen(rect) {
-            let scale = max(size.width / rect.width, size.height / rect.height)
-            // The tile has corners of its own.
-            var doc = doc
-            doc.nodes[id]?.cornerRadius = 0
-            doc.nodes[id]?.cornerRadii = nil
-            return paint([id], showing: rect, scale: scale, fromTop: true, on: page, in: doc, size: size)
-        }
-        return paint([id], showing: rect, scale: min(fit(rect, in: size), 12), fromTop: false, on: page, in: doc, size: size)
+    static func frame(_ id: UUID, on page: Page, in doc: DesignDocument) -> CGImage? {
+        guard let node = doc.nodes[id] else { return nil }
+        var rect = node.aabb
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        rect.size.height = min(rect.height, rect.width * tallest)
+        // What has no ground of its own is seen on the page.
+        return paint([id], showing: rect, onPage: !node.fills.contains(where: \.isEnabled), page, in: doc)
     }
 
-    private static func isScreen(_ r: CGRect) -> Bool { min(r.width, r.height) >= 200 && r.width / r.height < 2.7 }
-
-    private static func fit(_ r: CGRect, in size: CGSize) -> CGFloat {
-        guard r.width > 0, r.height > 0 else { return 1 }
-        return min(size.width * 0.8 / r.width, size.height * 0.8 / r.height)
-    }
-
-    private static func paint(_ ids: [UUID], showing rect: CGRect?, scale: CGFloat, fromTop: Bool, on page: Page,
-                              in doc: DesignDocument, size: CGSize) -> CGImage? {
-        guard let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+    private static func paint(_ ids: [UUID], showing area: CGRect, onPage: Bool, _ page: Page, in doc: DesignDocument) -> CGImage? {
+        // Small things are drawn larger: they are vectors.
+        let scale = min(CGFloat(Size.large.rawValue) / max(area.width, area.height), 40)
+        let width = max(1, Int((area.width * scale).rounded())), height = max(1, Int((area.height * scale).rounded()))
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
-        ctx.fill(CGRect(origin: .zero, size: size))
-        ctx.setFillColor(page.background.cgColor)
-        ctx.fill(CGRect(origin: .zero, size: size))
-        guard let rect, scale > 0 else { return ctx.makeImage() }
-        let width = size.width / scale, height = size.height / scale
-        let area = CGRect(x: rect.midX - width / 2, y: fromTop ? rect.minY : rect.midY - height / 2, width: width, height: height)
+        if onPage {
+            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.setFillColor(page.background.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
         ctx.interpolationQuality = .high
-        ctx.translateBy(x: 0, y: size.height)
-        ctx.scaleBy(x: scale, y: -scale)
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: CGFloat(width) / area.width, y: -CGFloat(height) / area.height)
         ctx.translateBy(x: -area.minX, y: -area.minY)
         RenderStack.run {
             autoreleasepool {
@@ -88,15 +77,49 @@ nonisolated enum DesignPicture {
 
     // MARK: Files
 
-    static func read(_ url: URL) -> CGImage? {
+    /// Decodes no more than the size asked for.
+    static func read(_ url: URL, _ size: Size) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: size.rawValue,
+        ] as CFDictionary)
     }
 
+    /// HEIC: a tenth of a PNG, and it keeps round corners clear.
     static func write(_ image: CGImage, to url: URL) {
-        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? png.write(to: url, options: .atomic)
+        let data = NSMutableData()
+        guard let target = CGImageDestinationCreateWithData(data, UTType.heic.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        if CGImageDestinationFinalize(target) { try? (data as Data).write(to: url, options: .atomic) }
+    }
+}
+
+/// Pictures in memory, only about as many as fit on a few screens.
+final class PictureMemory {
+    private final class Entry {
+        let version: AnyHashable
+        let image: CGImage?
+        init(_ version: AnyHashable, _ image: CGImage?) { self.version = version; self.image = image }
+    }
+    private let cache = NSCache<NSString, Entry>()
+
+    init(limit: Int = 64 << 20) { cache.totalCostLimit = limit }
+
+    private func key(_ id: String, _ size: DesignPicture.Size) -> NSString { "\(size.rawValue)|\(id)" as NSString }
+
+    /// Outer nil: not known. Inner nil: known to have no picture.
+    func get(_ id: String, _ size: DesignPicture.Size, version: AnyHashable) -> CGImage?? {
+        guard let entry = cache.object(forKey: key(id, size)), entry.version == version else { return nil }
+        return .some(entry.image)
+    }
+
+    /// Whatever was there last, perhaps from before the latest change.
+    func last(_ id: String, _ size: DesignPicture.Size) -> CGImage? { cache.object(forKey: key(id, size))?.image }
+
+    func set(_ image: CGImage?, _ id: String, _ size: DesignPicture.Size, version: AnyHashable) {
+        cache.setObject(Entry(version, image), forKey: key(id, size), cost: image.map { $0.bytesPerRow * $0.height } ?? 1)
     }
 }
 
@@ -110,51 +133,45 @@ final class DesignCovers {
 
         var fileName: String {
             // The number changes when covers are drawn differently.
-            let hash = Insecure.SHA1.hash(data: Data("2|\(path)|\(modified.timeIntervalSince1970)".utf8))
-            return hash.map { String(format: "%02x", $0) }.joined() + ".png"
+            let hash = Insecure.SHA1.hash(data: Data("3|\(path)|\(modified.timeIntervalSince1970)".utf8))
+            return hash.map { String(format: "%02x", $0) }.joined() + ".heic"
         }
     }
 
-    private final class Entry {
-        let key: Key
-        let image: CGImage?
-        init(_ key: Key, _ image: CGImage?) { self.key = key; self.image = image }
-    }
-
     private let folder: URL
-    private let memory = NSCache<NSString, Entry>()
+    private let memory: PictureMemory
     private let turns = Turns()
 
-    init(folder: URL = URL.cachesDirectory.appending(path: "Previews", directoryHint: .isDirectory), memoryLimit: Int = 96 << 20) {
+    init(folder: URL = URL.cachesDirectory.appending(path: "Previews", directoryHint: .isDirectory), memoryLimit: Int = 64 << 20) {
         self.folder = folder
-        memory.totalCostLimit = memoryLimit
+        memory = PictureMemory(limit: memoryLimit)
     }
 
     /// The last cover seen of a design, perhaps from before its latest change.
-    func recent(_ path: String) -> CGImage? { memory.object(forKey: path as NSString)?.image }
+    func recent(_ path: String, _ size: DesignPicture.Size) -> CGImage? { memory.last(path, size) }
 
     /// `document` hands over a design that is open, which saves reading it again.
-    func cover(_ key: Key, document: () -> DesignDocument?) async -> CGImage? {
-        func hit() -> Entry? { memory.object(forKey: key.path as NSString).flatMap { $0.key == key ? $0 : nil } }
-        if let hit = hit() { return hit.image }
+    func cover(_ key: Key, _ size: DesignPicture.Size, document: () -> DesignDocument?) async -> CGImage? {
+        if let hit = memory.get(key.path, size, version: key) { return hit }
         let file = folder.appending(path: key.fileName)
-        var image = await Task.detached(priority: .userInitiated) { DesignPicture.read(file) }.value
+        var image = await Task.detached(priority: .userInitiated) { DesignPicture.read(file, size) }.value
         if image == nil {
             // One at a time: a large design takes hundreds of megabytes to open.
             await turns.next()
             defer { turns.done() }
             // It scrolled away while waiting, or another card had it drawn.
             if Task.isCancelled { return nil }
-            if let hit = hit() { return hit.image }
+            if let hit = memory.get(key.path, size, version: key) { return hit }
             let open = document()
             image = await Task.detached(priority: .utility) { () -> CGImage? in
+                if let made = DesignPicture.read(file, size) { return made }
                 guard let doc = open ?? (try? DesignPackage.read(at: URL(fileURLWithPath: key.path))),
                       let image = DesignPicture.cover(of: doc) else { return nil }
                 DesignPicture.write(image, to: file)
-                return image
+                return DesignPicture.read(file, size) ?? image
             }.value
         }
-        memory.setObject(Entry(key, image), forKey: key.path as NSString, cost: image.map { $0.bytesPerRow * $0.height } ?? 1)
+        memory.set(image, key.path, size, version: key)
         return image
     }
 
@@ -165,7 +182,7 @@ final class DesignCovers {
         Task.detached(priority: .background) { [folder] in
             let current = Set(keys.map(\.fileName))
             for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            where name.wholeMatch(of: #/[0-9a-f]{40}\.png/#) != nil && !current.contains(name) {
+            where name.wholeMatch(of: #/[0-9a-f]{40}\.(png|heic)/#) != nil && !current.contains(name) {
                 try? FileManager.default.removeItem(at: folder.appending(path: name))
             }
         }

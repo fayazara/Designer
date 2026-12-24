@@ -108,10 +108,10 @@ viewfinder	full-screen
 slider.vertical.3	filter-vertical
 
 # Home
-house	home-03
-folder	folder-01
+magnifyingglass	search-01
 square.grid.2x2	grid-view
-list.bullet	left-to-right-list-bullet
+sidebar.squares.leading	sidebar-left
+list.bullet.rectangle	layout-list
 square.and.arrow.down	import
 
 # Agents

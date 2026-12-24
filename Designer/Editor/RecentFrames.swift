@@ -2,9 +2,9 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// The frames last worked on, across every design, for picking up where you left off. Only a
-/// handful is kept, each with a picture drawn while its design was open, so Home never has to
-/// open a design to show them.
+/// The frames last worked on in each design, for picking up where you left off. Only a few are
+/// kept, each with a picture drawn while its design was open, so Home seldom has to open a
+/// design to show them.
 @MainActor @Observable
 final class RecentFrames {
     static let shared = RecentFrames()
@@ -21,20 +21,27 @@ final class RecentFrames {
         var id: String { "\(frame.uuidString)|\(path)" }
     }
 
-    static let limit = 12
+    /// For one design, and in all.
+    static let perDesign = 4, limit = 600
 
     private(set) var entries: [Entry] = []
     @ObservationIgnored let folder: URL
     @ObservationIgnored private let turns = Turns()
-    @ObservationIgnored private var images = BoundedCache<UUID, CGImage>(limit: 12)
+    @ObservationIgnored private let memory = PictureMemory()
 
     init(folder: URL? = nil) {
         self.folder = folder ?? LibraryStore.defaultRoot.deletingLastPathComponent().appending(path: "RecentFrames", directoryHint: .isDirectory)
         if let data = try? Data(contentsOf: index), let saved = try? JSONDecoder().decode([Entry].self, from: data) { entries = saved }
+        // Pictures from before they had the shape of their frame; they are drawn again when asked for.
+        Task.detached(priority: .background) { [folder = self.folder] in
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasSuffix(".png") {
+                try? FileManager.default.removeItem(at: folder.appending(path: name))
+            }
+        }
     }
 
     private var index: URL { folder.appending(path: "index.json") }
-    private func file(_ picture: UUID) -> URL { folder.appending(path: "\(picture.uuidString).png") }
+    private func file(_ picture: UUID) -> URL { folder.appending(path: "\(picture.uuidString).heic") }
 
     // MARK: Recording
 
@@ -43,7 +50,7 @@ final class RecentFrames {
         if let image {
             let picture = UUID()
             entry.picture = picture
-            images[picture] = image
+            memory.set(image, picture.uuidString, .large, version: picture)
             let file = file(picture)
             Task.detached(priority: .utility) { DesignPicture.write(image, to: file) }
         }
@@ -53,18 +60,13 @@ final class RecentFrames {
         }
     }
 
-    /// A design was renamed or moved. `old` may also be a project's folder.
+    /// A design was renamed or moved.
     func moved(from old: URL, to new: URL) {
-        update { list in
-            for i in list.indices {
-                if list[i].path == old.path { list[i].path = new.path }
-                else if list[i].path.hasPrefix(old.path + "/") { list[i].path = new.path + list[i].path.dropFirst(old.path.count) }
-            }
-        }
+        update { list in for i in list.indices where list[i].path == old.path { list[i].path = new.path } }
     }
 
     func forget(_ url: URL) {
-        update { list in list.removeAll { $0.path == url.path || $0.path.hasPrefix(url.path + "/") } }
+        update { list in list.removeAll { $0.path == url.path } }
     }
 
     /// The frame is no longer in its design.
@@ -72,11 +74,17 @@ final class RecentFrames {
         update { list in list.removeAll { $0.frame == frame && $0.path == url.path } }
     }
 
+    /// Lets go of frames that were deleted from a design.
+    func keep(only isThere: (UUID) -> Bool, in url: URL) {
+        update { list in list.removeAll { $0.path == url.path && !isThere($0.frame) } }
+    }
+
     private func update(_ change: (inout [Entry]) -> Void) {
         var list = entries
         change(&list)
         list.sort { $0.edited > $1.edited }
-        list = Array(list.prefix(Self.limit))
+        var count: [String: Int] = [:]
+        list = Array(list.filter { count[$0.path, default: 0] += 1; return count[$0.path]! <= Self.perDesign }.prefix(Self.limit))
         guard list != entries else { return }
         let kept = Set(list.compactMap(\.picture))
         let stale = entries.compactMap(\.picture).filter { !kept.contains($0) }.map(file)
@@ -88,28 +96,31 @@ final class RecentFrames {
 
     // MARK: Showing
 
-    /// The entries whose design is still there, newest first. A design moved in the Finder is
+    /// The frames last worked on in each design, newest first. A design moved in the Finder is
     /// found again by its name, if only one has it.
-    func resolved(in items: [DesignsLibrary.Item]) -> [(entry: Entry, item: DesignsLibrary.Item)] {
-        let byPath = Dictionary(items.map { ($0.url.path, $0) }, uniquingKeysWith: { a, _ in a })
+    func byDesign(_ items: [DesignsLibrary.Item]) -> [URL: [Entry]] {
+        let byPath = Dictionary(items.map { ($0.url.path, $0.url) }, uniquingKeysWith: { a, _ in a })
         let byName = Dictionary(grouping: items, by: \.url.lastPathComponent)
-        return entries.compactMap { entry in
-            if let item = byPath[entry.path] { return (entry, item) }
-            guard let same = byName[(entry.path as NSString).lastPathComponent], same.count == 1 else { return nil }
-            return (entry, same[0])
+        var found: [URL: [Entry]] = [:]
+        for entry in entries {
+            if let url = byPath[entry.path] { found[url, default: []].append(entry) }
+            else if let same = byName[(entry.path as NSString).lastPathComponent], same.count == 1 { found[same[0].url, default: []].append(entry) }
         }
+        return found
     }
 
-    func cached(_ entry: Entry) -> CGImage? { entry.picture.flatMap { images[$0] } }
+    func cached(_ entry: Entry, _ size: DesignPicture.Size) -> CGImage? { entry.picture.flatMap { memory.last($0.uuidString, size) } }
 
-    func image(_ entry: Entry, of item: DesignsLibrary.Item) async -> CGImage? {
+    func image(_ entry: Entry, of item: DesignsLibrary.Item, _ size: DesignPicture.Size) async -> CGImage? {
         if let picture = entry.picture {
-            if let hit = images[picture] { return hit }
+            if let hit = cached(entry, size) { return hit }
             let file = file(picture)
-            if let image = await Task.detached(priority: .userInitiated, operation: { DesignPicture.read(file) }).value {
-                images[picture] = image
+            if let image = await Task.detached(priority: .userInitiated, operation: { DesignPicture.read(file, size) }).value {
+                memory.set(image, picture.uuidString, size, version: picture)
                 return image
             }
+            // Drawn a moment ago and still being written.
+            if let large = cached(entry, .large) { return large }
         }
         // The app ended before it could be drawn, so this once the design has to be opened.
         await turns.next()
@@ -139,12 +150,14 @@ final class FrameTracker {
     private var seenVersion: Int
     /// Edited, but not recorded yet.
     private var touched: [UUID: Date] = [:]
+    /// Something changed since the last record; perhaps a frame is gone.
+    private var isStale = false
     private weak var file: NSDocument?
     private var url: URL?
     private var ticker: Task<Void, Never>?
 
     /// The most frames one stretch of work adds: a change to a shared component touches hundreds.
-    static let most = 5
+    static let most = 4
 
     init(_ editor: Editor, store: RecentFrames? = nil) {
         self.editor = editor
@@ -185,6 +198,7 @@ final class FrameTracker {
         let old = seen, new = editor.document
         seen = new
         seenVersion = editor.contentVersion
+        isStale = true
         for id in Self.frames(changedFrom: old, to: new) { touched[id] = now }
         return true
     }
@@ -207,11 +221,13 @@ final class FrameTracker {
 
     /// Draws what was touched and puts it in the list. Waits while the design has no file yet.
     func record(drawing: Bool = true) {
-        guard !touched.isEmpty else { return }
+        guard isStale || !touched.isEmpty else { return }
         file = AgentWorkspace.shared.nsDocument(of: editor) ?? file
         url = file?.fileURL ?? url
         guard let url = url?.standardizedFileURL else { return }
         let doc = editor.document, here = editor.currentPageID
+        isStale = false
+        store.keep(only: { doc.nodes.contains($0) }, in: url)
         var tops = Set<UUID>()
         for var id in editor.selection {
             while let parent = doc.nodes.parent(of: id) { id = parent }

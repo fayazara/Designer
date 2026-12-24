@@ -99,10 +99,7 @@ struct AgentHandlers {
         return [.json([
             "open": .array(editors.map { describe($0, front: editors.first) }),
             "folder": .string(DesignsFolder.url.path),
-            "saved": .array(saved.map {
-                .compact(["title": .string($0.url.deletingPathExtension().lastPathComponent), "path": .string($0.url.path),
-                          "project": .optional($0.project?.lastPathComponent)])
-            }),
+            "saved": .array(saved.map { ["title": .string($0.url.deletingPathExtension().lastPathComponent), "path": .string($0.url.path)] }),
         ])]
     }
 

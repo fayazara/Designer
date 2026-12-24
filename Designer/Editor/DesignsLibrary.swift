@@ -1,7 +1,7 @@
 import AppKit
 import Observation
 
-/// The designs and projects in ~/Documents/Designer, for Home: kept in step with the folder,
+/// The designs in ~/Documents/Designer, for Home: kept in step with the folder,
 /// newest first. Pictures of them are made only when a card asks (see `DesignCovers`).
 @MainActor @Observable
 final class DesignsLibrary {
@@ -11,22 +11,9 @@ final class DesignsLibrary {
         var url: URL
         var name: String
         var modified: Date
-        /// The folder of the project it is in.
-        var project: URL?
 
         var id: URL { url }
-        var projectName: String { project?.lastPathComponent ?? "" }
         var key: DesignCovers.Key { .init(path: url.path, modified: modified) }
-    }
-
-    /// A folder of designs.
-    nonisolated struct Project: Identifiable, Hashable, Sendable {
-        let url: URL
-        /// Newest first.
-        var designs: [Item]
-
-        var id: String { url.path }
-        var name: String { url.lastPathComponent }
     }
 
     struct ImportJob: Identifiable {
@@ -63,7 +50,6 @@ final class DesignsLibrary {
     }
 
     private(set) var items: [Item] = []
-    private(set) var projects: [Project] = []
     private(set) var didLoad = false
     /// Agents at work, by the path of the design they are changing.
     private(set) var agents: [String: String] = [:]
@@ -74,7 +60,7 @@ final class DesignsLibrary {
     @ObservationIgnored private let covers: DesignCovers
     @ObservationIgnored private let recents: RecentFrames
     @ObservationIgnored private var watcher: FolderWatcher?
-    @ObservationIgnored private var scan: Task<(designs: [DesignsFolder.Found], projects: [URL]), Never>?
+    @ObservationIgnored private var scan: Task<[DesignsFolder.Found], Never>?
     /// Home is on screen. Nothing is read while it isn't: every autosave of an open design
     /// touches the folder.
     @ObservationIgnored private var isShown = false
@@ -110,12 +96,9 @@ final class DesignsLibrary {
         while let later = scan, later != mine { mine = later; found = await mine.value }
         // The watcher may see a package before its document window opens.
         let pending = Set(imports.compactMap { $0.target?.standardizedFileURL.path })
-        let designs = found.designs.filter { !pending.contains($0.url.path) }
-            .map { Item(url: $0.url, name: $0.url.deletingPathExtension().lastPathComponent, modified: $0.modified, project: $0.project) }
-        let byProject = Dictionary(grouping: designs, by: { $0.project?.path ?? "" })
-        let folders = found.projects.map { Project(url: $0, designs: byProject[$0.path] ?? []) }
+        let designs = found.filter { !pending.contains($0.url.path) }
+            .map { Item(url: $0.url, name: $0.url.deletingPathExtension().lastPathComponent, modified: $0.modified) }
         if designs != items { items = designs }
-        if folders != projects { projects = folders }
         didLoad = true
         covers.discard(except: items.map(\.key))
     }
@@ -136,10 +119,10 @@ final class DesignsLibrary {
 
     // MARK: Covers
 
-    func recentCover(_ item: Item) -> CGImage? { covers.recent(item.url.path) }
+    func recentCover(_ item: Item, _ size: DesignPicture.Size) -> CGImage? { covers.recent(item.url.path, size) }
 
-    func cover(_ item: Item) async -> CGImage? {
-        await covers.cover(item.key) {
+    func cover(_ item: Item, _ size: DesignPicture.Size) async -> CGImage? {
+        await covers.cover(item.key, size) {
             // Only if it is what the file holds.
             guard let document = openDocument(at: item.url), !document.isDocumentEdited else { return nil }
             return AgentWorkspace.shared.editors.first { AgentWorkspace.shared.nsDocument(of: $0) === document }?.document
@@ -148,36 +131,31 @@ final class DesignsLibrary {
 
     // MARK: Opening
 
-    /// Opens a design, at one of its frames if given, and returns its window.
-    func open(_ item: Item, frame: UUID? = nil) async -> NSWindow? {
-        guard opening == nil else { return nil }
+    /// Opens a design, at one of its frames if given, and tells whether that worked.
+    func open(_ item: Item, frame: UUID? = nil) async -> Bool {
+        guard opening == nil else { return false }
         opening = item.url
         defer { opening = nil }
         do {
             let (document, _) = try await NSDocumentController.shared.openDocument(withContentsOf: item.url, display: true)
-            guard let editor = await editor(of: document) else { return nil }
+            guard let editor = await editor(of: document) else { return false }
             if let frame, !editor.show(frame) { recents.forget(frame: frame, in: item.url) }
-            let window = AgentWorkspace.shared.window(of: editor)
-            window?.makeKeyAndOrderFront(nil)
-            return window
+            AgentWorkspace.shared.window(of: editor)?.makeKeyAndOrderFront(nil)
+            return true
         } catch {
             NSApp.presentError(error)
-            return nil
+            return false
         }
     }
 
-    /// A new design, in a project and with a first frame if given.
-    func newDesign(in project: Project? = nil, with preset: FramePreset? = nil) async {
+    /// A new design; its file gets `name` with the first change.
+    func newDesign(named name: String = "") async {
         do {
             let editor = try await AgentWorkspace.shared.newDocument()
-            if let project {
-                // The window shows a moment before it knows its document.
-                for _ in 0..<50 where AgentWorkspace.shared.nsDocument(of: editor) == nil { try await Task.sleep(for: .milliseconds(20)) }
-                if let document = AgentWorkspace.shared.nsDocument(of: editor) { DesignsFolder.setDestination(project.url, for: document) }
-            }
-            guard let preset else { return }
-            await hasSize(editor)
-            editor.addFramePreset(preset)
+            guard let name = Self.fileName(name) else { return }
+            // The window shows a moment before it knows its document.
+            for _ in 0..<50 where AgentWorkspace.shared.nsDocument(of: editor) == nil { try await Task.sleep(for: .milliseconds(20)) }
+            AgentWorkspace.shared.nsDocument(of: editor)?.displayName = name
         } catch { NSApp.presentError(error) }
     }
 
@@ -210,15 +188,6 @@ final class DesignsLibrary {
         relocate(item, to: DesignsFolder.freeURL(named: name, in: item.url.deletingLastPathComponent()))
     }
 
-    /// Moves designs into a project, or out of theirs. Returns false if there was nothing to move.
-    @discardableResult
-    func move(_ urls: [URL], to project: Project?) -> Bool {
-        let paths = Set(urls.map(\.standardizedFileURL.path))
-        let moving = items.filter { paths.contains($0.url.path) && $0.project?.path != project?.id }
-        for item in moving { relocate(item, to: DesignsFolder.freeURL(named: item.name, in: project?.url ?? root)) }
-        return !moving.isEmpty
-    }
-
     private func relocate(_ item: Item, to target: URL) {
         if let document = openDocument(at: item.url) {
             // An open design moves with its window, so the title and autosave follow the new name.
@@ -237,70 +206,13 @@ final class DesignsLibrary {
         }
     }
 
-    func moveToTrash(_ item: Item) { trash(item.url) }
-
-    // MARK: Changing projects
-
-    /// Makes the folder for a project and returns it, or nil if that didn't work.
-    @discardableResult
-    func newProject(named newName: String) -> Project? {
-        guard let name = Self.fileName(newName) else { return nil }
-        let url = freeFolder(named: name)
-        do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) } catch { NSApp.presentError(error); return nil }
-        let project = Project(url: url, designs: [])
-        // Shown at once, so what follows can select it or move a design there.
-        projects.append(project)
-        projects.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        reload()
-        return project
-    }
-
-    /// Returns the project under its new name.
-    @discardableResult
-    func rename(_ project: Project, to newName: String) -> Project? {
-        guard let name = Self.fileName(newName), name != project.name else { return nil }
-        // Changing only the case names the same folder on most disks.
-        let target = name.lowercased() == project.name.lowercased() ? root.appending(path: name, directoryHint: .isDirectory) : freeFolder(named: name)
-        let open = documents(in: project.url)
-        do { try FileManager.default.moveItem(at: project.url, to: target) } catch { NSApp.presentError(error); return nil }
-        // Open designs keep saving to where their file is now.
-        for (document, rest) in open { document.fileURL = target.appending(path: rest) }
-        recents.moved(from: project.url, to: target)
-        let renamed = Project(url: target, designs: project.designs.map { item in
-            var item = item
-            item.url = target.appending(path: String(item.url.path.dropFirst(project.url.path.count + 1)))
-            item.project = target
-            return item
-        })
-        let moved = Dictionary(zip(project.designs.map(\.url), renamed.designs), uniquingKeysWith: { a, _ in a })
-        items = items.map { moved[$0.url] ?? $0 }
-        projects = projects.map { $0.id == project.id ? renamed : $0 }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        reload()
-        return renamed
-    }
-
-    /// The project and every design in it.
-    func moveToTrash(_ project: Project) {
-        trash(project.url)
-    }
-
-    private func trash(_ url: URL) {
-        openDocument(at: url)?.close()
-        for (document, _) in documents(in: url) { document.close() }
+    func moveToTrash(_ item: Item) {
+        openDocument(at: item.url)?.close()
         do {
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            recents.forget(url)
+            try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
+            recents.forget(item.url)
         } catch { NSApp.presentError(error) }
         reload()
-    }
-
-    private func freeFolder(named name: String) -> URL {
-        var url = root.appending(path: name, directoryHint: .isDirectory), n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = root.appending(path: "\(name) \(n)", directoryHint: .isDirectory)
-            n += 1
-        }
-        return url.standardizedFileURL
     }
 
     /// A name as typed, fit for a file; nil if there is nothing left of it.
@@ -314,15 +226,6 @@ final class DesignsLibrary {
     private func openDocument(at url: URL) -> NSDocument? {
         let path = url.standardizedFileURL.path
         return NSDocumentController.shared.documents.first { $0.fileURL?.standardizedFileURL.path == path }
-    }
-
-    /// The open designs inside a folder, with their paths from there.
-    private func documents(in folder: URL) -> [(NSDocument, String)] {
-        let prefix = folder.standardizedFileURL.path + "/"
-        return NSDocumentController.shared.documents.compactMap { document in
-            guard let path = document.fileURL?.standardizedFileURL.path, path.hasPrefix(prefix) else { return nil }
-            return (document, String(path.dropFirst(prefix.count)))
-        }
     }
 }
 

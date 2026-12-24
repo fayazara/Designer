@@ -26,7 +26,7 @@ struct DesignerApp: App {
             HomeView()
         }
         .defaultSize(width: 1120, height: 740)
-        .windowToolbarStyle(.unified(showsTitle: true))
+        .windowStyle(.hiddenTitleBar)
         .defaultLaunchBehavior(.presented)
         .keyboardShortcut("0", modifiers: [.command, .shift])
 
