@@ -51,6 +51,14 @@ struct PreviewFrame {
     /// Whatever goes with `lifted`. It comes back as `MetalPreview.shownDrag` once the frame's
     /// content is on screen, so the overlay takes the layers over at that very moment.
     var drag: AnyObject?
+    /// Layers being dragged, resized and so on, or about to be, in which way, and how far they
+    /// have gone beyond what the document says.
+    var dragged: [UUID] = []
+    var edit = LiveScene.Edit.move
+    var dragOffset: CGPoint = .zero
+
+    /// Everything the tiles don't show.
+    var leftOut: Set<UUID> { hidden.map { lifted.union([$0]) } ?? lifted }
 
     var bounds: CGRect {
         CGRect(origin: origin, size: CGSize(width: viewport.width / pixelsPerPoint, height: viewport.height / pixelsPerPoint))
@@ -79,6 +87,8 @@ final class MetalPreview {
         var lastUse: Int
         /// Drawn from an older scene. Good enough to look at until its replacement is ready.
         var stale = false
+        /// Drawn by the GPU, which can do so again for every step of an edit.
+        var native = false
     }
     /// A tile being drawn by a worker.
     private final class Job {
@@ -90,10 +100,12 @@ final class MetalPreview {
     }
     /// Replacements for the stale tiles in view, all drawn from the scene of one frame.
     private struct Refresh {
+        let started = CACurrentMediaTime()
         let scale: CGFloat
         let drag: AnyObject?
         var waiting: [PreviewTile: Job] = [:]
         var ready: [PreviewTile: MTLTexture] = [:]
+        var native = Set<PreviewTile>()
         /// Tiles an edit has touched since. They are shown all the same, and drawn again next.
         var outdated = Set<PreviewTile>()
     }
@@ -103,6 +115,7 @@ final class MetalPreview {
     let queue: MTLCommandQueue
     private let composite: MTLRenderPipelineState
     private let shapes: MetalShapes?
+    private let compositor: LiveCompositor?
 
     private var cache: [PreviewTile: Entry] = [:]
     private(set) var byteCount = 0
@@ -118,6 +131,14 @@ final class MetalPreview {
     private var epoch = 0
 
     private var backdrops = PreviewBackdrops()
+    /// What lies around the layers being edited, for as long as the same ones keep changing.
+    private(set) var statics: StaticLayers?
+    /// The scene as of the last frame, to tell what an edit changed.
+    private var scene: DesignDocument?
+    private var edited = false
+    private var staticsExpiry: Task<Void, Never>?
+    /// Long enough to pause in the middle of a drag, short enough not to hold memory for nothing.
+    private static let staticsLifetime = 3.0
     private var scale: CGFloat?
     private var generation = 0
     private var checkAssets = false
@@ -158,13 +179,14 @@ final class MetalPreview {
         self.queue = queue
         self.budget = budget
         do {
-            let library = try device.makeLibrary(source: Self.shader, options: nil)
+            let library = try device.makeLibrary(source: Self.shader + LiveCompositor.shader, options: nil)
             let descriptor = MTLRenderPipelineDescriptor()
             descriptor.vertexFunction = library.makeFunction(name: "tileVertex")
             descriptor.fragmentFunction = library.makeFunction(name: "tileFragment")
             descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
             composite = try device.makeRenderPipelineState(descriptor: descriptor)
             shapes = MetalShapes(queue: queue)
+            compositor = LiveCompositor(device: device, library: library)
         } catch {
             NSLog("Metal preview unavailable: %@", error.localizedDescription)
             return nil
@@ -178,6 +200,7 @@ final class MetalPreview {
         guard regions?.isEmpty != true else { return }
         backdrops = PreviewBackdrops()
         checkAssets = true
+        edited = true
         overviewOutdated = true
         guard isLive else {
             for key in cache.keys where Self.touches(key, regions) { remove(key) }
@@ -206,6 +229,9 @@ final class MetalPreview {
     func purge() {
         epoch &+= 1
         cancelRefresh()
+        dropStatics()
+        dropLive()
+        scene = nil
         for job in fills.values { job.token.cancel() }
         for job in idleJobs.values { job.token.cancel() }
         fills.removeAll()
@@ -228,6 +254,8 @@ final class MetalPreview {
         overview = nil
         overviewOutdated = true
         backdrops = PreviewBackdrops()
+        dropStatics()
+        dropLive()
         shapes?.purge()
         RasterWorkers.tiles.purgeCaches()
     }
@@ -236,9 +264,9 @@ final class MetalPreview {
 
     // MARK: Cache
 
-    private func store(_ texture: MTLTexture, for key: PreviewTile, stale: Bool = false) {
+    private func store(_ texture: MTLTexture, for key: PreviewTile, stale: Bool = false, native: Bool = false) {
         remove(key)
-        cache[key] = Entry(texture: texture, lastUse: generation, stale: stale)
+        cache[key] = Entry(texture: texture, lastUse: generation, stale: stale, native: native)
         byteCount += texture.allocatedSize
     }
 
@@ -289,7 +317,7 @@ final class MetalPreview {
     /// drawn, unless the job was cancelled or everything was purged.
     private func submit(_ job: Job, _ frame: PreviewFrame, into texture: MTLTexture, priority: RasterWorkers.Priority = .visible,
                         done: @escaping (MTLTexture?) -> Void) {
-        let raster = TileRaster(frame, job.key), token = job.token, started = epoch
+        let raster = TileRaster(frame, job.key, statics: priority == .visible ? statics : nil), token = job.token, started = epoch
         RasterWorkers.tiles.submit(priority) { [weak self] paths in
             guard self != nil, !token.isCancelled else { return }
             let ok = raster.draw(into: texture, paths: paths, backdrops: PreviewBackdrops())
@@ -315,6 +343,213 @@ final class MetalPreview {
         return true
     }
 
+    // MARK: Layers around an edit
+
+    /// Works out which layers changed since the last frame. Pictures of the others stay good for
+    /// as long as edits keep to the same layers, as in a drag.
+    private func trackEdits(_ frame: PreviewFrame) {
+        defer { scene = frame.document; edited = false }
+        guard edited, let scene else { return }
+        let changed = frame.document.nodes.changes(since: scene.nodes)
+        trackAdjustments(frame, changed, since: scene)
+        if statics?.covers(changed, hidden: frame.leftOut, in: frame.document) != true {
+            statics = changed.isEmpty ? nil : StaticLayers(changed: changed, hidden: frame.leftOut, in: frame.document)
+        }
+        staticsExpiry?.cancel()
+        staticsExpiry = statics == nil ? nil : Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.staticsLifetime))
+            if !Task.isCancelled { self?.dropStatics() }
+        }
+    }
+
+    private func dropStatics() {
+        staticsExpiry?.cancel()
+        staticsExpiry = nil
+        statics = nil
+    }
+
+    // MARK: Editing live
+
+    /// The page taken apart around the layers being edited, and where that stands.
+    private final class Live {
+        let scene: LiveScene
+        let started = CACurrentMediaTime()
+        var isReady = false
+        init(_ scene: LiveScene) { self.scene = scene }
+    }
+    private var live: Live?
+    /// The next step of an edit, or the same one with more around it. Takes over once drawn.
+    private var nextLive: Live?
+    /// Editing these isn't possible that way: tiles take over.
+    private var refused: [UUID] = []
+    private var liveExpiry: Task<Void, Never>?
+    /// Layers that keep changing without the mouse being on them, as with a slider in the inspector.
+    private var adjusted: [UUID] = []
+    private var lastEdit: (ids: Set<UUID>, time: CFTimeInterval) = ([], 0)
+    private var rest: Task<Void, Never>?
+    /// What was edited last, and how.
+    private var current: (ids: [UUID], edit: LiveScene.Edit) = ([], .move)
+    /// That edit is over, but the tiles don't show how it ended yet.
+    private var isFinishing = false
+    /// Steps take long at full resolution.
+    private var drafts = false
+    private var mayRefine = false
+    /// How long tiles last took to show an edit.
+    private var refreshTime: Double = 0
+    /// Steps slower than this are drawn at half the resolution until the edit pauses.
+    private static let slowStep = 0.03
+    /// Edits this far apart, in seconds, still count as one that goes on.
+    private static let editGap = 0.4
+    /// The last frame came from `live`, and so what it showed.
+    private(set) var showsLive = false
+    /// At half the resolution, until the edit pauses.
+    var showsDraft: Bool { showsLive && live?.scene.isDraft == true }
+    private var shownLive: (scene: ObjectIdentifier, motion: CGAffineTransform)?
+
+    /// Whether the drag in `frame` is, or in a moment will be, shown without drawing any tiles.
+    func handlesDrag(_ frame: PreviewFrame) -> Bool { !frame.dragged.isEmpty && live?.scene.placement(in: frame) != nil }
+
+    /// Gets ready for editing `frame.dragged`: call it as soon as the mouse goes down on them,
+    /// and it is usually done before anything changes.
+    func prepareDrag(_ frame: PreviewFrame) { step(frame, frame.dragged, frame.edit) }
+
+    /// Draws whatever `frame` needs that isn't there yet, one step at a time. What comes in
+    /// meanwhile is part of the next.
+    private func step(_ frame: PreviewFrame, _ ids: [UUID], _ edit: LiveScene.Edit) {
+        guard isLive, compositor != nil, !ids.isEmpty, ids != refused else { return }
+        if !isFinishing {
+            liveExpiry?.cancel()
+            liveExpiry = nil
+        }
+        guard nextLive == nil else { return }
+        // Not for every step of a zoom.
+        guard scale == nil || isAtScale(frame.pixelsPerPoint) else { return }
+        guard let live, live.scene.edited == ids, live.scene.fits(frame) else {
+            guard !isFinishing else { return }
+            // Tiles of plain shapes are redrawn faster than this could be set up.
+            guard needed.contains(where: { cache[$0]?.native == false }) else { return }
+            let before = live?.isReady == true ? live?.scene : nil
+            dropLive()
+            drafts = false
+            live = start(frame, ids, edit, after: before)
+            if live == nil { refuse(ids) }
+            return
+        }
+        guard live.isReady else { return }
+        let place = live.scene.placement(in: frame)
+        // The tiles take care of anything but the last step.
+        if isFinishing, place != nil { return }
+        // Turned pictures are a little soft. Where drawing them is slow that waits for a pause.
+        if let place, place.room >= LiveScene.margin / 2, !place.isTurned || (drafts && !mayRefine), !(live.scene.isDraft && mayRefine) { return }
+        let refines = place != nil && mayRefine
+        mayRefine = false
+        nextLive = start(frame, ids, edit, after: live.scene, draft: drafts && !refines && edit == .reshape)
+        if nextLive == nil { refuse(ids) }
+    }
+
+    private func start(_ frame: PreviewFrame, _ ids: [UUID], _ edit: LiveScene.Edit, after before: LiveScene?, draft: Bool = false) -> Live? {
+        guard let scene = try? LiveScene(frame, editing: ids, by: edit, after: before, draft: draft) else { return nil }
+        let new = Live(scene), isStep = before != nil
+        scene.draw(on: device) { [weak self] ok in
+            guard let self, self.live === new || self.nextLive === new else { return }
+            new.isReady = ok
+            if isStep, !draft, CACurrentMediaTime() - new.started > Self.slowStep { self.drafts = true }
+            if self.nextLive === new {
+                self.nextLive = nil
+                if ok { self.live = new } else { self.refuse(ids) }
+            } else if !ok {
+                self.refuse(ids)
+            }
+            self.onTileReady?()
+        }
+        return new
+    }
+
+    /// Notices layers that keep changing with nothing said about them beforehand.
+    private func trackAdjustments(_ frame: PreviewFrame, _ changed: [UUID], since old: DesignDocument) {
+        let now = CACurrentMediaTime()
+        guard frame.dragged.isEmpty else { return }
+        let ids = Set(changed.filter { id in
+            guard let a = old.nodes[id], let b = frame.document.nodes[id] else { return true }
+            return !SceneDiff.paintsSame(a, b)
+        })
+        guard !ids.isEmpty else { return }
+        let goesOn = now - lastEdit.time < Self.editGap && !ids.isDisjoint(with: lastEdit.ids)
+        if !goesOn { adjusted = [] }
+        // Where tiles keep up there is nothing to gain.
+        if goesOn, adjusted.isEmpty, refreshTime > 0.016 || (refresh.map { now - $0.started > 0.016 } ?? false) {
+            adjusted = ids.sorted { $0.uuidString < $1.uuidString }
+        }
+        lastEdit = (ids, now)
+    }
+
+    /// Wakes up when an edit has paused: to sharpen a draft, or to hand over to the tiles.
+    private func awaitRest() {
+        rest?.cancel()
+        rest = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(0.12))
+            guard !Task.isCancelled, let self else { return }
+            if self.drafts, self.live != nil {
+                self.mayRefine = true
+                self.onTileReady?()
+            }
+            try? await Task.sleep(for: .seconds(Self.editGap - 0.12))
+            guard !Task.isCancelled, !self.adjusted.isEmpty else { return }
+            self.adjusted = []
+            self.endDrag()
+            self.onTileReady?()
+        }
+    }
+
+    /// The mouse is up. What was prepared stays for a while: it shows the result until the tiles
+    /// catch up, and the next edit is often of the same layers.
+    func endDrag() {
+        refused = []
+        expireLive()
+    }
+
+    private func refuse(_ ids: [UUID]) {
+        dropLive()
+        refused = ids
+    }
+
+    private func dropLive() {
+        liveExpiry?.cancel()
+        liveExpiry = nil
+        for each in [live, nextLive] { each?.scene.token.cancel() }
+        live = nil
+        nextLive = nil
+        shownLive = nil
+        isFinishing = false
+        compositor?.purge()
+    }
+
+    private func expireLive() {
+        liveExpiry?.cancel()
+        guard live != nil else { return }
+        liveExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.staticsLifetime))
+            if !Task.isCancelled { self?.dropLive() }
+        }
+    }
+
+    /// Shows the latest step that is drawn, if the edit is done this way. Nil leaves it to the tiles.
+    private func encodeLive(_ frame: PreviewFrame, _ ids: [UUID], into target: MTLTexture, command: MTLCommandBuffer) -> Bool? {
+        guard !ids.isEmpty, let live, live.scene.edited == ids, live.scene.fits(frame) else { return nil }
+        // Being prepared: the tiles stay as they are for that moment.
+        guard live.isReady else { return false }
+        let place = live.scene.placement(in: frame)
+        let motion = place?.transform ?? shownLive.flatMap { $0.scene == ObjectIdentifier(live.scene) ? $0.motion : nil } ?? .identity
+        guard compositor?.encode(live.scene, motion: motion, frame: frame, into: target, command: command) == true else {
+            refuse(ids)
+            return nil
+        }
+        if shownLive?.scene != ObjectIdentifier(live.scene) || shownLive?.motion != motion { pictures += 1 }
+        shownLive = (ObjectIdentifier(live.scene), motion)
+        holdingPreviousFrame = place == nil
+        return true
+    }
+
     // MARK: Refreshing edited tiles
 
     /// Starts replacing every tile in view that an edit has touched. `deadline` bounds the time
@@ -325,6 +560,7 @@ final class MetalPreview {
             guard let texture = makeTexture() else { continue }
             if CACurrentMediaTime() < deadline, encodeShapes(key, frame, into: texture, command) {
                 next.ready[key] = texture
+                next.native.insert(key)
                 continue
             }
             let job = Job(key)
@@ -350,8 +586,9 @@ final class MetalPreview {
     private func showRefresh() {
         guard let done = refresh else { return }
         refresh = nil
-        for (key, texture) in done.ready { store(texture, for: key, stale: done.outdated.contains(key)) }
+        for (key, texture) in done.ready { store(texture, for: key, stale: done.outdated.contains(key), native: done.native.contains(key)) }
         shownDrag = done.drag
+        refreshTime = CACurrentMediaTime() - done.started
         pictures += 1
         trim()
     }
@@ -382,7 +619,7 @@ final class MetalPreview {
             if full && !inTime { break }
             guard let texture = makeTexture() else { break }
             if inTime, encodeShapes(key, frame, into: texture, command) {
-                store(texture, for: key)
+                store(texture, for: key, native: true)
                 continue
             }
             if full { continue }
@@ -425,7 +662,7 @@ final class MetalPreview {
         } else {
             guard let texture = makeTexture() else { return false }
             if encodeShapes(key, frame, into: texture, command) {
-                store(texture, for: key)
+                store(texture, for: key, native: true)
             } else {
                 let job = Job(key)
                 idleJobs[key] = job
@@ -529,7 +766,40 @@ final class MetalPreview {
             stats.hits += 1
         }
 
+        showsLive = false
+        // While something is edited live the tiles beneath it can wait.
+        var waits = false
         if isLive {
+            let wasEdited = edited
+            if !frame.dragged.isEmpty {
+                adjusted = []
+                lastEdit = ([], 0)
+            }
+            trackEdits(frame)
+            let ids = frame.dragged.isEmpty ? adjusted : frame.dragged
+            if ids.isEmpty {
+                if !current.ids.isEmpty { isFinishing = live != nil }
+                if isFinishing, let live { step(frame, live.scene.edited, current.edit) }
+                current.ids = []
+            } else {
+                isFinishing = false
+                current = (ids, frame.dragged.isEmpty ? .reshape : frame.edit)
+                if wasEdited { awaitRest() }
+                step(frame, ids, current.edit)
+            }
+            if let shown = encodeLive(frame, ids, into: target, command: command) {
+                waits = true
+                cancelRefresh()
+                if shown {
+                    stats.submissions += 1
+                    showsLive = true
+                    incomplete = keys.contains { cache[$0]?.stale ?? true }
+                    shownDrag = nil
+                    return true
+                }
+            }
+        }
+        if isLive, !waits {
             if let current = refresh, current.scale != level || needed.isDisjoint(with: Set(current.waiting.keys).union(current.ready.keys)) {
                 cancelRefresh()
             }
@@ -537,7 +807,7 @@ final class MetalPreview {
                 startRefresh(keys, frame, command, deadline: deadline)
             }
             fill(keys.filter { cache[$0] == nil && refresh?.waiting[$0] == nil && refresh?.ready[$0] == nil }, frame, command, deadline: deadline)
-        } else {
+        } else if !isLive {
             for key in keys where cache[key] == nil && CACurrentMediaTime() - start + tileCost <= seconds {
                 guard drawNow(key, frame, command) else { purge(); return false }
             }
@@ -557,6 +827,15 @@ final class MetalPreview {
         }
         incomplete = missing || stale
         holdingPreviousFrame = stale
+        // Over: the last picture of the edit is what the tiles are about to show.
+        if incomplete, let live, isFinishing || live.scene.placement(in: frame) != nil, live.scene.room(in: frame) >= 0,
+           encodeLive(frame, live.scene.edited, into: target, command: command) == true {
+            stats.submissions += 1
+            showsLive = true
+            shownDrag = nil
+            return true
+        }
+        if !incomplete { isFinishing = false }
         if !stale { shownDrag = frame.drag }
         // Stale tiles are kept for the moment they are looked at, no longer.
         let shown = Set(tiles.map(\.0))
@@ -602,7 +881,7 @@ final class MetalPreview {
         return true
     }
 
-    private static let shader = """
+    static let shader = """
     #include <metal_stdlib>
     using namespace metal;
     struct Vertex { float4 position [[position]]; float2 uv; };

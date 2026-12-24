@@ -72,6 +72,9 @@ final class CanvasSurface {
         var lifted: Set<UUID>
         var liftedArea: CGRect?
         var page: UUID
+        var dragged: [UUID]
+        var edit: LiveScene.Edit
+        var dragOffset: CGPoint
     }
     private let metal = CAMetalLayer()
     private var preview: MetalPreview?
@@ -104,6 +107,8 @@ final class CanvasSurface {
         guard let last else { return false }
         return preview?.isAtScale(last.camera.zoom * last.backing) == true
     }
+    /// What is edited is being stacked by the GPU rather than drawn into tiles.
+    var showsLiveEdit: Bool { preview?.showsLive == true }
     /// Counts the times edited content reached the screen.
     var pictures: Int { preview?.pictures ?? 0 }
     private let overlay = CanvasOverlay()
@@ -194,7 +199,7 @@ final class CanvasSurface {
         return PreviewFrame(document: e.document, page: e.pageIndex, index: e.sceneIndex, paths: e.previewPaths,
                             hidden: state.hidden, background: state.background, origin: state.camera.origin,
                             pixelsPerPoint: state.camera.zoom * state.backing, viewport: state.size, lifted: state.lifted,
-                            drag: Self.lifting(canvas))
+                            drag: state.lifted.isEmpty ? nil : Self.lifting(canvas), dragged: state.dragged, edit: state.edit, dragOffset: state.dragOffset)
     }
 
     /// The drag whose layers the overlay can already show.
@@ -213,11 +218,20 @@ final class CanvasSurface {
         }
         let size = CGSize(width: ceil(canvas.bounds.width * backing), height: ceil(canvas.bounds.height * backing))
         let bg = RGBA(nsColor: NSColor(cgColor: canvas.canvasBackground) ?? .white)
-        let drag = Self.lifting(canvas)
+        var state = State(camera: canvas.editor.camera, size: size, backing: backing, background: bg,
+                          hidden: canvas.textEditingID, lifted: [], liftedArea: nil, page: canvas.editor.currentPageID,
+                          dragged: canvas.editedLayers.ids, edit: canvas.editedLayers.edit, dragOffset: canvas.dragOffset)
+        // The GPU stacks what is dragged between its neighbours. Where it can't, the overlay
+        // shows the layers of a large document, on top of everything.
+        if state.dragged.isEmpty {
+            if last?.dragged.isEmpty == false { preview.endDrag() }
+        } else {
+            preview.prepareDrag(frame(canvas, state))
+        }
+        let drag = !state.dragged.isEmpty && preview.handlesDrag(frame(canvas, state)) ? nil : Self.lifting(canvas)
         if let drag, displayedDrag === drag { displayedOffset = canvas.dragOffset }
-        let state = State(camera: canvas.editor.camera, size: size, backing: backing, background: bg,
-                          hidden: canvas.textEditingID, lifted: drag?.ids ?? [],
-                          liftedArea: drag?.area, page: canvas.editor.currentPageID)
+        state.lifted = drag?.ids ?? []
+        state.liftedArea = drag?.area
         if last?.lifted != state.lifted {
             let affected = [last?.liftedArea, state.liftedArea].compactMap { $0 }
             if !affected.isEmpty { invalidate(affected) }

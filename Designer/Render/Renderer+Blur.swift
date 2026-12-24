@@ -123,6 +123,7 @@ nonisolated extension Renderer {
             // surrounding render stops inside it.
             content.blur.stop = nil
             content.blur.roots = nil
+            content.coverageOnly = true
             content.drawSiblings(n.childIDs, parent: n.id, uniform: true, in: bitmap.ctx)
             let shape = inner ? bitmap.ctx.makeImage() : nil
             Self.tint(bitmap, inner ? CGColor(gray: 0, alpha: 1) : s.color.cgColor)
@@ -326,7 +327,10 @@ nonisolated extension Renderer {
         var a = vImage_Buffer(data: data, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: rowBytes)
         var b = vImage_Buffer(data: scratch, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: rowBytes)
         let clear: [UInt8] = [0, 0, 0, 0]
-        let flags = vImage_Flags(kvImageBackgroundColorFill)
+        // Tiles are already drawn in parallel; more threads per blur only compete with them.
+        // Only a big export gains from that: a tile's bitmap is one of several.
+        let tiles = width * height > 4_000_000 ? kvImageNoFlags : kvImageDoNotTile
+        let flags = vImage_Flags(kvImageBackgroundColorFill | tiles)
         for w in boxWidths(sigma: sigma) where w > 1 {
             // A box wider than the bitmap sees only empty edges beyond it.
             let size = UInt32(w)

@@ -112,7 +112,7 @@ nonisolated enum ImageCache {
 /// Paints document nodes into any CGContext whose user space is page space with y pointing down.
 /// The same code drives the canvas, raster export, PDF export and clipboard images.
 nonisolated struct Renderer {
-    let doc: DesignDocument
+    var doc: DesignDocument
     var hidden: Set<UUID> = []
     /// Page-space rect; nodes entirely outside are skipped.
     var cull: CGRect?
@@ -121,6 +121,10 @@ nonisolated struct Renderer {
     var paths: PreviewPaths?
     /// What blurs need to find the pixels beneath a layer; see `BlurOptions`.
     var blur = BlurOptions()
+    /// Pictures of the layers that aren't being edited, for redrawing a tile during an edit.
+    var statics: StaticLayers?
+    /// The result only casts a shadow: how opaque it is matters, its colours don't.
+    var coverageOnly = false
 
     func visible(_ ids: [UUID], parent: UUID?) -> [UUID] {
         guard let cull else { return ids }
@@ -163,7 +167,7 @@ nonisolated struct Renderer {
     func drawSiblings(_ ids: [UUID], parent: UUID?, uniform: Bool, firstOnTop: Bool = false, in ctx: CGContext) {
         guard Masks.containsMask(ids, in: doc) else {
             let shown = uniform ? visible(ids, parent: parent) : ids
-            for id in firstOnTop ? shown.reversed() : shown { draw(id, in: ctx) }
+            drawInOrder(firstOnTop ? shown.reversed() : shown, in: ctx)
             return
         }
         let ids = firstOnTop ? ids.reversed() : ids
@@ -192,7 +196,7 @@ nonisolated struct Renderer {
                         layers += 1
                     }
                 } else if shown?.contains(id) ?? true {
-                    draw(id, in: ctx)
+                    drawInOrder([id], in: ctx)
                 }
             }
             return
@@ -260,7 +264,10 @@ nonisolated struct Renderer {
         paint.translateBy(x: 0, y: CGFloat(h))
         paint.scaleBy(x: CGFloat(w) / region.width, y: -CGFloat(h) / region.height)
         paint.translateBy(x: -region.minX, y: -region.minY)
-        draw(id, in: paint)
+        // The mask has a pixel grid of its own.
+        var plain = self
+        plain.statics = nil
+        plain.draw(id, in: paint)
         let p = src.bindMemory(to: UInt8.self, capacity: w * h * 4)
         let g = dst.bindMemory(to: UInt8.self, capacity: w * h)
         for i in 0..<(w * h) {
@@ -585,40 +592,45 @@ nonisolated struct Renderer {
     // MARK: Effects
 
     private func drawShadows(_ n: Node, path: CGPath, inner: Bool, in ctx: CGContext) {
-        for s in n.shadows where s.isEnabled && s.isInner == inner {
-            let reach = CGFloat(s.blur) * 3 + CGFloat(max(abs(s.x), abs(s.y))) + CGFloat(abs(s.spread ?? 0)) + 4
-            let caster = s.caster(path)
-            let box = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
-            ctx.saveGState()
-            // Keep the opaque caster outside the clip. Clipping it against its own
-            // antialiased edge leaves a dark hairline, or a black rim with spread.
-            let shift = box.width + reach
-            var displaced = s
-            displaced.x -= shift
-            applyShadow(displaced, of: n, in: ctx)
-            if let mode = s.blendMode { ctx.setBlendMode(mode.cgBlendMode) }
-            if s.isInner {
-                // Clip to the shape, then fill everything *outside* it so its shadow falls inward.
-                ctx.addPath(path)
-                ctx.clip()
-                ctx.translateBy(x: shift, y: 0)
-                ctx.addRect(box)
-                ctx.addPath(caster)
-                ctx.setFillColor(CGColor(gray: 0, alpha: 1))
-                ctx.fillPath(using: .evenOdd)
-            } else {
-                // Clip the shape out so only the shadow lands (Figma's default behaviour) and
-                // translucent fills don't darken.
-                ctx.addRect(box)
-                ctx.addPath(path)
-                ctx.clip(using: .evenOdd)
-                ctx.translateBy(x: shift, y: 0)
-                ctx.addPath(caster)
-                ctx.setFillColor(CGColor(gray: 0, alpha: 1))
-                ctx.fillPath()
-            }
-            ctx.restoreGState()
+        for (i, s) in n.shadows.enumerated() where s.isEnabled && s.isInner == inner {
+            if drawStaticShadow(i, s, of: n, path: path, in: ctx) { continue }
+            drawShadow(s, of: n, path: path, in: ctx)
         }
+    }
+
+    func drawShadow(_ s: Shadow, of n: Node, path: CGPath, in ctx: CGContext) {
+        let reach = CGFloat(s.blur) * 3 + CGFloat(max(abs(s.x), abs(s.y))) + CGFloat(abs(s.spread ?? 0)) + 4
+        let caster = s.caster(path)
+        let box = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
+        ctx.saveGState()
+        // Keep the opaque caster outside the clip. Clipping it against its own
+        // antialiased edge leaves a dark hairline, or a black rim with spread.
+        let shift = box.width + reach
+        var displaced = s
+        displaced.x -= shift
+        applyShadow(displaced, of: n, in: ctx)
+        if let mode = s.blendMode { ctx.setBlendMode(mode.cgBlendMode) }
+        if s.isInner {
+            // Clip to the shape, then fill everything *outside* it so its shadow falls inward.
+            ctx.addPath(path)
+            ctx.clip()
+            ctx.translateBy(x: shift, y: 0)
+            ctx.addRect(box)
+            ctx.addPath(caster)
+            ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+            ctx.fillPath(using: .evenOdd)
+        } else {
+            // Clip the shape out so only the shadow lands (Figma's default behaviour) and
+            // translucent fills don't darken.
+            ctx.addRect(box)
+            ctx.addPath(path)
+            ctx.clip(using: .evenOdd)
+            ctx.translateBy(x: shift, y: 0)
+            ctx.addPath(caster)
+            ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+            ctx.fillPath()
+        }
+        ctx.restoreGState()
     }
 
     // MARK: Content

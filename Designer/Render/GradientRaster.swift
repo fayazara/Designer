@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -29,15 +30,41 @@ nonisolated enum GradientRaster {
             let last = lut[lut.count - 1]
             return out.map { _ in last }
         }
-        let inv = m.inverted()
-        let kind = paint.kind
-        let sx = size.width / CGFloat(width), sy = size.height / CGFloat(height)
-        for j in 0..<height {
-            let y = (CGFloat(j) + 0.5) * sy
-            for i in 0..<width {
-                let p = CGPoint(x: (CGFloat(i) + 0.5) * sx, y: y).applying(inv)
-                let t = GradientMath.parameter(kind, unit: p)
-                out[j * width + i] = lut[min(max(Int((t * Double(lutSize - 1)).rounded()), 0), lutSize - 1)]
+        let inv = m.inverted(), sx = size.width / CGFloat(width), sy = size.height / CGFloat(height)
+        let n = vDSP_Length(width)
+        var count = Int32(width)
+        // Row by row: positions in the gradient's unit space, then along the ramp, then colours.
+        var x = [Float](repeating: 0, count: width), y = x, t = x
+        var stepX = Float(inv.a * sx), stepY = Float(inv.b * sx)
+        lut.withUnsafeBytes { ramp in
+            out.withUnsafeMutableBytes { pixels in
+                let ramp = ramp.bindMemory(to: Float.self).baseAddress!, pixels = pixels.bindMemory(to: Float.self).baseAddress!
+                for j in 0..<height {
+                    let first = CGPoint(x: 0.5 * sx, y: (CGFloat(j) + 0.5) * sy).applying(inv)
+                    var startX = Float(first.x), startY = Float(first.y)
+                    vDSP_vramp(&startX, &stepX, &x, 1, n)
+                    vDSP_vramp(&startY, &stepY, &y, 1, n)
+                    switch paint.kind {
+                    case .angular:
+                        vvatan2f(&t, y, x, &count)
+                        var turn = Float(1 / (2 * Double.pi))
+                        vDSP_vsmul(t, 1, &turn, &t, 1, n)
+                        // Counted from 0, not from half a turn back.
+                        vvfloorf(&x, t, &count)
+                        vDSP_vsub(x, 1, t, 1, &t, 1, n)
+                    case .diamond:
+                        vDSP_vabs(x, 1, &x, 1, n)
+                        vDSP_vabs(y, 1, &y, 1, n)
+                        vDSP_vadd(x, 1, y, 1, &t, 1, n)
+                    default:
+                        vDSP_vdist(x, 1, y, 1, &t, 1, n)
+                    }
+                    // The nearest entry of the ramp. Looking it up only copies, whatever the type.
+                    var last = Float(lutSize - 1), half: Float = 0.5, low: Float = 0, high = Float(lutSize) - 0.5
+                    vDSP_vsmsa(t, 1, &last, &half, &t, 1, n)
+                    vDSP_vclip(t, 1, &low, &high, &t, 1, n)
+                    vDSP_vindex(ramp, t, 1, pixels + j * width, 1, n)
+                }
             }
         }
         return out
@@ -50,7 +77,6 @@ nonisolated enum GradientRaster {
         let stops: [StopKey]
         let handles: GradientHandles
         let width: Int, height: Int
-        let rectWidth: Double, rectHeight: Double
     }
 
     private struct StopKey: Hashable {
@@ -71,6 +97,11 @@ nonisolated enum GradientRaster {
         cache.countLimit = 48
         return cache
     }()
+
+    /// What some thread is generating right now. The tiles of a layer are drawn side by side and
+    /// all need the same bitmap.
+    private static let making = NSCondition()
+    nonisolated(unsafe) private static var pending = Set<Key>()
 
     private static let counterLock = NSLock()
     nonisolated(unsafe) private static var counts = (hits: 0, misses: 0)
@@ -94,8 +125,17 @@ nonisolated enum GradientRaster {
         let w = max(2, Int((size.width / long * CGFloat(bucket)).rounded()))
         let h = max(2, Int((size.height / long * CGFloat(bucket)).rounded()))
         let key = Key(kind: paint.kind, stops: paint.sortedStops.map(StopKey.init), handles: paint.resolvedHandles(size: size),
-                      width: w, height: h, rectWidth: size.width, rectHeight: size.height)
+                      width: w, height: h)
         let box = KeyBox(key)
+        making.withLock {
+            while pending.contains(key) { making.wait() }
+            if cache.object(forKey: box) == nil { pending.insert(key) }
+        }
+        defer {
+            making.withLock {
+                if pending.remove(key) != nil { making.broadcast() }
+            }
+        }
         if let hit = cache.object(forKey: box) { counterLock.withLock { counts.hits += 1 }; return hit }
         counterLock.withLock { counts.misses += 1 }
         let px = pixels(paint, size: size, width: w, height: h)

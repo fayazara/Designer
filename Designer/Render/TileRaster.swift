@@ -10,14 +10,16 @@ nonisolated struct TileRaster: Sendable {
     let hidden: Set<UUID>
     let background: RGBA
     let key: PreviewTile
+    let statics: StaticLayers?
 
-    @MainActor init(_ frame: PreviewFrame, _ key: PreviewTile) {
+    @MainActor init(_ frame: PreviewFrame, _ key: PreviewTile, statics: StaticLayers? = nil) {
         document = frame.document
         page = frame.page
         index = frame.index.snapshot
-        hidden = frame.hidden.map { frame.lifted.union([$0]) } ?? frame.lifted
+        hidden = frame.leftOut
         background = frame.background
         self.key = key
+        self.statics = statics
     }
 
     func draw(into texture: MTLTexture, paths: PreviewPaths, backdrops: PreviewBackdrops) -> Bool {
@@ -36,6 +38,7 @@ nonisolated struct TileRaster: Sendable {
         renderer.cull = key.padded
         renderer.blur = BlurOptions(previewBackdrops: backdrops, base: background, roots: document.pages[page].rootIDs)
         renderer.hidden = hidden
+        renderer.statics = statics
         // Whole page, so a mask outside this tile still clips what is inside it.
         renderer.drawPage(page, in: ctx)
         guard let data = ctx.data else { return false }

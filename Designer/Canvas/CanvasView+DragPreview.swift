@@ -60,6 +60,22 @@ extension CanvasView {
         return .zero
     }
 
+    /// The layers the mouse is changing and how, from the moment it goes down on them or a handle.
+    var editedLayers: (ids: [UUID], edit: LiveScene.Edit) {
+        switch gesture {
+        case .translating(let state): (state.ids, .move)
+        case .pointing(_, _, .some, _, _, false): (editor.topLevelSelection.filter { !editor.document.isEffectivelyLocked($0) }, .move)
+        case .resizing(let state): (state.ids, .reshape)
+        case .rotating(let state): (state.ids, .turn)
+        case .creating(let state): (state.nodeID.map { [$0] } ?? [], .reshape)
+        case .pathPoint(let state): ([state.nodeID], .reshape)
+        case .pathBend(let state): ([state.nodeID], .reshape)
+        case .arc(let state): ([state.nodeID], .reshape)
+        case .gradient(let state): ([state.nodeID], .reshape)
+        default: ([], .move)
+        }
+    }
+
     func drawDragPreview(_ ctx: CGContext) {
         let preview = surface.presenting ? surface.displayedDrag : dragPreview
         let offset = surface.presenting ? surface.displayedOffset : dragOffset

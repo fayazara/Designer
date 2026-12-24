@@ -317,6 +317,7 @@ extension CanvasView {
                 editor.selection = [hit]
             }
             gesture = .pointing(start: page, startScreen: screen, hit: editor.selection.contains(hit) ? hit : nil, wasSelected: wasSelected, shift: shift, alt: flags.contains(.option))
+            needsDisplay = true
         } else {
             let base = shift ? editor.selection : []
             if !shift { editor.selection = [] }
