@@ -100,6 +100,66 @@ nonisolated extension Renderer {
         ctx.restoreGState()
     }
 
+    // MARK: Group shadows
+
+    /// A group has no outline of its own: its content casts the shadow, whatever its shape.
+    /// Spread needs an outline to grow, so it doesn't apply.
+    func drawGroupShadows(_ n: Node, inner: Bool, in ctx: CGContext) {
+        for s in n.shadows where s.isEnabled && s.isInner == inner && s.color.a > 0 {
+            let soft = Blur(radius: s.blur), offset = n.pageOffset(for: s)
+            var region = n.childIDs.reduce(CGRect.null) { $0.union(doc.visualBounds($1)) }
+            if let cull {
+                let reach = n.reach(of: s) + 1
+                region = region.intersection(cull.insetBy(dx: -reach, dy: -reach))
+            }
+            // Room for the blur to fade out in.
+            region = region.insetBy(dx: -soft.reach, dy: -soft.reach)
+            let scale = inner ? nil : reducedScale(for: soft, of: n, in: ctx)
+            guard !region.isNull, let bitmap = effectBitmap(covering: region, in: ctx, scale: scale) else { continue }
+            var content = self
+            content.shadowScale = bitmap.scale
+            content.cull = bitmap.rect
+            // Only the coverage matters: no backdrops, and all of the group even when the
+            // surrounding render stops inside it.
+            content.blur.stop = nil
+            content.blur.roots = nil
+            content.drawSiblings(n.childIDs, parent: n.id, uniform: true, in: bitmap.ctx)
+            let shape = inner ? bitmap.ctx.makeImage() : nil
+            Self.tint(bitmap, inner ? CGColor(gray: 0, alpha: 1) : s.color.cgColor)
+            Self.gaussianBlur(bitmap.ctx, sigma: soft.sigma * bitmap.scale)
+            guard var image = bitmap.ctx.makeImage() else { continue }
+            var delta = offset
+            if inner {
+                // What the moved, blurred content leaves uncovered inside the content itself.
+                guard let shape, let cut = effectBitmap(covering: region, in: ctx) else { continue }
+                Self.draw(shape, in: bitmap, to: cut.ctx)
+                cut.ctx.saveGState()
+                cut.ctx.setBlendMode(.destinationOut)
+                cut.ctx.translateBy(x: offset.width, y: offset.height)
+                Self.draw(image, in: bitmap, to: cut.ctx)
+                cut.ctx.restoreGState()
+                Self.tint(cut, s.color.cgColor)
+                guard let result = cut.ctx.makeImage() else { continue }
+                image = result
+                delta = .zero
+            }
+            ctx.saveGState()
+            if let mode = s.blendMode { ctx.setBlendMode(mode.cgBlendMode) }
+            ctx.translateBy(x: delta.width, y: delta.height)
+            Self.draw(image, in: bitmap, to: ctx)
+            ctx.restoreGState()
+        }
+    }
+
+    /// Replaces the colour of what a bitmap holds, keeping its coverage.
+    private static func tint(_ bitmap: EffectBitmap, _ color: CGColor) {
+        bitmap.ctx.saveGState()
+        bitmap.ctx.setBlendMode(.sourceIn)
+        bitmap.ctx.setFillColor(color)
+        bitmap.ctx.fill(bitmap.rect)
+        bitmap.ctx.restoreGState()
+    }
+
     // MARK: Background blur
 
     /// Replaces what lies behind the layer, inside its shape, with a blurred copy of it.

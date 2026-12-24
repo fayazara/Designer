@@ -45,7 +45,9 @@ extension Editor {
     private static func flattenKind(of n: Node, in doc: DesignDocument) -> FlattenKind? {
         switch n.kind {
         case .rectangle, .ellipse, .polygon, .star, .line, .arrow: return .bake
-        case .path: return n.cornerRadius > 0.01 && !(n.path?.points.isEmpty ?? true) ? .bake : nil
+        case .path:
+            let rounded = n.path?.points.contains { ($0.cornerRadius ?? n.cornerRadius) > 0.01 } ?? false
+            return rounded ? .bake : nil
         case .group: return BooleanGeometry.isOperand(n, in: doc) ? .merge : nil
         case .frame, .text, .image: return nil
         }

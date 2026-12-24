@@ -107,6 +107,8 @@ nonisolated enum FigGeometry {
         struct Segment { var start: Int; var end: Int; var t1: CGPoint; var t2: CGPoint }
         struct Region { var evenOdd: Bool; var loops: [[Int]] }
         var vertices: [CGPoint] = []
+        /// Each vertex's entry in the layer's `styleOverrideTable` (0 is none).
+        var styles: [Int] = []
         var segments: [Segment] = []
         var regions: [Region] = []
     }
@@ -130,7 +132,8 @@ nonisolated enum FigGeometry {
         net.segments.reserveCapacity(ns)
         net.regions.reserveCapacity(nr)
         for _ in 0..<nv {
-            guard u32() != nil, let x = f(), let y = f() else { return nil }
+            guard let style = u32(), let x = f(), let y = f() else { return nil }
+            net.styles.append(style)
             net.vertices.append(CGPoint(x: x, y: y))
         }
         for _ in 0..<ns {
@@ -154,7 +157,8 @@ nonisolated enum FigGeometry {
 
     /// The network as contours: every region loop, then the segments no region uses, chained
     /// into open (or closed) runs. Coordinates are scaled by `k` (normalised size → layer size).
-    static func contours(_ net: Network, scale k: CGSize) -> (contours: [Contour], evenOdd: Bool) {
+    /// `radii` holds the corner radius of each vertex style that sets one.
+    static func contours(_ net: Network, scale k: CGSize, radii: [Int: Double] = [:]) -> (contours: [Contour], evenOdd: Bool) {
         let v = net.vertices.map { CGPoint(x: $0.x * k.width, y: $0.y * k.height) }
         // Some .fig layers are editable anchors without any connected segments.
         if net.segments.isEmpty { return (v.map { Contour(points: [PathPoint($0)], closed: false) }, false) }
@@ -166,12 +170,15 @@ nonisolated enum FigGeometry {
             let b = seg.t2 == .zero ? nil : v[seg.end] + tangent(seg.t2)
             return reversed ? (seg.end, seg.start, b, a) : (seg.start, seg.end, a, b)
         }
+        func point(_ i: Int, inC: CGPoint? = nil) -> PathPoint {
+            PathPoint(v[i], inC: inC, cornerRadius: radii.isEmpty ? nil : radii[net.styles[i]])
+        }
         func contour(_ chain: [Oriented]) -> Contour? {
             guard let first = chain.first else { return nil }
-            var pts = [PathPoint(v[first.from])]
+            var pts = [point(first.from)]
             for s in chain {
                 pts[pts.count - 1].outC = s.c1
-                pts.append(PathPoint(v[s.to], inC: s.c2))
+                pts.append(point(s.to, inC: s.c2))
             }
             let closed = chain.last!.to == first.from && chain.count > 1
             if closed {

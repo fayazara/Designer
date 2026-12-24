@@ -460,7 +460,7 @@ nonisolated final class FigmaBuilder {
 
         switch kind {
         case .frame:
-            n.fills = fills(f["fillPaints"])
+            n.fills = fills(f["fillPaints"], size: n.rect.size)
             applyStrokes(f, to: &n)
             applyCorners(f, to: &n)
             n.clipsContent = type == "SECTION" ? false : !(f["frameMaskDisabled"]?.bool ?? false)
@@ -475,15 +475,15 @@ nonisolated final class FigmaBuilder {
                 case "XOR": .exclude
                 default: .union
                 }
-                n.fills = fills(f["fillPaints"])
+                n.fills = fills(f["fillPaints"], size: n.rect.size)
                 applyStrokes(f, to: &n)
             }
         case .rectangle:
-            n.fills = fills(f["fillPaints"])
+            n.fills = fills(f["fillPaints"], size: n.rect.size)
             applyStrokes(f, to: &n)
             applyCorners(f, to: &n)
         case .ellipse:
-            n.fills = fills(f["fillPaints"])
+            n.fills = fills(f["fillPaints"], size: n.rect.size)
             applyStrokes(f, to: &n)
             if let arc = f["arcData"] {
                 let start = arc["startingAngle"]?.double ?? 0, end = arc["endingAngle"]?.double ?? 2 * .pi
@@ -494,7 +494,7 @@ nonisolated final class FigmaBuilder {
                 if !e.isFullEllipse { n.arc = e }
             }
         case .polygon, .star:
-            n.fills = fills(f["fillPaints"])
+            n.fills = fills(f["fillPaints"], size: n.rect.size)
             applyStrokes(f, to: &n)
             n.sides = max(3, f["count"]?.int ?? (kind == .star ? 5 : 3))
             if kind == .star { n.innerRadius = f["starInnerScale"]?.double ?? 0.382 }
@@ -588,7 +588,12 @@ nonisolated final class FigmaBuilder {
            !net.segments.isEmpty || (f["fillGeometry"]?.array ?? []).isEmpty {
             let ns = CGSize(width: vd["normalizedSize"]?["x"]?.double ?? size.width, height: vd["normalizedSize"]?["y"]?.double ?? size.height)
             let k = CGSize(width: ns.width > 1e-9 ? size.width / ns.width : 1, height: ns.height > 1e-9 ? size.height / ns.height : 1)
-            (contours, evenOdd) = FigGeometry.contours(net, scale: k)
+            // Points can override the layer's corner radius, one by one.
+            var radii: [Int: Double] = [:]
+            for style in vd["styleOverrideTable"]?.array ?? [] {
+                if let id = style["styleID"]?.int, let r = style["cornerRadius"]?.double { radii[id] = r }
+            }
+            (contours, evenOdd) = FigGeometry.contours(net, scale: k, radii: radii)
         }
         if contours.isEmpty {
             for g in f["fillGeometry"]?.array ?? [] {
@@ -598,7 +603,7 @@ nonisolated final class FigmaBuilder {
             }
         }
         guard !contours.isEmpty else { return false }
-        n.fills = fills(f["fillPaints"])
+        n.fills = fills(f["fillPaints"], size: n.rect.size)
         applyStrokes(f, to: &n)
         n.cornerRadius = f["cornerRadius"]?.double ?? 0
         if place.scale != CGSize(width: 1, height: 1) {

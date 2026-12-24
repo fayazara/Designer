@@ -452,7 +452,12 @@ private struct PathPointSection: View {
                 Columns {
                     NumberField(label: "X", value: box.minX) { editor.setPathPointPosition(x: $0, y: nil) }
                     NumberField(label: "Y", value: box.minY) { editor.setPathPointPosition(x: nil, y: $0) }
-                    Color.clear
+                    if editor.editingPathNode?.kind == .path {
+                        NumberField(icon: "square.dashed", value: editor.selectedPathPointRadius, range: 0...10_000) { editor.setPathPointRadius($0) }
+                            .help("Corner radius")
+                    } else {
+                        Color.clear
+                    }
                 }
                 Columns {
                     FieldMenu(title: mirror?.title ?? "Mixed", icon: "arrow.left.and.right",
@@ -596,7 +601,7 @@ private struct AppearanceSection: View {
                     }
                     .help("Opacity")
                     if hasRadius {
-                        NumberField(icon: "square.dashed", value: common(nodes) { $0.hasIndependentCorners ? nil : $0.cornerRadius }.flatMap { $0 },
+                        NumberField(icon: "square.dashed", value: common(nodes) { $0.hasMixedCorners ? nil : $0.cornerRadius }.flatMap { $0 },
                                     range: 0...10_000) { r in
                             editor.updateSelection(key: "radius", name: "Corner Radius") { $0.setCornerRadius(r) }
                         }

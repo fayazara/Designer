@@ -321,7 +321,9 @@ nonisolated struct Renderer {
 
         // A boolean is drawn below as one shape; its children only define the outline.
         if n.kind == .group && !n.isBoolean {
+            if hasShadow { drawGroupShadows(n, inner: false, in: ctx) }
             drawSiblings(n.childIDs, parent: n.id, uniform: true, firstOnTop: n.paintsFirstOnTop, in: ctx)
+            if hasShadow, blur.stop?.reached != true { drawGroupShadows(n, inner: true, in: ctx) }
             return
         }
 

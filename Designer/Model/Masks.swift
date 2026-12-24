@@ -19,7 +19,21 @@ nonisolated enum Masks {
         let out = CGMutablePath()
         func add(_ id: UUID) {
             guard let n = doc.nodes[id], n.isVisible else { return }
-            if n.kind == .group {
+            if n.isBoolean {
+                // Its combined outline, holes included, not the shapes it is made from.
+                out.addPath(BooleanGeometry.resultPath(of: n, in: doc))
+            } else if n.kind == .group, containsMask(n.childIDs, in: doc) {
+                // Masks inside the group narrow what is above them, as when it is drawn.
+                var clip: CGPath?
+                for c in n.childIDs {
+                    let outline = path(for: c, in: doc)
+                    if doc.nodes[c]?.isActiveMask == true {
+                        clip = clip.map { $0.intersection(outline) } ?? outline
+                    } else {
+                        out.addPath(clip.map { outline.intersection($0) } ?? outline)
+                    }
+                }
+            } else if n.kind == .group {
                 for c in n.childIDs { add(c) }
             } else {
                 out.addPath(localPath(for: n), transform: n.transform)

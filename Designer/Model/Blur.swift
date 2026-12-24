@@ -46,7 +46,20 @@ extension Node {
     }
 
     nonisolated var blurReach: CGFloat {
-        max(activeLayerBlur?.reach ?? 0, activeBackgroundBlur?.reach ?? 0, activeTexture?.reach ?? 0)
+        max(activeLayerBlur?.reach ?? 0, activeBackgroundBlur?.reach ?? 0, activeTexture?.reach ?? 0, groupShadowReach)
+    }
+
+    /// A plain group's shadows are cast by what is in it, so a change to a child shows up
+    /// wherever its shadow falls.
+    nonisolated private var groupShadowReach: CGFloat {
+        guard kind == .group, !isBoolean else { return 0 }
+        return shadows.reduce(0) { $1.isEnabled ? max($0, reach(of: $1)) : $0 }
+    }
+
+    /// How far from its caster a shadow can land.
+    nonisolated func reach(of s: Shadow) -> CGFloat {
+        let d = pageOffset(for: s)
+        return Blur(radius: s.blur).reach + max(abs(d.width), abs(d.height))
     }
 
     nonisolated var hasBlur: Bool { activeLayerBlur != nil || activeBackgroundBlur != nil }

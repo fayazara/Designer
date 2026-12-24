@@ -19,7 +19,7 @@ nonisolated extension FigmaBuilder {
     }
 
     /// One Figma paint as a fill; nil for kinds Designer can't show (video, emoji, patterns).
-    func paint(_ p: KiwiValue) -> Paint? {
+    func paint(_ p: KiwiValue, size: CGSize) -> Paint? {
         let opacity = p["opacity"]?.double ?? 1
         let visible = p["visible"]?.bool ?? true
         let type = p["type"]?.string ?? "SOLID"
@@ -34,7 +34,7 @@ nonisolated extension FigmaBuilder {
             out = Paint(s[0].color)
             out.kind = type == "GRADIENT_LINEAR" ? .linear : type == "GRADIENT_RADIAL" ? .radial : type == "GRADIENT_ANGULAR" ? .angular : .diamond
             out.stops = s.count == 1 ? [s[0], GradientStop(position: 1, color: s[0].color)] : s
-            out.handles = handles(p["transform"], kind: out.kind)
+            out.handles = handles(p["transform"], kind: out.kind, size: size)
         case "IMAGE":
             guard let hash = p["image"]?["hash"]?.data, let asset = asset(forHash: hash) else {
                 note("Some pictures were missing from the file")
@@ -83,7 +83,7 @@ nonisolated extension FigmaBuilder {
 
     /// Figma's paint transform maps the layer's unit square to gradient space, where a linear
     /// gradient runs from (0, ½) to (1, ½) and radial ones are centred at (½, ½).
-    func handles(_ t: KiwiValue?, kind: PaintKind) -> GradientHandles? {
+    func handles(_ t: KiwiValue?, kind: PaintKind, size: CGSize) -> GradientHandles? {
         guard let m = CGAffineTransform(fig: t) else { return nil }
         let det = m.a * m.d - m.b * m.c
         guard abs(det) > 1e-12 else { return nil }
@@ -92,11 +92,11 @@ nonisolated extension FigmaBuilder {
             let p = CGPoint(x: x, y: y).applying(inv)
             return GradientPoint(Double(p.x), Double(p.y))
         }
-        if kind == .linear { return GradientHandles(start: g(0, 0.5), end: g(1, 0.5), width: g(0, 1)) }
+        if kind == .linear { return GradientMath.linearHandles(start: g(0, 0.5), end: g(1, 0.5), side: g(0, 1), size: size) }
         return GradientHandles(start: g(0.5, 0.5), end: g(1, 0.5), width: g(0.5, 1))
     }
 
-    func fills(_ list: KiwiValue?) -> [Paint] { (list?.array ?? []).compactMap(paint) }
+    func fills(_ list: KiwiValue?, size: CGSize) -> [Paint] { (list?.array ?? []).compactMap { paint($0, size: size) } }
 
     /// The single colour that stands in for a gradient or picture stroke.
     func strokeColor(_ p: KiwiValue) -> RGBA? {
@@ -141,7 +141,7 @@ nonisolated extension FigmaBuilder {
         for p in paints {
             guard let c = strokeColor(p) else { continue }
             var s = Stroke(color: c, width: weight, align: align, dash: dash, isEnabled: p["visible"]?.bool ?? true)
-            if p["type"]?.string?.hasPrefix("GRADIENT") == true, var g = paint(p) {
+            if p["type"]?.string?.hasPrefix("GRADIENT") == true, var g = paint(p, size: n.rect.size) {
                 g.isEnabled = true
                 s.paint = g
             }
@@ -323,7 +323,7 @@ nonisolated extension FigmaBuilder {
             }
         }
         n.textStyle = style
-        n.fills = fills(f["fillPaints"])
+        n.fills = fills(f["fillPaints"], size: n.rect.size)
         n.textRuns = runs(data, base: style, baseFill: n.fills.first, length: (n.text ?? "").utf16.count)
         guard !TextLayoutFonts.families.contains(style.fontFamily), n.textRuns == nil,
               !style.underline, style.strikethrough != true, !f.overridden.contains("textData"),

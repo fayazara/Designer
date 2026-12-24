@@ -137,10 +137,16 @@ extension Node {
 
     nonisolated var hasIndependentCorners: Bool { kind.supportsIndependentCorners && cornerRadii != nil }
 
+    /// Whether the corners differ, on a box or along a path, so no single radius describes them.
+    nonisolated var hasMixedCorners: Bool { hasIndependentCorners || (kind == .path && path?.hasPointRadii == true) }
+
     /// Sets one radius for every corner.
     nonisolated mutating func setCornerRadius(_ r: Double) {
         cornerRadius = r
         cornerRadii = nil
+        if path?.hasPointRadii == true {
+            for i in path!.points.indices { path!.points[i].cornerRadius = nil }
+        }
     }
 
     /// Sets the four corners. Equal corners collapse to the plain uniform radius; otherwise

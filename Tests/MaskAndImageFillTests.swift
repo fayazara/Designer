@@ -89,6 +89,31 @@ struct MaskAndImageFillTests {
         #expect(shot.isWhite(50, 50) && shot.isWhite(21, 50) && shot.isWhite(50, 85), "\(format): mask fill, stroke and shadow stay hidden")
     }
 
+    /// A Subtract used as a mask leaves its hole open, on its own or inside a mask group.
+    @Test(arguments: formats, [false, true])
+    func booleanMasksKeepTheirHoles(_ format: ExportFormat, grouped: Bool) async throws {
+        var (doc, frame) = artboard([node(.rectangle, 0, 0, 100, 100, red)])
+        var parent = frame.id
+        if grouped {
+            var group = node(.group, 10, 10, 80, 80, nil)
+            group.isMask = true
+            doc.insert(group, parent: parent, pageIndex: 0)
+            parent = group.id
+        }
+        var hole = node(.group, 10, 10, 80, 80, nil)
+        hole.booleanOp = .subtract
+        hole.isMask = true
+        doc.insert(hole, parent: parent, pageIndex: 0)
+        doc.insert(node(.rectangle, 10, 10, 80, 80, green), parent: hole.id, pageIndex: 0)
+        doc.insert(node(.ellipse, 35, 35, 30, 30, green), parent: hole.id, pageIndex: 0)
+        if grouped { doc.insert(node(.rectangle, 0, 0, 100, 100, green), parent: parent, pageIndex: 0) }
+        doc.insert(node(.rectangle, 0, 0, 100, 100, blue), parent: frame.id, pageIndex: 0)
+        if grouped { doc.nodes[parent]?.maskType = .alpha }
+        let shot = try await shoot(doc, format)
+        #expect(shot.isBlue(20, 50), "\(format): the solid part shows the content")
+        #expect(shot.isRed(50, 50), "\(format): the hole shows what is behind")
+    }
+
     @Test(arguments: formats)
     func hiddenMaskClipsNothing(_ format: ExportFormat) async throws {
         var mask = node(.ellipse, 20, 20, 60, 60, green)

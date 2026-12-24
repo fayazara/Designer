@@ -323,9 +323,11 @@ nonisolated struct PathPoint: Codable, Equatable, Sendable {
     var outC: CGPoint?
     /// Explicit mirroring; nil infers it from the handles (see `effectiveMirror`).
     var mirror: PathMirror?
+    /// This corner's own radius; nil follows the layer's `cornerRadius`.
+    var cornerRadius: Double?
 
-    init(_ p: CGPoint, inC: CGPoint? = nil, outC: CGPoint? = nil, mirror: PathMirror? = nil) {
-        self.p = p; self.inC = inC; self.outC = outC; self.mirror = mirror
+    init(_ p: CGPoint, inC: CGPoint? = nil, outC: CGPoint? = nil, mirror: PathMirror? = nil, cornerRadius: Double? = nil) {
+        self.p = p; self.inC = inC; self.outC = outC; self.mirror = mirror; self.cornerRadius = cornerRadius
     }
 
     var isSmooth: Bool { inC != nil || outC != nil }
@@ -345,12 +347,13 @@ nonisolated struct PathPoint: Codable, Equatable, Sendable {
     }
 
     func offset(by d: CGPoint) -> PathPoint {
-        PathPoint(p + d, inC: inC.map { $0 + d }, outC: outC.map { $0 + d }, mirror: mirror)
+        PathPoint(p + d, inC: inC.map { $0 + d }, outC: outC.map { $0 + d }, mirror: mirror, cornerRadius: cornerRadius)
     }
 
+    /// Moves the point with its layer as that is resized; like the layer's, its radius stays.
     func scaled(sx: CGFloat, sy: CGFloat) -> PathPoint {
         func s(_ q: CGPoint) -> CGPoint { CGPoint(x: q.x * sx, y: q.y * sy) }
-        return PathPoint(s(p), inC: inC.map(s), outC: outC.map(s), mirror: mirror)
+        return PathPoint(s(p), inC: inC.map(s), outC: outC.map(s), mirror: mirror, cornerRadius: cornerRadius)
     }
 
     /// Moves one handle to `c`; the other follows according to `mode`.
@@ -420,6 +423,9 @@ nonisolated struct VectorPath: Codable, Equatable, Sendable {
         if self.contourStarts == nil { self.closedContours = nil }
         if let flags = self.closedContours { self.closed = !flags.isEmpty && flags.allSatisfy { $0 } }
     }
+
+    /// Some corners have a radius of their own instead of the layer's.
+    var hasPointRadii: Bool { points.contains { $0.cornerRadius != nil } }
 }
 
 nonisolated enum ExportFormat: String, Codable, CaseIterable, Identifiable, Sendable {

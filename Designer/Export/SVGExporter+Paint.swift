@@ -48,7 +48,10 @@ nonisolated extension SVGExporter {
         var shapes = ""
         func add(_ nodeID: UUID) {
             guard let n = doc.nodes[nodeID], n.isVisible else { return }
-            if n.kind == .group {
+            if n.isBoolean || (n.kind == .group && Masks.containsMask(n.childIDs, in: doc)) {
+                // Shapes listed side by side add up, so holes have to be cut beforehand.
+                shapes += "<path d=\"\(d(Masks.path(for: nodeID, in: doc)))\"/>"
+            } else if n.kind == .group {
                 for c in n.childIDs { add(c) }
             } else {
                 shapes += "<path d=\"\(d(Masks.localPath(for: n)))\"\(transformAttribute(n))/>"

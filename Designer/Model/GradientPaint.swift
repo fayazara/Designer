@@ -69,6 +69,22 @@ nonisolated enum GradientMath {
         return (p(h.start), p(h.end), p(h.width))
     }
 
+    /// Handles for a linear gradient whose bands need not cross its line at a right angle, as when
+    /// a gradient was stretched along with its layer. Designer's bands always do, so the end moves
+    /// to where the same colours fall. `side` is any other point on the band through `start`.
+    static func linearHandles(start: GradientPoint, end: GradientPoint, side: GradientPoint, size: CGSize) -> GradientHandles {
+        let w = Double(size.width), h = Double(size.height)
+        // The normal of the band, and the line's travel across it, in the layer's points.
+        let nx = -(side.y - start.y) * h, ny = (side.x - start.x) * w
+        let length2 = nx * nx + ny * ny
+        var end = end
+        if w > 1e-9, h > 1e-9, length2 > 1e-18 {
+            let t = ((end.x - start.x) * w * nx + (end.y - start.y) * h * ny) / length2
+            if abs(t) > 1e-9 { end = GradientPoint(start.x + nx * t / w, start.y + ny * t / h) }
+        }
+        return GradientHandles(start: start, end: end, width: GradientPoint(start.x - (end.y - start.y), start.y + (end.x - start.x)))
+    }
+
     /// Maps the gradient's unit space (centre at 0, first axis (1,0), second axis (0,1)) to the
     /// layer's local space; nil when the axes are collinear.
     static func matrix(_ h: GradientHandles, size: CGSize) -> CGAffineTransform? {

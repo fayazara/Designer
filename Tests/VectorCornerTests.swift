@@ -33,6 +33,50 @@ struct VectorCornerTests {
         #expect(ShapeGeometry.vector(Self.square, cornerRadius: 0) == ShapeGeometry.vector(Self.square))
     }
 
+    @Test func pointRadiusOverridesTheLayers() throws {
+        var v = Self.square
+        v.points[1].cornerRadius = 20
+        // The raster's rows run bottom-up: the second point, (90, 10), samples at y = 87.
+        var red = Self.raster(ShapeGeometry.vector(v))
+        #expect(red(CGPoint(x: 87, y: 87)) > 220, "only the second corner is cut away")
+        for corner in [CGPoint(x: 12, y: 12), CGPoint(x: 87, y: 12), CGPoint(x: 12, y: 87)] { #expect(red(corner) < 35) }
+        v.points[1].cornerRadius = 0
+        red = Self.raster(ShapeGeometry.vector(v, cornerRadius: 20))
+        #expect(red(CGPoint(x: 87, y: 87)) < 35 && red(CGPoint(x: 12, y: 12)) > 220, "zero keeps a corner sharp")
+
+        // Kept through moves, resizes, reversal and saving; absent from files that never set it.
+        v.points[1].cornerRadius = 7
+        #expect(v.points[1].offset(by: CGPoint(x: 3, y: 3)).cornerRadius == 7 && v.points[1].scaled(sx: 2, sy: 3).cornerRadius == 7)
+        #expect(Contour(points: v.points, closed: true).reversed.points[2].cornerRadius == 7)
+        #expect(try JSONDecoder().decode(VectorPath.self, from: JSONEncoder().encode(v)) == v)
+        #expect(!String(decoding: try JSONEncoder().encode(Self.square), as: UTF8.self).contains("cornerRadius"))
+    }
+
+    @Test @MainActor func pointRadiusEditsAndScales() throws {
+        let editor = Editor()
+        var n = Node(kind: .path, name: "P", rect: CGRect(x: 0, y: 0, width: 80, height: 80))
+        n.path = VectorPath(points: Self.square.points.map { $0.offset(by: CGPoint(x: -10, y: -10)) }, closed: true)
+        n.cornerRadius = 5
+        editor.perform("Add") { $0.insert(n, parent: nil, pageIndex: 0) }
+        editor.editingPathID = n.id
+        editor.selectedPathPoints = [1, 2]
+        #expect(editor.selectedPathPointRadius == 5)
+        editor.setPathPointRadius(12)
+        editor.selectedPathPoints = [0, 1]
+        #expect(editor.selectedPathPointRadius == nil)
+        #expect(editor.document.nodes[n.id]?.path?.points.map(\.cornerRadius) == [nil, 12, 12, nil])
+
+        var doc = editor.document
+        Editor.scaleUniform([n.id], by: 2, about: .zero, in: &doc)
+        #expect(doc.nodes[n.id]?.path?.points[1].cornerRadius == 24 && doc.nodes[n.id]?.cornerRadius == 10)
+
+        // One radius for the whole layer replaces them all.
+        var whole = try #require(editor.document.nodes[n.id])
+        #expect(whole.hasMixedCorners)
+        whole.setCornerRadius(3)
+        #expect(!whole.hasMixedCorners && whole.cornerRadius == 3)
+    }
+
     @Test func radiusClampsToHalfTheShortestSide() {
         // A huge radius on a square becomes a circle (radius = half the side), not a mess.
         let b = ShapeGeometry.vector(Self.square, cornerRadius: 10_000).boundingBoxOfPath

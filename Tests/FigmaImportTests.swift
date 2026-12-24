@@ -160,12 +160,12 @@ struct FigmaImportTests {
     }
 
     /// A vector network blob: a filled triangle region plus an open, stroked tail.
-    static func network() -> Data {
+    static func network(styles: [Int] = [0, 0, 0, 0, 0]) -> Data {
         var d = Data()
         func u(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { d.append(contentsOf: $0) } }
         func f(_ v: Double) { withUnsafeBytes(of: Float(v).bitPattern.littleEndian) { d.append(contentsOf: $0) } }
         u(5); u(5); u(1)
-        for (x, y) in [(0.0, 0.0), (10.0, 0.0), (5.0, 10.0), (20.0, 10.0), (30.0, 0.0)] { u(0); f(x); f(y) }
+        for (i, (x, y)) in [(0.0, 0.0), (10.0, 0.0), (5.0, 10.0), (20.0, 10.0), (30.0, 0.0)].enumerated() { u(styles[i]); f(x); f(y) }
         // Triangle 0→1, 2→1 (stored backwards), 2→0; then the tail 1→3→4 with a curve on 3→4.
         for (s, e, t) in [(0, 1, 0.0), (2, 1, 0.0), (2, 0, 0.0), (1, 3, 0.0), (3, 4, 2.0)] {
             u(0); u(s); f(t); f(0); u(e); f(-t); f(0)
@@ -188,6 +188,38 @@ struct FigmaImportTests {
         #expect(path.points[3...].map(\.p) == [CGPoint(x: 20, y: 0), CGPoint(x: 40, y: 20), CGPoint(x: 60, y: 0)])
         #expect(path.points[4].outC == CGPoint(x: 44, y: 20), "the tangent is scaled too")
         #expect(n.strokes.first?.width == 2)
+    }
+
+    /// Points name a style; its radius overrides the layer's, zero included.
+    @Test func vectorPointsKeepTheirOwnCornerRadius() throws {
+        let r = try Self.build([Self.node(2, "VECTOR", parent: 1, name: "V", size: CGSize(width: 30, height: 10), [
+            "vectorData": Self.obj(["vectorNetworkBlob": .int(0), "normalizedSize": Self.vec(30, 10), "styleOverrideTable": .array([
+                Self.obj(["styleID": .int(1), "cornerRadius": Self.num(4)]),
+                Self.obj(["styleID": .int(2), "cornerRadius": Self.num(0)]),
+                Self.obj(["styleID": .int(3), "strokeCap": .enumCase("ROUND")]),
+            ])]),
+            "cornerRadius": Self.num(2), "fillPaints": .array([Self.solid(0, 0, 0)]),
+        ])], blobs: [Self.network(styles: [0, 1, 2, 3, 0])])
+        let n = try #require(Self.named(r, "V"))
+        #expect(n.cornerRadius == 2)
+        #expect(n.path?.points.map(\.cornerRadius) == [nil, 4, 0, 4, nil, nil])
+    }
+
+    /// Figma's bands follow the paint transform on the layer's box, so on a wide layer they are
+    /// rarely square to the gradient line.
+    @Test func skewedLinearGradientsKeepTheirColours() throws {
+        let t = CGAffineTransform(a: 0.0657, b: 0.3433, c: -0.3433, d: 0.0657, tx: 0.6406, ty: -0.4786)
+        let stops = KiwiValue.array([(0.0, 1.0), (1.0, 0.0)].map { at, a in
+            Self.obj(["position": Self.num(at), "color": Self.obj(["r": Self.num(1), "g": Self.num(1), "b": Self.num(1), "a": Self.num(a)])])
+        })
+        let paint = Self.obj(["type": .enumCase("GRADIENT_LINEAR"), "transform": Self.matrix(t), "stops": stops])
+        let size = CGSize(width: 727, height: 154)
+        let r = try Self.build([Self.node(2, "RECTANGLE", parent: 1, name: "R", size: size, ["fillPaints": .array([paint])])])
+        let fill = try #require(Self.named(r, "R")?.fills.first)
+        for p in [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 0.3, y: 0.6), CGPoint(x: 1, y: 1)] {
+            let got = GradientMath.parameter(of: fill, atLocal: CGPoint(x: p.x * size.width, y: p.y * size.height), size: size)
+            #expect(abs(got - Double(p.applying(t).x)) < 1e-4)
+        }
     }
 
     @Test func groupsFitTheirChildren() throws {

@@ -33,7 +33,57 @@ nonisolated enum ImageAdjuster {
         return out.transformed(by: CGAffineTransform(translationX: -out.extent.minX, y: -out.extent.minY))
     }
 
-    private static let toneCubeSize = 33
+    /// Exposure and contrast (−1…1) of one encoded channel value (0…1), as Figma shows them.
+    ///
+    /// Fitted to pictures rendered by Figma at a dozen settings, to within a few 8-bit levels.
+    /// Both work on linear light: contrast steepens the picture around a dark grey, and exposure
+    /// is worth five stops at full strength. Brightening rolls off towards white rather than
+    /// clipping, so highlights keep their shape.
+    static func light(_ x: Double, exposure: Double, contrast: Double) -> Double {
+        light(x, gain: Gain(exposure: exposure), contrast: contrast)
+    }
+
+    private static func light(_ x: Double, gain: Gain, contrast: Double) -> Double {
+        let pivot = 0.11
+        var v = x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+        if contrast != 0, v > 0 { v = pivot * pow(v / pivot, 1 + contrast) }
+        v = min(max(gain.apply(v), 0), 1)
+        return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055
+    }
+
+    /// Multiplies linear light. A gain above one follows 1 − e^(−bx), scaled to keep white
+    /// white, with `b` chosen so that the darkest tones get the whole gain.
+    private struct Gain {
+        let factor: Double
+        private var b = 0.0
+
+        init(exposure: Double) {
+            factor = pow(2, exposure * 5)
+            guard factor > 1.0001 else { return }
+            var low = 0.0, high = factor + 1
+            for _ in 0..<50 {
+                let mid = (low + high) / 2
+                if mid / (1 - exp(-mid)) < factor { low = mid } else { high = mid }
+            }
+            b = high
+        }
+
+        func apply(_ v: Double) -> Double {
+            b > 0 ? (1 - exp(-b * min(v, 1))) / (1 - exp(-b)) : v * factor
+        }
+    }
+
+    /// The whole curve for every 8-bit level, as `CIColorCurves` wants it: RGB floats.
+    /// Highlights and shadows go by the picture's own tones, so they come first.
+    private static func lightCurve(_ a: ImageAdjustments) -> Data {
+        let gain = Gain(exposure: a.exposure / 100)
+        let floats = (0..<256).flatMap { i -> [Float] in
+            let toned = tone(Double(i) / 255, highlights: a.highlights / 100, shadows: a.shadows / 100)
+            let v = Float(light(toned, gain: gain, contrast: a.contrast / 100))
+            return [v, v, v]
+        }
+        return floats.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
 
     /// The tone adjustment of one channel value (0…1) for highlights and shadows in −1…1:
     /// shadows lift or sink the darks, highlights the brights, and black and white stay put.
@@ -43,32 +93,22 @@ nonisolated enum ImageAdjuster {
             return t * t * (3 - 2 * t)
         }
         let shadow = s * 0.25 * (1 - x) * (1 - x) * smooth(0, 0.12, x)
-        let highlight = h * 0.25 * x * x * (1 - smooth(0.88, 1, x))
+        let highlight = h * 0.25 * x * x * x * x * (1 - smooth(0.88, 1, x))
         return min(max(x + shadow + highlight, 0), 1)
     }
 
-    /// A colour cube applying `tone` to each channel, as Core Image wants it: RGBA floats, red
-    /// varying fastest.
-    private static func toneCube(highlights h: Double, shadows s: Double) -> Data? {
-        let n = toneCubeSize
-        var floats = [Float]()
-        floats.reserveCapacity(n * n * n * 4)
-        let ramp = (0..<n).map { Float(tone(Double($0) / Double(n - 1), highlights: h, shadows: s)) }
-        for b in 0..<n { for g in 0..<n { for r in 0..<n { floats += [ramp[r], ramp[g], ramp[b], 1] } } }
-        return floats.withUnsafeBufferPointer { Data(buffer: $0) }
-    }
-
-    /// The filter chain: exposure, contrast and saturation, white balance, then tone.
+    /// The filter chain: tone, contrast and exposure as one curve, then saturation and white balance.
     static func adjusted(_ input: CIImage, _ a: ImageAdjustments) -> CIImage {
         var ci = input
-        if a.exposure != 0 {
-            ci = ci.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: a.exposure / 100 * 2])
-        }
-        if a.contrast != 0 || a.saturation != 0 {
-            ci = ci.applyingFilter("CIColorControls", parameters: [
-                kCIInputContrastKey: 1 + a.contrast / 100,
-                kCIInputSaturationKey: 1 + a.saturation / 100,
+        if a.exposure != 0 || a.contrast != 0 || a.highlights != 0 || a.shadows != 0 {
+            ci = ci.applyingFilter("CIColorCurves", parameters: [
+                "inputCurvesData": lightCurve(a),
+                "inputCurvesDomain": CIVector(x: 0, y: 1),
+                "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!,
             ])
+        }
+        if a.saturation != 0 {
+            ci = ci.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + a.saturation / 100])
         }
         if a.temperature != 0 || a.tint != 0 {
             // The "neutral" is the light the picture is assumed to be shot in: a hotter source
@@ -76,13 +116,6 @@ nonisolated enum ImageAdjuster {
             ci = ci.applyingFilter("CITemperatureAndTint", parameters: [
                 "inputNeutral": CIVector(x: 6500 + a.temperature / 100 * 2500, y: a.tint / 100 * 100),
                 "inputTargetNeutral": CIVector(x: 6500, y: 0),
-            ])
-        }
-        if a.highlights != 0 || a.shadows != 0, let cube = toneCube(highlights: a.highlights / 100, shadows: a.shadows / 100) {
-            ci = ci.applyingFilter("CIColorCubeWithColorSpace", parameters: [
-                "inputCubeDimension": toneCubeSize,
-                "inputCubeData": cube,
-                "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!,
             ])
         }
         return ci

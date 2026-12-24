@@ -302,10 +302,10 @@ struct PaintParityTests {
         #expect(try adjusted(mid) { $0.exposure = 50 }.r > base.r + 0.1)
         #expect(try adjusted(mid) { $0.exposure = -50 }.r < base.r - 0.1)
 
-        // Contrast pushes values away from mid grey.
+        // Contrast pushes values away from a dark grey.
         let light = RGBA(0.7, 0.7, 0.7, 1), dark = RGBA(0.3, 0.3, 0.3, 1)
         #expect(try adjusted(light) { $0.contrast = 60 }.r > 0.74)
-        #expect(try adjusted(dark) { $0.contrast = 60 }.r < 0.26)
+        #expect(try adjusted(dark) { $0.contrast = 60 }.r < 0.28)
 
         // Saturation: −100 is grey, + deepens.
         let tinted = RGBA(0.8, 0.4, 0.4, 1)
@@ -350,6 +350,31 @@ struct PaintParityTests {
         #expect(p.rotationDegrees == 90)
         p.imageRotation = -90
         #expect(p.rotationDegrees == 270)
+    }
+
+    /// Greys measured in Figma for the same picture and settings.
+    @Test(arguments: [
+        (raw: 157.0, figma: 43.0, exposure: -77.12, contrast: -6.864, highlights: 100.0),
+        (156, 229, 39.83, 11.95, 0),
+        (156, 51, -65.25, 0, 61.86),
+        (102, 22, -75.42, 0, 83.9),
+        // One cloud from shade to light: it brightens without going flat.
+        (102, 204, 51.69, 6.864, 44.92), (126, 224, 51.69, 6.864, 44.92), (150, 238, 51.69, 6.864, 44.92), (186, 248, 51.69, 6.864, 44.92),
+        (150, 185, 14.41, 7.881, 0),
+        (150, 128, -12.71, 9.915, 0),
+    ])
+    func adjustmentsMatchFigma(_ m: (raw: Double, figma: Double, exposure: Double, contrast: Double, highlights: Double)) throws {
+        let grey = m.raw / 255
+        let out = try adjusted(RGBA(grey, grey, grey, 1)) { $0.exposure = m.exposure; $0.contrast = m.contrast; $0.highlights = m.highlights }
+        #expect(abs(out.r * 255 - m.figma) <= 8, "\(m): \(out.r * 255)")
+    }
+
+    @Test func brighteningKeepsHighlightsApart() {
+        for e in [0.1, 0.5, 1] {
+            let steps = stride(from: 0.0, through: 1, by: 0.05).map { ImageAdjuster.light($0, exposure: e, contrast: 0) }
+            #expect(zip(steps, steps.dropFirst()).allSatisfy { $0 < $1 } && steps[0] == 0 && abs(steps.last! - 1) < 1e-6)
+        }
+        #expect(abs(ImageAdjuster.light(0.4, exposure: 0, contrast: 0) - 0.4) < 1e-9)
     }
 
     @Test func rotationTurnsThePictureClockwise() throws {

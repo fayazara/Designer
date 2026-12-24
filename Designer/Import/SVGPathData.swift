@@ -8,11 +8,11 @@ nonisolated struct Contour {
     var closed: Bool
 
     func applying(_ m: CGAffineTransform) -> Contour {
-        Contour(points: points.map { PathPoint($0.p.applying(m), inC: $0.inC?.applying(m), outC: $0.outC?.applying(m)) }, closed: closed)
+        Contour(points: points.map { PathPoint($0.p.applying(m), inC: $0.inC?.applying(m), outC: $0.outC?.applying(m), cornerRadius: $0.cornerRadius) }, closed: closed)
     }
 
     var reversed: Contour {
-        Contour(points: points.reversed().map { PathPoint($0.p, inC: $0.outC, outC: $0.inC) }, closed: closed)
+        Contour(points: points.reversed().map { PathPoint($0.p, inC: $0.outC, outC: $0.inC, cornerRadius: $0.cornerRadius) }, closed: closed)
     }
 
     /// A polygon through the curve, for area and containment tests.

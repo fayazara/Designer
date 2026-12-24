@@ -188,7 +188,10 @@ nonisolated enum SVGExporter {
             }
         }
 
+        /// Works in the layer's own space, or in the page's for a plain group: its children, which
+        /// cast the shadow, are written in page coordinates.
         mutating func shadowFilter(_ n: Node) -> String? {
+            let onPage = n.kind == .group && !n.isBoolean
             let shadows = n.shadows.filter(\.isEnabled)
             guard !shadows.isEmpty else { return nil }
             let id = uid("fx")
@@ -197,19 +200,20 @@ nonisolated enum SVGExporter {
             let reach = shadows.reduce(n.visualOutset) { current, shadow in
                 max(current, max(abs(shadow.x), abs(shadow.y)) + 1.5 * shadow.blur + abs(shadow.spread ?? 0))
             }
-            let bounds = n.localRect.insetBy(dx: -reach - 2, dy: -reach - 2)
+            let bounds = (onPage ? doc.visualBounds(n.id) : n.localRect).insetBy(dx: -reach - 2, dy: -reach - 2)
             var s = "    <filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\">\n"
             var drops: [String] = [], inners: [String] = []
             for (i, sh) in shadows.enumerated() {
                 let r = "s\(i)"
                 var source = "SourceAlpha"
-                let spread = (sh.spread ?? 0) * (sh.isInner ? -1 : 1)
+                let spread = onPage ? 0 : (sh.spread ?? 0) * (sh.isInner ? -1 : 1)
+                let offset = onPage ? n.pageOffset(for: sh) : CGSize(width: sh.x, height: sh.y)
                 if abs(spread) > 0.001 {
                     s += "      <feMorphology in=\"SourceAlpha\" operator=\"\(spread > 0 ? "dilate" : "erode")\" radius=\"\(f(abs(spread)))\" result=\"\(r)m\"/>\n"
                     source = "\(r)m"
                 }
                 s += "      <feGaussianBlur in=\"\(source)\" stdDeviation=\"\(f(sh.blur / 2))\" result=\"\(r)a\"/>\n"
-                s += "      <feOffset in=\"\(r)a\" dx=\"\(f(sh.x))\" dy=\"\(f(sh.y))\" result=\"\(r)b\"/>\n"
+                s += "      <feOffset in=\"\(r)a\" dx=\"\(f(offset.width))\" dy=\"\(f(offset.height))\" result=\"\(r)b\"/>\n"
                 if sh.isInner {
                     // Subtract after blurring so pixels outside the silhouette contribute.
                     s += "      <feComposite in=\"SourceAlpha\" in2=\"\(r)b\" operator=\"out\" result=\"\(r)c\"/>\n"
@@ -361,7 +365,8 @@ nonisolated enum SVGExporter {
                 shapeElements(localNode(n), d: shape, indent: indent + 1, filter: "", strokes: true)
                 body += "\(p)</g>\n"
             case .group:
-                body += "\(p)<g\(commonAttrs(n))>\n"
+                let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
+                body += "\(p)<g\(commonAttrs(n))\(filter)>\n"
                 siblings(n.childIDs, indent: indent + 1, uniform: true)
                 body += "\(p)</g>\n"
             case .frame:

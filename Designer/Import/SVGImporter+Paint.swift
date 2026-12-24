@@ -156,7 +156,10 @@ nonisolated extension SVGBuilder {
             let start = toLayer(p1), end = toLayer(p2)
             paint.kind = .linear
             let wx = end.x - start.x, wy = end.y - start.y
-            paint.handles = GradientHandles(start: start, end: end, width: GradientPoint(start.x - wy, start.y + wx))
+            // Stretching to the layer's box, or a skewing transform, tilts the bands. Text has no
+            // size yet, so its gradient stays along the line.
+            let side = isText ? GradientPoint(start.x - wy, start.y + wx) : toLayer(CGPoint(x: p1.x - (p2.y - p1.y), y: p1.y + (p2.x - p1.x)))
+            paint.handles = GradientMath.linearHandles(start: start, end: end, side: side, size: size)
             paint.angle = degrees(atan2(CGFloat(wy) * (isText ? 1 : size.height), CGFloat(wx) * (isText ? 1 : size.width)))
         } else {
             let c = CGPoint(x: value("cx", 0.5, reference: w), y: value("cy", 0.5, reference: h))

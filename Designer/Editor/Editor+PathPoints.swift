@@ -27,6 +27,13 @@ extension Editor {
         return modes.count == 1 ? modes.first : nil
     }
 
+    /// The corner radius shared by every selected anchor, or nil when mixed.
+    var selectedPathPointRadius: Double? {
+        guard let n = editingPathNode, let v = n.path else { return nil }
+        let radii = Set(validSelectedPathPoints.map { v.points[$0].cornerRadius ?? n.cornerRadius })
+        return radii.count == 1 ? radii.first : nil
+    }
+
     func selectAllPathPoints() {
         guard let v = editingPathNode?.path else { return }
         selectedPathPoints = Set(v.points.indices)
@@ -67,6 +74,16 @@ extension Editor {
         guard let b = selectedPathPointBounds else { return }
         let d = CGPoint(x: x.map { CGFloat($0) - b.minX } ?? 0, y: y.map { CGFloat($0) - b.minY } ?? 0)
         movePathPoints(by: d, key: "pointPos", name: "Move Points")
+    }
+
+    /// Rounds the selected corners; the others keep the radius they have.
+    func setPathPointRadius(_ r: Double) {
+        let sel = validSelectedPathPoints
+        guard !sel.isEmpty else { return }
+        editPathPoints(key: "pointRadius", name: "Corner Radius") { v, _ in
+            for i in sel { v.points[i].cornerRadius = max(r, 0) }
+            return true
+        }
     }
 
     func setPathPointMirror(_ mode: PathMirror) {

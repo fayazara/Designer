@@ -273,6 +273,7 @@ enum AgentNodeCodec {
                 decoded.id = n.id; decoded.kind = n.kind; decoded.parentID = n.parentID; decoded.childIDs = n.childIDs
                 decoded.sourceID = n.sourceID; decoded.overrides = n.overrides; decoded.syncedMainSize = n.syncedMainSize
                 decoded.isComponentSet = n.isComponentSet
+                if props["cornerRadius"] != nil, props["path"] == nil, decoded.path?.hasPointRadii == true { decoded.setCornerRadius(decoded.cornerRadius) }
                 if decoded.text != n.text, props["textRuns"] == nil { decoded.textRuns = nil }
                 n = decoded
             } catch let error as DecodingError {

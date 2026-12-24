@@ -236,7 +236,11 @@ extension Editor {
             n.height = max(n.height * k, 0.01)
             n.setCenter(anchor + (c - anchor) * k)
             if n.isPathBased, var path = n.path {
-                path.points = path.points.map { $0.scaled(sx: k, sy: k) }
+                path.points = path.points.map {
+                    var q = $0.scaled(sx: k, sy: k)
+                    q.cornerRadius = q.cornerRadius.map { $0 * k }
+                    return q
+                }
                 n.path = path
             }
             n.cornerRadius *= k

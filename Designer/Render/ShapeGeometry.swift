@@ -26,14 +26,19 @@ nonisolated enum ShapeGeometry {
     }
 
     /// Round the rendered outline only. The original anchors and controls remain editable.
+    /// A point's own radius wins over `cornerRadius`.
     static func vector(_ v: VectorPath, cornerRadius: CGFloat = 0) -> CGPath {
         let path = CGMutablePath()
         for (k, range) in v.contours.enumerated() {
             let closed = v.isClosed(contour: k)
             let points = Array(v.points[range])
             guard let first = points.first else { continue }
-            if cornerRadius > 0.01, cornerRadius.isFinite, points.count > 2 {
-                roundedContour(points, closed: closed, radius: cornerRadius, to: path)
+            let radii = points.map { p -> CGFloat in
+                let r = p.cornerRadius.map { CGFloat($0) } ?? cornerRadius
+                return r > 0.01 && r.isFinite ? r : 0
+            }
+            if points.count > 2, radii.contains(where: { $0 > 0 }) {
+                roundedContour(points, closed: closed, radii: radii, to: path)
             } else {
                 path.move(to: first.p)
                 for i in 1..<points.count {
@@ -46,16 +51,25 @@ nonisolated enum ShapeGeometry {
         return path
     }
 
-    private static func roundedContour(_ points: [PathPoint], closed: Bool, radius: CGFloat, to path: CGMutablePath) {
+    private static func roundedContour(_ points: [PathPoint], closed: Bool, radii: [CGFloat], to path: CGMutablePath) {
         // An explicit return to the first point before Z adds an empty edge.
         // Skip only constant segments, preserving loops with coincident endpoints.
+        // A corner made of coincident points takes the largest of their radii.
         var edges: [Cubic] = []
+        var corners: [CGFloat] = []
+        var pending: CGFloat = 0
         edges.reserveCapacity(points.count)
+        corners.reserveCapacity(points.count)
         for i in 0..<(closed ? points.count : points.count - 1) {
             let edge = Cubic(from: points[i], to: points[(i + 1) % points.count])
-            if edge.p0 != edge.p3 || edge.c1 != edge.p0 || edge.c2 != edge.p0 { edges.append(edge) }
+            pending = max(pending, radii[i])
+            guard edge.p0 != edge.p3 || edge.c1 != edge.p0 || edge.c2 != edge.p0 else { continue }
+            edges.append(edge)
+            corners.append(pending)
+            pending = 0
         }
         guard !edges.isEmpty else { path.move(to: points[0].p); return }
+        corners[0] = max(corners[0], pending)
         let n = closed ? edges.count : edges.count + 1
         let lengths = edges.map { $0.arcLength(to: 0.5) + $0.reversed.arcLength(to: 0.5) }
         var trims = [CGFloat](repeating: 0, count: n)
@@ -68,7 +82,7 @@ nonisolated enum ShapeGeometry {
             guard sum > 1e-5, difference > 1e-5 else { continue }
             let straight = incoming.isLine && outgoing.isLine
             // A sharp turn on a curved side can otherwise swallow a whole lobe.
-            let distance = radius * (straight ? difference / sum : min(2, difference / sum))
+            let distance = corners[i] * (straight ? difference / sum : min(2, difference / sum))
             trims[i] = min(distance, lengths[prev], lengths[i])
         }
 

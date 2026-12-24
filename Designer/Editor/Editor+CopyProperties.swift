@@ -80,7 +80,7 @@ extension Editor {
                 n.opacity = payload.opacity
                 n.blendMode = payload.blendMode
                 if let r = payload.cornerRadius, n.kind.supportsCornerRadius {
-                    n.cornerRadius = r
+                    n.setCornerRadius(r)
                     if n.kind.supportsIndependentCorners { n.cornerRadii = payload.cornerRadii; n.cornerSmoothing = payload.cornerSmoothing }
                 }
                 if n.kind.supportsIndependentCorners { n.strokeSides = payload.strokeSides }
