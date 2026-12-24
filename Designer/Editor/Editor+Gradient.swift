@@ -45,7 +45,7 @@ extension Editor {
     /// Edits the gradient fill of one layer without registering undo; call between
     /// `beginGesture` and `endGesture` for drags.
     func updateGradientInGesture(_ id: UUID, fill: Int, _ body: (inout Paint) -> Void) {
-        updateInGesture(structure: false, affecting: [id]) { doc in
+        updateInGesture(structure: false) { doc in
             guard doc.nodes[id]?.fills.indices.contains(fill) == true else { return }
             body(&doc.nodes[id]!.fills[fill])
         }

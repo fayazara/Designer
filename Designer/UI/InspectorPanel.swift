@@ -1575,10 +1575,10 @@ private struct ExportSection: View {
     }
 
     private func exportNow() {
-        var jobs: [(ids: [UUID], node: Node?, setting: ExportSetting)] = []
+        var jobs: [Exporter.Job] = []
         for n in nodes {
             let settings = n.exports.isEmpty ? [ExportSetting()] : n.exports
-            for s in settings { jobs.append(([n.id], n, s)) }
+            for s in settings { jobs.append(Exporter.Job(ids: [n.id], node: n, setting: s)) }
         }
         Exporter.run(jobs, document: editor.document, window: NSApp.keyWindow)
     }

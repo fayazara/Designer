@@ -31,7 +31,7 @@ extension Editor {
     private func editGuides(_ name: String, _ body: (inout [Guide]) -> Void) {
         let page = pageIndex
         beginGesture()
-        updateInGesture(affecting: []) { doc in
+        updateInGesture { doc in
             var guides = doc.pages[page].guides ?? []
             body(&guides)
             // A page without guides stays byte-identical to one saved before guides existed.

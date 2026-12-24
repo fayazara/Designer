@@ -28,6 +28,16 @@ geometry or pixel assertion for any behavior that needs an independent check.
 On a Metal-capable Mac the suite also compares GPU output against the reference
 renderer across tile boundaries. It exercises the AppKit surface, incremental edits,
 selection changes, camera motion, cache eviction, spatial queries and cancellation.
+
+`SceneDiffTests` protects the part that decides what to redraw after an edit. It makes
+random edits (moves, masks, booleans, blurs, reordering, reparenting, undo), draws the
+whole page before and after, and fails if any pixel changed outside the reported area.
+It also checks that the incrementally updated scene index matches one built from scratch.
+Extend its list of edits when adding a layer property that can paint outside its own box.
+
+`LifetimeTests` closes a window while idle, animating, typing and drawing tiles, and
+fails if the editor, canvas or surface stays alive.
+
 Set `DESIGNER_QUARTZ=1` when launching the app to compare the software fallback.
 The Preview signpost appears in Instruments under Points of Interest.
 
@@ -64,6 +74,18 @@ redo six times. It reports process physical footprint at checkpoints, including
 framework and allocator caches. These are samples, not peak values or the
 footprint of a running app window. Check for sustained growth across cycles
 and verify that an empty page holds zero tile bytes.
+
+## Interaction
+
+`InteractionBenchmark` drives the real canvas and editor over synthetic documents of
+388 and 19,400 layers. It reports how long edits and snapshots hold the main thread,
+how soon the first frame and the sharp picture after a zoom appear, and how often the
+picture and the screen are renewed during a 120-step live resize. A frame has 8.3 ms
+on a 120 Hz display.
+
+```sh
+DESIGNER_BENCHMARK=1 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test -c release -Xswiftc -enable-testing --filter InteractionBenchmark
+```
 
 ## Figma import
 

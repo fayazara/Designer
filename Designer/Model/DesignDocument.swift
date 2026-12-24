@@ -16,7 +16,7 @@ nonisolated struct Page: Codable, Identifiable, Equatable, Sendable {
 nonisolated struct DesignDocument: Codable, Sendable {
     var version = 1
     var pages: [Page]
-    var nodes: [UUID: Node] = [:]
+    var nodes = NodeTable()
     var assets: [UUID: Data] = [:]
     /// Shared colour, text and effect styles. Absent from older files.
     var styles = StyleLibrary()
@@ -39,7 +39,6 @@ nonisolated struct DesignDocument: Codable, Sendable {
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         pages = try c.decode([Page].self, forKey: .pages)
         var list = try c.nestedUnkeyedContainer(forKey: .nodes)
-        nodes.reserveCapacity(list.count ?? 0)
         while !list.isAtEnd {
             let node = try list.decode(Node.self)
             if nodes[node.id] == nil { nodes[node.id] = node }
@@ -115,50 +114,55 @@ nonisolated struct DesignDocument: Codable, Sendable {
 
     func pageIndex(containing id: UUID) -> Int? {
         var root = id
-        while let p = nodes[root]?.parentID { root = p }
+        while let p = nodes.parent(of: root) { root = p }
         return pages.firstIndex { $0.rootIDs.contains(root) }
     }
 
     func siblings(of id: UUID) -> [UUID] {
-        guard let n = nodes[id] else { return [] }
-        if let p = n.parentID { return nodes[p]?.childIDs ?? [] }
+        guard nodes.contains(id) else { return [] }
+        if let p = nodes.parent(of: id) { return nodes.children(of: p) }
         guard let pi = pageIndex(containing: id) else { return [] }
         return pages[pi].rootIDs
     }
 
     func children(of parent: UUID?, pageIndex: Int) -> [UUID] {
-        if let parent { return nodes[parent]?.childIDs ?? [] }
+        if let parent { return nodes.children(of: parent) }
         return pages[pageIndex].rootIDs
     }
 
     /// Parent first, root last.
     func ancestors(of id: UUID) -> [UUID] {
         var result: [UUID] = []
-        var cur = nodes[id]?.parentID
-        while let c = cur { result.append(c); cur = nodes[c]?.parentID }
+        var cur = nodes.parent(of: id)
+        while let c = cur { result.append(c); cur = nodes.parent(of: c) }
         return result
     }
 
     func isAncestor(_ a: UUID, of b: UUID) -> Bool {
-        var cur = nodes[b]?.parentID
-        while let c = cur { if c == a { return true }; cur = nodes[c]?.parentID }
+        var cur = nodes.parent(of: b)
+        while let c = cur { if c == a { return true }; cur = nodes.parent(of: c) }
         return false
     }
 
     /// Depth-first, excluding `id` itself.
     func descendants(of id: UUID) -> [UUID] {
         var out: [UUID] = []
-        func walk(_ i: UUID) { for c in nodes[i]?.childIDs ?? [] { out.append(c); walk(c) } }
+        func walk(_ i: UUID) { for c in nodes.children(of: i) { out.append(c); walk(c) } }
         walk(id)
         return out
     }
 
-    func depth(of id: UUID) -> Int { ancestors(of: id).count }
+    func depth(of id: UUID) -> Int {
+        var depth = 0
+        var cur = nodes.parent(of: id)
+        while let c = cur { depth += 1; cur = nodes.parent(of: c) }
+        return depth
+    }
 
     /// Is the node and every ancestor visible?
     func isEffectivelyVisible(_ id: UUID) -> Bool {
-        guard let n = nodes[id], n.isVisible else { return false }
-        return ancestors(of: id).allSatisfy { nodes[$0]?.isVisible ?? true }
+        guard nodes.isVisible(id) == true else { return false }
+        return ancestors(of: id).allSatisfy { nodes.isVisible($0) ?? true }
     }
 
     func isEffectivelyLocked(_ id: UUID) -> Bool {
@@ -179,13 +183,30 @@ nonisolated struct DesignDocument: Codable, Sendable {
         return r
     }
 
-    /// Indices of `ids` within their shared sibling list, sorted bottom → top.
+    /// `ids` in painting order, bottom → top. Layers of different pages go in page order.
     func sortedByZ(_ ids: [UUID]) -> [UUID] {
-        var order: [UUID: Int] = [:]
-        var i = 0
-        func walk(_ list: [UUID]) { for id in list { order[id] = i; i += 1; walk(nodes[id]?.childIDs ?? []) } }
-        for p in pages { walk(p.rootIDs) }
-        return ids.sorted { (order[$0] ?? 0) < (order[$1] ?? 0) }
+        guard ids.count > 1 else { return ids }
+        // Compare paths of positions from the page down, looking each sibling list up once.
+        var positions: [UUID?: [UUID: Int]] = [:]
+        func position(_ id: UUID, in parent: UUID?) -> Int {
+            if let known = positions[parent] { return known[id] ?? 0 }
+            let list = parent.map { nodes.children(of: $0) } ?? pages.flatMap(\.rootIDs)
+            let map = Dictionary(list.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            positions[parent] = map
+            return map[id] ?? 0
+        }
+        let keyed = ids.map { id -> (id: UUID, path: [Int]) in
+            var path: [Int] = []
+            var cur = id
+            while true {
+                let parent = nodes.parent(of: cur)
+                path.append(position(cur, in: parent))
+                guard let parent else { break }
+                cur = parent
+            }
+            return (id, path.reversed())
+        }
+        return keyed.sorted { $0.path.lexicographicallyPrecedes($1.path) }.map(\.id)
     }
 
     // MARK: Mutations
@@ -238,10 +259,10 @@ nonisolated struct DesignDocument: Codable, Sendable {
     }
 
     mutating func translate(_ id: UUID, dx: Double, dy: Double) {
-        guard var n = nodes[id] else { return }
-        n.x += dx; n.y += dy
-        nodes[id] = n
-        for c in n.childIDs { translate(c, dx: dx, dy: dy) }
+        guard nodes.contains(id) else { return }
+        nodes[id]?.x += dx
+        nodes[id]?.y += dy
+        for c in nodes.children(of: id) { translate(c, dx: dx, dy: dy) }
     }
 
     /// Rotates a node (and its subtree) about `pivot` by `delta` degrees.
@@ -273,10 +294,10 @@ nonisolated struct DesignDocument: Codable, Sendable {
     }
 
     mutating func refreshAncestorGroups(of id: UUID) {
-        var cur = nodes[id]?.parentID
+        var cur = nodes.parent(of: id)
         while let c = cur {
-            if nodes[c]?.kind == .group { fitGroup(c) }
-            cur = nodes[c]?.parentID
+            if nodes.kind(of: c) == .group { fitGroup(c) }
+            cur = nodes.parent(of: c)
         }
     }
 

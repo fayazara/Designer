@@ -251,7 +251,11 @@ struct AgentHandlers {
         return [.json(["total": .number(Double(result.total)), "results": .array(hits)])]
     }
 
-    func screenshot(_ args: AgentArguments) throws -> [JSONValue] {
+    /// Work a tool has checked and prepared that needs only a snapshot of the document, so it can
+    /// run away from the main thread.
+    typealias Drawing = @Sendable () throws -> [JSONValue]
+
+    func screenshot(_ args: AgentArguments) throws -> Drawing {
         let r = refs()
         var targets: [UUID]
         var pi = editor.pageIndex
@@ -268,66 +272,76 @@ struct AgentHandlers {
         }
         targets = targets.filter { doc.nodes[$0]?.isVisible == true }
         guard !targets.isEmpty, let bounds = Exporter.bounds(targets, in: doc), bounds.width > 0 || bounds.height > 0 else {
-            return [.text("Nothing visible to render.")]
+            return { [.text("Nothing visible to render.")] }
         }
         let maxSize = Double(args.int("maxSize", default: 1568))
         let longest = max(bounds.width, bounds.height)
         var scale = args.double("scale") ?? (longest < 400 ? 2 : 1)
         scale = min(scale, maxSize / max(longest, 1))
-        guard let image = Exporter.image(ids: targets, document: doc, scale: scale, background: doc.pages[pi].background),
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-            throw AgentError("Rendering failed.")
-        }
+        let doc = doc, ids = targets, size = scale, background = doc.pages[pi].background
         let label = targets.count == 1 ? "\"\(doc.nodes[targets[0]]?.name ?? "")\"" : "\(targets.count) layers"
-        return [
-            .image(png),
-            .text("\(label): \(Int(bounds.width))×\(Int(bounds.height)) pt at (\(Int(bounds.minX)), \(Int(bounds.minY))), rendered at \(String(format: "%.2f", scale))× (\(image.width)×\(image.height) px)."),
-        ]
+        return {
+            guard let image = Exporter.image(ids: ids, document: doc, scale: size, background: background),
+                  let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                throw AgentError("Rendering failed.")
+            }
+            return [
+                .image(png),
+                .text("\(label): \(Int(bounds.width))×\(Int(bounds.height)) pt at (\(Int(bounds.minX)), \(Int(bounds.minY))), rendered at \(String(format: "%.2f", size))× (\(image.width)×\(image.height) px)."),
+            ]
+        }
     }
 
-    func export(_ args: AgentArguments) throws -> [JSONValue] {
+    func export(_ args: AgentArguments) throws -> Drawing {
         let r = refs()
         let ids = try nodes(args, refs: r)
         guard let format = ExportFormat(rawValue: try args.string("format").lowercased()) else {
             throw AgentError("format must be one of \(ExportFormat.allCases.map(\.rawValue).joined(separator: ", ")).")
         }
         let scale = args.double("scale") ?? 1
-        var out: [JSONValue] = []
-        if let path = args.optionalString("path") {
-            let expanded = AgentFiles.expand(path)
-            var isDir: ObjCBool = false
-            let folder = path.hasSuffix("/") || (FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir) && isDir.boolValue) || ids.count > 1
-            let base = URL(fileURLWithPath: expanded)
-            if folder { try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true) }
-            var written: [String] = []
-            for id in ids {
-                guard let data = Exporter.data(ids: [id], document: doc, format: format, scale: scale) else { continue }
-                let setting = ExportSetting(scale: scale, format: format, suffix: "")
-                let url = folder ? base.appending(path: Exporter.fileName(for: doc.nodes[id], setting: setting)) : base
-                do { try data.write(to: url) } catch {
-                    throw AgentError("Couldn't write \(url.path): \(error.localizedDescription) Designer can only write inside ~/Documents/Designer or ~/Downloads; export there, or omit path to get the data back.")
+        let doc = doc
+        let path = args.optionalString("path")
+        let shortIDs = ids.map { r.short($0) }
+        return {
+            var out: [JSONValue] = []
+            if let path {
+                let expanded = AgentFiles.expand(path)
+                var isDir: ObjCBool = false
+                let folder = path.hasSuffix("/") || (FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir) && isDir.boolValue) || ids.count > 1
+                let base = URL(fileURLWithPath: expanded)
+                if folder { try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true) }
+                var written: [String] = []
+                for id in ids {
+                    try Task.checkCancellation()
+                    guard let data = Exporter.data(ids: [id], document: doc, format: format, scale: scale) else { continue }
+                    let setting = ExportSetting(scale: scale, format: format, suffix: "")
+                    let url = folder ? base.appending(path: Exporter.fileName(for: doc.nodes[id], setting: setting)) : base
+                    do { try data.write(to: url) } catch {
+                        throw AgentError("Couldn't write \(url.path): \(error.localizedDescription) Designer can only write inside ~/Documents/Designer or ~/Downloads; export there, or omit path to get the data back.")
+                    }
+                    written.append(url.path)
                 }
-                written.append(url.path)
+                return [.json(["written": .array(written.map { .string($0) })])]
             }
-            return [.json(["written": .array(written.map { .string($0) })])]
-        }
-        for id in ids {
-            guard let data = Exporter.data(ids: [id], document: doc, format: format, scale: scale) else { continue }
-            let name = doc.nodes[id]?.name ?? "Layer"
-            switch format {
-            case .svg: out.append(.text(String(decoding: data, as: UTF8.self)))
-            case .png: out.append(.image(data))
-            case .jpg: out.append(.image(data, mimeType: "image/jpeg"))
-            default:
-                let mime = format == .pdf ? "application/pdf" : format == .heic ? "image/heic" : "image/tiff"
-                out.append(["type": "resource", "resource": [
-                    "uri": .string("designer://export/\(r.short(id)).\(format.fileExtension)"),
-                    "mimeType": .string(mime), "blob": .string(data.base64EncodedString()),
-                ]])
+            for (id, short) in zip(ids, shortIDs) {
+                try Task.checkCancellation()
+                guard let data = Exporter.data(ids: [id], document: doc, format: format, scale: scale) else { continue }
+                let name = doc.nodes[id]?.name ?? "Layer"
+                switch format {
+                case .svg: out.append(.text(String(decoding: data, as: UTF8.self)))
+                case .png: out.append(.image(data))
+                case .jpg: out.append(.image(data, mimeType: "image/jpeg"))
+                default:
+                    let mime = format == .pdf ? "application/pdf" : format == .heic ? "image/heic" : "image/tiff"
+                    out.append(["type": "resource", "resource": [
+                        "uri": .string("designer://export/\(short).\(format.fileExtension)"),
+                        "mimeType": .string(mime), "blob": .string(data.base64EncodedString()),
+                    ]])
+                }
+                if ids.count > 1 { out.append(.text("↑ \(name)")) }
             }
-            if ids.count > 1 { out.append(.text("↑ \(name)")) }
+            return out.isEmpty ? [.text("Nothing to export.")] : out
         }
-        return out.isEmpty ? [.text("Nothing to export.")] : out
     }
 
     func getStyles() -> [JSONValue] {

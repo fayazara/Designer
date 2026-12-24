@@ -67,8 +67,8 @@ struct HomeView: View {
         .onAppear {
             HomeWindow.openAction = openWindow
             library.start()
-            library.reload()
         }
+        .onDisappear { library.pause() }
         .alert("Rename Design", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Rename") {

@@ -88,6 +88,10 @@ extension Node {
     /// Every asset this layer refers to: its picture and any image fills.
     nonisolated var assetRefs: [UUID] { (imageRef.map { [$0] } ?? []) + fills.compactMap { $0.kind == .image ? $0.imageRef : nil } }
 
+    /// Pictures the layer still needs while editing: a fill switched to solid can be switched
+    /// back to its image, so its picture counts too.
+    nonisolated var keptAssetRefs: [UUID] { (imageRef.map { [$0] } ?? []) + fills.compactMap(\.imageRef) }
+
     mutating func remapAssets(_ map: [UUID: UUID]) {
         if let ref = imageRef { imageRef = map[ref] ?? ref }
         for i in fills.indices { if let ref = fills[i].imageRef { fills[i].imageRef = map[ref] ?? ref } }

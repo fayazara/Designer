@@ -16,16 +16,18 @@ enum AgentScript {
     static func run(_ code: String, editor: Editor) async throws -> [JSONValue] {
         let state = ScriptState(editor: editor, toolNames: AgentTools.names.subtracting(unavailable).sorted())
         let batch = editor.beginAgentBatch()
+        // Cancelled when the script ends, so a closed document isn't kept for the rest of the limit.
+        let timer = Task { @MainActor in
+            guard (try? await Task.sleep(for: .seconds(timeLimit))) != nil else { return }
+            state.complete(.failure("The script ran past \(Int(timeLimit)) seconds and was stopped. Nothing was changed."))
+        }
+        defer { timer.cancel() }
         let outcome: ScriptOutcome = await withCheckedContinuation { continuation in
             state.finish = { continuation.resume(returning: $0) }
             let thread = Thread { evaluate(code, state: state) }
             thread.name = "Designer agent script"
             thread.stackSize = 8 << 20
             thread.start()
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(timeLimit))
-                state.complete(.failure("The script ran past \(Int(timeLimit)) seconds and was stopped. Nothing was changed."))
-            }
         }
         state.isClosed = true
         var reply: [JSONValue] = []

@@ -294,31 +294,102 @@ extension MetalPreviewTests {
 }
 
 extension MetalPreviewTests {
-    @Test func backgroundTilesDiscardStaleEdits() async throws {
-        let preview = try #require(MetalPreview())
+    /// A blurred card, which only workers can draw, over two tiles across and two down.
+    private func slowScene() -> (DesignDocument, UUID) {
         var doc = DesignDocument()
-        var node = Node(kind: .rectangle, name: "Blurred card", rect: CGRect(x: 8, y: 8, width: 180, height: 180))
+        var node = Node(kind: .rectangle, name: "Blurred card", rect: CGRect(x: 8, y: 8, width: 600, height: 600))
         node.layerBlur = Blur(radius: 12)
         node.fills = [Paint(.black)]
         doc.insert(node, parent: nil, pageIndex: 0)
+        return (doc, node.id)
+    }
+
+    /// Renders until nothing is missing or out of date.
+    private func settle(_ preview: MetalPreview, _ doc: DesignDocument, scale: CGFloat = 1, side: Int = 640) async throws -> [UInt8] {
+        for _ in 0..<1000 {
+            let pixels = try render(preview, doc, scale: scale, side: side)
+            if !preview.incomplete { return pixels }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(Bool(false), "tiles did not settle")
+        return []
+    }
+
+    @Test func tilesOvertakenByAnEditAreNotTakenForFinished() async throws {
+        let preview = try #require(MetalPreview())
+        var (doc, id) = slowScene()
         var updates = 0
         preview.onTileReady = { updates += 1 }
-        func waitForUpdate(_ count: Int) async throws {
-            for _ in 0..<500 where updates < count { try await Task.sleep(for: .milliseconds(5)) }
-            try #require(updates == count)
-        }
-        _ = try render(preview, doc)
-        _ = try render(preview, doc)
+        _ = try render(preview, doc, side: 640)
         #expect(preview.incomplete && preview.stats.rasterized == 0)
-        doc.nodes[node.id]?.fills = [Paint(RGBA(1, 0, 0))]
-        preview.invalidate([node.rect])
-        try await waitForUpdate(1)
-        #expect(preview.byteCount == 0)
-        _ = try render(preview, doc)
-        try await waitForUpdate(2)
-        let actual = try render(preview, doc)
-        #expect(!preview.incomplete && preview.stats.rasterized == 1)
-        #expect(actual[(80 * 256 + 80) * 4] == 0 && actual[(80 * 256 + 80) * 4 + 2] == 255)
+        doc.nodes[id]?.fills = [Paint(RGBA(1, 0, 0))]
+        preview.invalidate([doc.visualBounds(id)])
+        for _ in 0..<500 where updates < 4 { try await Task.sleep(for: .milliseconds(5)) }
+        // The old tiles landed. They may be shown, but not as the edited scene.
+        _ = try render(preview, doc, side: 640)
+        #expect(preview.holdingPreviousFrame && preview.incomplete)
+        let actual = try await settle(preview, doc)
+        #expect(!preview.holdingPreviousFrame)
+        #expect(actual[(80 * 640 + 80) * 4] == 0 && actual[(80 * 640 + 80) * 4 + 2] == 255)
+    }
+
+    /// Edits arriving faster than tiles can be drawn must not keep the canvas from updating.
+    @Test func continuousEditsKeepReachingTheScreen() async throws {
+        let preview = try #require(MetalPreview())
+        var (doc, id) = slowScene()
+        preview.onTileReady = {}
+        _ = try await settle(preview, doc)
+        let before = preview.pictures
+        var seen = Set<UInt8>()
+        for i in 1...60 {
+            doc.nodes[id]?.fills = [Paint(RGBA(Double(i) / 60, 0, 0))]
+            preview.invalidate([doc.visualBounds(id)])
+            let pixels = try render(preview, doc, side: 640)
+            // Whatever is shown comes from one moment: all four tiles agree.
+            let corners: [Int] = [51_280, 51_760, 358_480, 358_960]
+            let samples: [UInt8] = corners.map { pixels[$0 * 4 + 2] }
+            #expect(Set(samples).count == 1, "tiles of different edits side by side")
+            seen.insert(samples[0])
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        #expect(preview.pictures > before + 3)
+        #expect(seen.count > 3, "the picture changed only \(seen.count) times")
+        let final = try await settle(preview, doc)
+        #expect(final[(80 * 640 + 80) * 4 + 2] == 255)
+    }
+
+    @Test func zoomKeepsAPictureUpAndSharpens() async throws {
+        let preview = try #require(MetalPreview())
+        let (doc, _) = slowScene()
+        preview.onTileReady = {}
+        _ = try await settle(preview, doc)
+        for scale: CGFloat in [1.3, 1.9, 2.4, 1.5, 0.9, 0.55, 0.3] {
+            let pixels = try render(preview, doc, scale: scale, side: 128, settled: false)
+            #expect(pixels[(64 * 128 + 64) * 4] < 200, "blank at \(scale)")
+        }
+        let final = try await settle(preview, doc, scale: 0.3, side: 200)
+        #expect(preview.isAtScale(0.3))
+        let reference = MetalPreview()!
+        let expected = try render(reference, doc, scale: 0.3, side: 200)
+        let worst = zip(final, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        #expect(worst <= 2)
+    }
+
+    @Test func releasingMemoryKeepsTheScreen() async throws {
+        let preview = try #require(MetalPreview())
+        let (doc, _) = slowScene()
+        preview.onTileReady = {}
+        let before = try await settle(preview, doc)
+        let index = SceneIndex(doc, page: 0)
+        let frame = PreviewFrame(document: doc, page: 0, index: index, paths: PreviewPaths(), hidden: nil, background: .white,
+                                 origin: .zero, pixelsPerPoint: 1, viewport: CGSize(width: 640, height: 640))
+        for _ in 0..<400 where preview.prefetch(frame) { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(!preview.prefetch(frame), "drawing ahead comes to an end")
+        let full = preview.byteCount
+        preview.releaseMemory()
+        #expect(preview.byteCount < full)
+        let after = try render(preview, doc, side: 640)
+        #expect(!preview.incomplete && after == before)
     }
 
     @Test func alphaMaskAppliesOnceToOverlappingSiblings() throws {

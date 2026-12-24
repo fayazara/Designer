@@ -3,7 +3,7 @@ import Foundation
 
 /// `<text>` and `<tspan>`: one text layer per `<text>`, a line per absolutely positioned
 /// `<tspan>`, and a run wherever a `<tspan>` styles its text differently.
-extension SVGBuilder {
+nonisolated extension SVGBuilder {
     private struct Piece {
         var text: String
         var style: SVGStyle
@@ -167,7 +167,7 @@ extension SVGBuilder {
     }
 }
 
-extension SVGImporter {
+nonisolated extension SVGImporter {
     /// Sizes the imported text layers and puts each where its `<text>` anchor was. Needs TextKit,
     /// so it runs on the main actor after the (background) parse.
     @MainActor

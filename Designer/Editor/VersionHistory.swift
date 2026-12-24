@@ -25,7 +25,7 @@ final class VersionHistory {
     @ObservationIgnored private var lastCheckpointContent = 0
     @ObservationIgnored private var lastCheckpointDate = Date()
     @ObservationIgnored private var ticker: Task<Void, Never>?
-    @ObservationIgnored private var previews: [UUID: CGImage] = [:]
+    @ObservationIgnored private var previews = BoundedCache<UUID, CGImage>(limit: 32)
 
     init(editor: Editor, root: URL = VersionStore.defaultRoot) {
         self.editor = editor
@@ -60,7 +60,11 @@ final class VersionHistory {
         ticker?.cancel()
         ticker = nil
         // Keep whatever was done since the last checkpoint when the window goes away.
-        if hasUncheckpointedChanges { Task { await checkpoint(.automatic) } }
+        // The task holds the editor: nothing else may, by the time it runs.
+        if hasUncheckpointedChanges, let editor {
+            Task { _ = await checkpoint(.automatic); withExtendedLifetime(editor) {} }
+        }
+        previews.removeAll()
     }
 
     var hasUncheckpointedChanges: Bool { editor.map { $0.contentVersion != lastCheckpointContent } ?? false }
@@ -178,8 +182,9 @@ final class VersionHistory {
                 self?.finishPreview(id, nil)
                 return
             }
-            await Task.yield()
-            self.finishPreview(id, Self.renderThumbnail(doc))
+            // Skipping through versions only draws the one it stops on.
+            guard self.selectedID == id else { return }
+            self.finishPreview(id, await Task.detached(priority: .userInitiated) { Self.renderThumbnail(doc) }.value)
         }
     }
 
@@ -191,7 +196,7 @@ final class VersionHistory {
     }
 
     /// The first page, scaled to fit `maxSide`, drawn by the same renderer as the canvas.
-    static func renderThumbnail(_ doc: DesignDocument, maxSide: CGFloat = 720) -> CGImage? {
+    nonisolated static func renderThumbnail(_ doc: DesignDocument, maxSide: CGFloat = 720) -> CGImage? {
         guard let page = doc.pages.first else { return nil }
         let ids = page.rootIDs.filter { doc.nodes[$0]?.isVisible == true }
         guard let b = Exporter.bounds(ids, in: doc), b.width > 0, b.height > 0 else { return nil }
@@ -271,9 +276,11 @@ extension Editor {
         editingTextID = nil
         editingPathID = nil
         perform(actionName) { $0 = next }
-        if document.pageIndex(of: currentPageID) == nil { currentPageID = document.pages[0].id }
         selection = selection.filter { document.nodes[$0] != nil }
-        changed(structure: true)
+        if document.pageIndex(of: currentPageID) == nil {
+            currentPageID = document.pages[0].id
+            changed(structure: true)
+        }
         fitInitialCamera(force: true)
     }
 }

@@ -2,7 +2,7 @@ import AppKit
 
 /// SVG for text layers with mixed styling: each laid-out line becomes a `<tspan>` holding one
 /// nested `<tspan>` per run, carrying only the properties that differ from the `<text>`.
-extension SVGExporter {
+nonisolated extension SVGExporter {
     static func fontFamilyAttribute(_ family: String) -> String {
         family == TextStyle.systemFamily
             ? "-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif"
@@ -69,7 +69,7 @@ struct StyledMarker {
     var style: ResolvedRun
 }
 
-extension TextLayout {
+nonisolated extension TextLayout {
     /// Laid-out lines split by run, with baselines in node-local coordinates (vertical alignment
     /// applied), truncated lines ending in an ellipsis, and the list markers.
     static func styledLayout(_ n: Node) -> (lines: [StyledLine], markers: [StyledMarker]) {

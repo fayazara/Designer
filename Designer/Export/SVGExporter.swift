@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// Writes nodes as standalone SVG. Geometry comes from the same `ShapeGeometry` the renderer
 /// uses, so exports match the canvas (including smooth corners, stars and Bézier paths).
-enum SVGExporter {
+nonisolated enum SVGExporter {
     static func svg(ids: [UUID], document doc: DesignDocument) -> String {
         guard let b = Exporter.bounds(ids, in: doc) else { return "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" }
         var w = Writer(doc: doc)
@@ -538,14 +538,14 @@ enum SVGExporter {
     }
 }
 
-extension TextLayout {
+nonisolated extension TextLayout {
     /// Laid-out lines with baselines in node-local coordinates — used by SVG export.
     static func lines(_ n: Node) -> [(text: String, baseline: CGFloat)] {
         TextLayout.layout(n).baselines()
     }
 }
 
-extension TextLayout.LineLayout {
+nonisolated extension TextLayout.LineLayout {
     func baselines() -> [(text: String, baseline: CGFloat)] {
         let layout = manager
         var result: [(String, CGFloat)] = []

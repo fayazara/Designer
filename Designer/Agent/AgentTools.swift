@@ -225,6 +225,10 @@ enum AgentTools {
         switch name {
         case "versions": return try await h.versions(args)
         case "run_script": return try await AgentScript.run(args.string("code"), editor: editor)
+        // Drawn in the background: the user may be working while an agent looks.
+        case "get_screenshot", "export":
+            let draw = try name == "export" ? h.export(args) : h.screenshot(args)
+            return try await Task.detached(priority: .userInitiated) { try draw() }.value
         default:
             // Undo and redo close event groups themselves; read-only tools have nothing to group.
             if readOnlyNames.contains(name) || name == "undo" || name == "redo" {
@@ -247,8 +251,8 @@ enum AgentTools {
         case "get_tree": return try h.getTree(args)
         case "get_nodes": return try h.getNodes(args)
         case "find_nodes": return h.findNodes(args)
-        case "get_screenshot": return try h.screenshot(args)
-        case "export": return try h.export(args)
+        case "get_screenshot": return try h.screenshot(args)()
+        case "export": return try h.export(args)()
         case "get_styles": return h.getStyles()
         case "get_components": return h.getComponents()
         case "create_nodes": return try h.createNodes(args)
@@ -272,7 +276,7 @@ enum AgentTools {
     }
 }
 
-extension JSONValue {
+nonisolated extension JSONValue {
     static func text(_ s: String) -> JSONValue { ["type": "text", "text": .string(s)] }
     static func json(_ v: JSONValue) -> JSONValue { .text(v.compactString) }
     static func image(_ png: Data, mimeType: String = "image/png") -> JSONValue {

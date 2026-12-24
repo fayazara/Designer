@@ -132,7 +132,7 @@ nonisolated struct LibrarySnapshot: Codable, Equatable, Sendable {
 
 // MARK: - Building a snapshot
 
-extension LibrarySnapshot {
+nonisolated extension LibrarySnapshot {
     /// The library `doc` publishes: every main component (a set as a whole), what those contain
     /// instances of, and the document's own styles. `previous` is the last published manifest,
     /// which the change list and version numbering follow.

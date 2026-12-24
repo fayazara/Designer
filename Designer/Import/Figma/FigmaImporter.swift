@@ -206,7 +206,6 @@ nonisolated final class FigmaBuilder {
         }
         let roots = topLevel.map { build($0, depth: 0) }
         if byGuid.count != flat.count { note("Some layers had an invalid or excessively deep parent hierarchy") }
-        doc.nodes.reserveCapacity(byGuid.count)
 
         let canvases = roots.flatMap { $0.type == "DOCUMENT" ? $0.children : [$0] }.filter { $0.type == "CANVAS" }
         var pages: [Page] = []

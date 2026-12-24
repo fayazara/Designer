@@ -69,7 +69,7 @@ struct ComponentTests {
         let f = Fixture()
         let i = f.instance()
         f.editor.beginGesture()
-        f.editor.updateInGesture(affecting: [f.rect]) { $0.nodes[f.rect]?.width = 90 }
+        f.editor.updateInGesture { $0.nodes[f.rect]?.width = 90 }
         #expect(f.doc.nodes[i.rect]!.width == 90)
         f.editor.cancelGesture()
         #expect(f.doc.nodes[i.rect]!.width == 50)

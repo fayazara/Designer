@@ -6,7 +6,7 @@ extension DesignPackage {
     /// cancellation, undo and overlapping snapshots can all change the next baseline.
     nonisolated final class Cache: Sendable {
         struct Baseline: Sendable {
-            let nodes: [UUID: Node]
+            let nodes: NodeTable
             let chunks: [String: Chunk]
         }
         private let state = Mutex<Baseline?>(nil)
@@ -42,7 +42,7 @@ extension DesignPackage {
             return result
         }
 
-        static func encode(_ ids: [UUID], nodes: [UUID: Node], previous: Cache.Baseline?,
+        static func encode(_ ids: [UUID], nodes: NodeTable, previous: Cache.Baseline?,
                            encoder: JSONEncoder) throws -> (chunks: [String: Chunk], encoded: Int) {
             var chunks: [String: Chunk] = [:]
             var encoded = 0
@@ -51,7 +51,7 @@ extension DesignPackage {
                 // Compare actual values, including indirect changes from layout and components.
                 // The page roots and childIDs, not file order, determine stacking.
                 if let previous, let old = previous.chunks[name], old.ids == members,
-                   group.allSatisfy({ previous.nodes[$0] == nodes[$0] }) {
+                   group.allSatisfy({ nodes.sharesNode($0, with: previous.nodes) || previous.nodes[$0] == nodes[$0] }) {
                     chunks[name] = old
                     continue
                 }

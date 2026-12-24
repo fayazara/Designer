@@ -246,7 +246,7 @@ extension Editor {
             if ids.count == 1, let id = ids.first, frame.childIDs.firstIndex(of: id) == drop.index,
                document.nodes[id]?.layoutSizing?.absolute != true {
                 // Returning to the same slot only needs to settle that layout.
-                updateInGesture(affecting: ids) { _ in }
+                updateInGesture(settling: ids) { _ in }
             } else {
                 dropIntoAutoLayout(ids, drop)
             }
@@ -255,7 +255,7 @@ extension Editor {
             // Reparenting already solves layout. A same-parent drop only needs
             // to put flow children back into their enclosing layout.
             if !AutoLayoutEngine.affectedFrames(for: ids, in: document).isEmpty {
-                updateInGesture(structure: true, affecting: ids) { _ in }
+                updateInGesture(structure: true, settling: ids) { _ in }
             }
         }
     }

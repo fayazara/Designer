@@ -21,7 +21,7 @@ nonisolated struct SVGFilterEffects {
     var isEmpty: Bool { shadows.isEmpty && blur == nil && backgroundBlur == nil }
 }
 
-extension SVGBuilder {
+nonisolated extension SVGBuilder {
     /// The effects an element asks for besides its own geometry.
     struct Effects {
         var filter: SVGFilterEffects?

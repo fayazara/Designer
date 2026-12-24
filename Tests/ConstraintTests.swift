@@ -249,7 +249,7 @@ struct ConstraintTests {
         e.selection = [f.frame]
         let originals = [f.frame: f.doc.nodes[f.frame]!, f.child: f.doc.nodes[f.child]!]
         func drag(to width: Double, apply: Bool) {
-            e.updateInGesture(affecting: [f.frame]) { doc in
+            e.updateInGesture { doc in
                 var n = originals[f.frame]!
                 n.childIDs = doc.nodes[f.frame]!.childIDs
                 Editor.resize(&n, width: width, height: 100, anchorTopLeft: true)

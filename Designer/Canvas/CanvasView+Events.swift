@@ -241,11 +241,8 @@ extension CanvasView {
     }
 
     func frameTitleHit(_ screen: CGPoint) -> UUID? {
-        for id in editor.sceneIndex.frames.reversed() {
-            guard let n = editor.document.nodes[id], n.kind == .frame, n.isVisible, !n.isLocked else { continue }
-            if frameTitleRect(n).insetBy(dx: -2, dy: -2).contains(screen) { return id }
-        }
-        return nil
+        titledFrames(near: CGRect(origin: screen, size: CGSize(width: 1, height: 1)))
+            .last { !$0.isLocked && frameTitleRect($0).insetBy(dx: -2, dy: -2).contains(screen) }?.id
     }
 
     // MARK: Select tool
@@ -431,7 +428,7 @@ extension CanvasView {
     }
 
     private func translate(_ ids: [UUID], by inc: CGPoint) {
-        editor.updateInGesture(affecting: ids) { doc in
+        editor.updateInGesture { doc in
             for id in ids {
                 doc.translate(id, dx: inc.x, dy: inc.y)
                 doc.refreshAncestorGroups(of: id)
@@ -528,7 +525,7 @@ extension CanvasView {
         let nc = f.toPage(CGPoint(x: (l + r) / 2, y: (t + b) / 2))
 
         if let id = st.single, let orig = st.originals[id] {
-            editor.updateInGesture(affecting: [id]) { doc in
+            editor.updateInGesture { doc in
                 var n = orig
                 n.childIDs = doc.nodes[id]?.childIDs ?? orig.childIDs
                 n.parentID = doc.nodes[id]?.parentID
@@ -549,7 +546,7 @@ extension CanvasView {
             let old = CGRect(x: f.center.x - w0 / 2, y: f.center.y - h0 / 2, width: w0, height: h0)
             let new = CGRect(x: nc.x - nw / 2, y: nc.y - nh / 2, width: nw, height: nh)
             let ids = st.ids, originals = st.originals
-            editor.updateInGesture(affecting: ids) { doc in Editor.scale(ids, from: old, to: new, in: &doc, originals: originals) }
+            editor.updateInGesture { doc in Editor.scale(ids, from: old, to: new, in: &doc, originals: originals) }
         }
     }
 
@@ -579,7 +576,7 @@ extension CanvasView {
         st.delta = delta
         rotationLabel = "\(formatNumber(normalizeDegrees(st.base + delta), decimals: 1))°"
         let originals = st.originals, pivot = st.pivot, ids = st.ids
-        editor.updateInGesture(affecting: ids) { doc in
+        editor.updateInGesture { doc in
             var groups: [UUID] = []
             for (id, orig) in originals {
                 if orig.kind == .group { groups.append(id); continue }
@@ -619,7 +616,7 @@ extension CanvasView {
 
         if kind == .line || kind == .arrow {
             if shift { end = end.constrained45(from: start) }
-            editor.updateInGesture(affecting: [id]) { doc in
+            editor.updateInGesture { doc in
                 guard var n = doc.nodes[id] else { return }
                 let r = CGRect(from: start, to: end)
                 n.x = r.minX; n.y = r.minY; n.width = r.width; n.height = r.height
@@ -638,7 +635,7 @@ extension CanvasView {
         var rect = alt ? CGRect(x: start.x - abs(d.x), y: start.y - abs(d.y), width: abs(d.x) * 2, height: abs(d.y) * 2)
                        : CGRect(from: start, to: start + d)
         if editor.snapToPixels { rect = rect.integral }
-        editor.updateInGesture(affecting: [id]) { doc in
+        editor.updateInGesture { doc in
             guard var n = doc.nodes[id] else { return }
             n.x = rect.minX; n.y = rect.minY
             n.width = max(rect.width, kind == .text ? 8 : 0.01)
@@ -696,8 +693,6 @@ extension CanvasView {
         editor.endGesture("Draw")
     }
 
-    // MARK: Path editing
-
     // MARK: Scroll & zoom
 
     override func scrollWheel(with event: NSEvent) {
@@ -715,12 +710,14 @@ extension CanvasView {
         }
         if editor.tool == .pen { trackPen(event); updateCursor() }
         if let e = lastMouseEvent, case .translating = gesture { mouseDragged(with: e) }
+        if event.phase == .ended || event.momentumPhase == .ended { surface.cameraDidRest() }
     }
 
     override func magnify(with event: NSEvent) {
         stopCameraAnimation()
         editor.zoomBy(1 + event.magnification, around: screenPoint(event))
         if editor.tool == .pen { trackPen(event); updateCursor() }
+        if event.phase == .ended || event.phase == .cancelled { surface.cameraDidRest() }
     }
 
     override func smartMagnify(with event: NSEvent) {

@@ -249,7 +249,7 @@ extension CanvasView {
     /// Writes `m` back during a gesture, keeping its place in the tree.
     func replaceInGesture(_ m: Node) {
         let id = m.id
-        editor.updateInGesture(affecting: [id]) { doc in
+        editor.updateInGesture { doc in
             guard let current = doc.nodes[id] else { return }
             var m = m
             m.childIDs = current.childIDs

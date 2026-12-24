@@ -83,7 +83,7 @@ extension Editor {
 
     func updateInteraction(_ node: UUID, _ id: UUID, name: String = "Edit Interaction", _ change: @escaping (inout Interaction) -> Void) {
         guard let i = document.nodes[node]?.interactions?.firstIndex(where: { $0.id == id }) else { return }
-        performCoalesced(key: "interaction-\(id)", name: name, affecting: [node]) { doc in
+        performCoalesced(key: "interaction-\(id)", name: name) { doc in
             guard var list = doc.nodes[node]?.interactions, list.indices.contains(i) else { return }
             change(&list[i])
             doc.nodes[node]?.interactions = list
@@ -139,11 +139,11 @@ extension Editor {
 
     func renameFlow(_ frame: UUID, to name: String) {
         guard !name.isEmpty else { return }
-        performCoalesced(key: "flow-name-\(frame)", name: "Rename Flow", affecting: [frame]) { $0.nodes[frame]?.flowStart = name }
+        performCoalesced(key: "flow-name-\(frame)", name: "Rename Flow") { $0.nodes[frame]?.flowStart = name }
     }
 
     func setOverflowScrolling(_ frames: [UUID], to value: OverflowScrolling) {
-        performCoalesced(key: "overflow-scroll", name: "Overflow Scrolling", affecting: frames) { doc in
+        performCoalesced(key: "overflow-scroll", name: "Overflow Scrolling") { doc in
             for id in frames { doc.nodes[id]?.overflowScroll = value == .none ? nil : value }
         }
     }

@@ -46,7 +46,7 @@ extension Editor {
         if key.isEmpty {
             perform(name, structure: false, apply)
         } else {
-            performCoalesced(key: key, name: name, affecting: [id], apply)
+            performCoalesced(key: key, name: name, apply)
         }
     }
 

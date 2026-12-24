@@ -12,8 +12,6 @@ struct LayerRowModel: Identifiable, Equatable {
     var isExpanded: Bool
     var isVisible: Bool
     var isLocked: Bool
-    var isSelected: Bool
-    var inSelectedParent: Bool
     /// A mask layer, and a layer that a mask below it clips.
     var isMask = false
     var isMasked = false
@@ -21,31 +19,50 @@ struct LayerRowModel: Identifiable, Equatable {
     var component: ComponentRole = .none
 }
 
+/// The rows of the layer tree and what they were made from. Selecting doesn't change them: each
+/// visible row looks up its own selection, so a click costs the same however many are open.
+struct LayerRowList {
+    var version: Int
+    var page: UUID
+    var expanded: Set<UUID>
+    var rows: [LayerRowModel]
+}
+
 extension Editor {
     /// Flattened, top-most-first rows for the layer tree.
     var layerRows: [LayerRowModel] {
-        _ = structureVersion
-        let doc = document
-        let sel = selection
-        let expanded = expandedLayers
+        let version = structureVersion, page = currentPageID, expanded = expandedLayers
+        if let known = layerRowList, known.version == version, known.page == page, known.expanded == expanded { return known.rows }
+        let nodes = document.nodes
         var rows: [LayerRowModel] = []
-        func walk(_ ids: [UUID], depth: Int, parentSelected: Bool, parentHidden: Bool) {
-            let masked = Masks.masked(ids, in: doc)
-            for id in ids.reversed() {
-                guard let n = doc.nodes[id] else { continue }
-                let isSel = sel.contains(id)
+        func walk(_ ids: [UUID], depth: Int, parentHidden: Bool) {
+            // Everything above the lowest mask is clipped by one.
+            let mask = ids.firstIndex { nodes[$0]?.isActiveMask == true } ?? ids.count
+            for (i, id) in ids.enumerated().reversed() {
+                guard let n = nodes[id] else { continue }
                 let open = expanded.contains(id)
                 rows.append(LayerRowModel(id: id, depth: depth, name: n.name, kind: n.kind, symbol: n.booleanOp?.symbol ?? n.kind.symbol, hasChildren: !n.childIDs.isEmpty,
                                           isExpanded: open, isVisible: n.isVisible && !parentHidden, isLocked: n.isLocked,
-                                          isSelected: isSel, inSelectedParent: parentSelected,
-                                          isMask: n.isMask == true, isMasked: masked.contains(id),
+                                          isMask: n.isMask == true, isMasked: i > mask && !n.isActiveMask,
                                           layoutDirection: n.autoLayout?.direction,
                                           component: n.isMainComponent ? .main : n.isInstance ? .instance : .none))
-                if open { walk(n.childIDs, depth: depth + 1, parentSelected: parentSelected || isSel, parentHidden: parentHidden || !n.isVisible) }
+                if open { walk(n.childIDs, depth: depth + 1, parentHidden: parentHidden || !n.isVisible) }
             }
         }
-        walk(currentPage.rootIDs, depth: 0, parentSelected: false, parentHidden: false)
+        walk(currentPage.rootIDs, depth: 0, parentHidden: false)
+        layerRowList = LayerRowList(version: version, page: page, expanded: expanded, rows: rows)
         return rows
+    }
+
+    /// Whether a layer sits inside a selected one.
+    func isInsideSelection(_ id: UUID) -> Bool {
+        guard !selection.isEmpty else { return false }
+        var at = document.nodes.parent(of: id)
+        while let parent = at {
+            if selection.contains(parent) { return true }
+            at = document.nodes.parent(of: parent)
+        }
+        return false
     }
 }
 
@@ -183,9 +200,19 @@ private struct LayerList: View {
                     }
                 }
             }
-            .onChange(of: editor.selection) { _, sel in
-                if sel.count == 1, let id = sel.first { withAnimation(.snappy) { proxy.scrollTo(id) } }
-            }
+            .background { SelectionFollower(editor: editor, proxy: proxy) }
+        }
+    }
+}
+
+/// Scrolls the tree to a newly selected layer. Its own view, so only it watches the selection.
+private struct SelectionFollower: View {
+    let editor: Editor
+    let proxy: ScrollViewProxy
+
+    var body: some View {
+        Color.clear.onChange(of: editor.selection) { _, selection in
+            if selection.count == 1, let id = selection.first { withAnimation(.snappy) { proxy.scrollTo(id) } }
         }
     }
 }
@@ -227,7 +254,8 @@ private struct LayerRow: View {
     @FocusState private var nameFocused: Bool
 
     var body: some View {
-        let selected = row.isSelected
+        let _ = editor.structureVersion
+        let selected = editor.selection.contains(row.id)
         let fg: Color = selected ? .white : row.isVisible ? .primary : DS.tertiary
 
         HStack(spacing: 5) {
@@ -290,7 +318,7 @@ private struct LayerRow: View {
         .frame(height: DS.rowHeight)
         .background(
             RoundedRectangle(cornerRadius: DS.radiusSM, style: .continuous)
-                .fill(selected ? Color.accentColor : row.inSelectedParent ? Color.accentColor.opacity(0.1) : hovering ? DS.hoverFill : .clear)
+                .fill(selected ? Color.accentColor : editor.isInsideSelection(row.id) ? Color.accentColor.opacity(0.1) : hovering ? DS.hoverFill : .clear)
         )
         .overlay(alignment: dropIndicator == .above ? .top : .bottom) {
             if let d = dropIndicator, d != .inside {

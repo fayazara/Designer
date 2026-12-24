@@ -1,16 +1,16 @@
 import AppKit
 
 nonisolated extension TextLayout {
-    private static let baselinesLock = NSLock()
-    nonisolated(unsafe) private static var baselines: [String: Double] = [:]
+    private struct BaselineKey: Hashable { let text: String, style: TextStyle, runs: [TextRun]? }
+    private static let baselines = BoundedCache<BaselineKey, Double>(limit: 4096)
 
     /// Distance from the top of a text layer to its first line's baseline (what Figma's
     /// "Align baselines" lines up). Independent of the layer's width.
     static func firstBaseline(of n: Node) -> Double {
         let style = n.textStyle ?? TextStyle()
         let text = n.text ?? ""
-        let key = "\(text.hashValue)|\(text.count)|\(style.hashValue)|\(n.textRuns.map { "\($0.hashValue)" } ?? "")"
-        if let v = baselinesLock.withLock({ baselines[key] }) { return v }
+        let key = BaselineKey(text: text, style: style, runs: n.textRuns)
+        if let known = baselines[key] { return known }
         let attr = attributed(text.isEmpty ? " " : text, style: style, runs: n.textRuns, color: .black)
         let layout = LineLayout(attr, width: 1_000_000)
         let m = layout.manager
@@ -22,10 +22,7 @@ nonisolated extension TextLayout {
             value = Double(font(style).ascender)
         }
         value = max(value, 0)
-        baselinesLock.withLock {
-            if baselines.count > 2048 { baselines.removeAll() }
-            baselines[key] = value
-        }
+        baselines[key] = value
         return value
     }
 }

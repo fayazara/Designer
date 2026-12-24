@@ -2,7 +2,7 @@ import AppKit
 
 /// SVG pieces for image fills and masks. Pure string builders, so `SVGExporter.Writer` only
 /// has to own the ids and the `<defs>` buffer.
-extension SVGExporter {
+nonisolated extension SVGExporter {
     /// A node's local → page transform as an attribute, empty when it is the identity.
     static func transformAttribute(_ n: Node) -> String {
         let t = n.transform

@@ -22,7 +22,7 @@ extension Node {
     nonisolated var hasOverrides: Bool { overrides?.isEmpty == false }
 }
 
-enum Components {
+nonisolated enum Components {
     struct SyncResult {
         /// Instance roots that were rewritten.
         var touched: [UUID] = []
@@ -34,6 +34,19 @@ enum Components {
     // MARK: Queries
 
     static func isEmpty(_ doc: DesignDocument) -> Bool { !doc.nodes.values.contains { $0.isComponent == true || $0.componentID != nil } }
+
+    /// Whether a layer's component links are the same in both states. Nil is a layer that doesn't
+    /// exist, which only matters if the other state takes part in components.
+    static func sameLinks(_ a: Node?, _ b: Node?) -> Bool {
+        func isPlain(_ n: Node) -> Bool {
+            n.isComponent != true && n.componentID == nil && n.sourceID == nil && n.swapID == nil
+                && n.isComponentSet != true && n.variantValues == nil && n.variantProperties == nil
+        }
+        guard let a, let b else { return (a ?? b).map(isPlain) ?? true }
+        return a.isComponent == b.isComponent && a.componentID == b.componentID && a.sourceID == b.sourceID && a.swapID == b.swapID
+            && a.isComponentSet == b.isComponentSet && a.variantValues == b.variantValues && a.variantProperties == b.variantProperties
+            && a.componentProps == b.componentProps && a.boundProps == b.boundProps && a.overrides == b.overrides
+    }
 
     /// The main component that is `id` or contains it.
     static func main(containing id: UUID, in doc: DesignDocument) -> UUID? {
@@ -223,14 +236,10 @@ enum Components {
         }
     }
 
-    /// The layers of `ids` (or of the whole document) that mirror something, as they are now.
-    static func mirroredLayers(_ ids: [UUID]?, in doc: DesignDocument) -> [UUID: Node] {
+    /// The layers of `ids` that mirror something, as they are now.
+    static func mirroredLayers(_ ids: [UUID], in doc: DesignDocument) -> [UUID: Node] {
         var out: [UUID: Node] = [:]
-        if let ids {
-            for id in ids { if let n = doc.nodes[id], n.sourceID != nil || n.componentID != nil { out[id] = n } }
-        } else {
-            for (id, n) in doc.nodes where n.sourceID != nil || n.componentID != nil { out[id] = n }
-        }
+        for id in ids { if let n = doc.nodes[id], n.sourceID != nil || n.componentID != nil { out[id] = n } }
         return out
     }
 

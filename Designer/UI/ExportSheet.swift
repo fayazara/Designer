@@ -66,7 +66,7 @@ struct ExportSheet: View {
             footer
         }
         .frame(width: separateFiles ? 760 : 560)
-        .task { renderThumbnails() }
+        .task { await renderThumbnails() }
         .task(id: RenderKey(format: format, scale: scale, focus: focus)) { await refresh() }
     }
 
@@ -189,35 +189,42 @@ struct ExportSheet: View {
 
     // MARK: Rendering
 
-    private func render(_ ids: [UUID], fitting side: CGFloat) -> NSImage? {
-        guard let b = Exporter.bounds(ids, in: editor.document) else { return nil }
-        let s = min(2, side / max(b.width, b.height, 1))
+    private func render(_ ids: [UUID], fitting side: CGFloat) async -> NSImage? {
+        let doc = editor.document
         // JPG has no transparency: preview it flattened on white, like the file will be.
         let bg: RGBA? = format == .jpg ? .white : nil
-        guard let cg = Exporter.image(ids: ids, document: editor.document, scale: s, background: bg) else { return nil }
+        let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            guard let b = Exporter.bounds(ids, in: doc) else { return nil }
+            return Exporter.image(ids: ids, document: doc, scale: min(2, side / max(b.width, b.height, 1)), background: bg)
+        }.value
+        guard let cg = image else { return nil }
         return NSImage(cgImage: cg, size: CGSize(width: CGFloat(cg.width) / 2, height: CGFloat(cg.height) / 2))
     }
 
-    private func renderThumbnails() {
+    private func renderThumbnails() async {
         guard separateFiles else { return }
-        for (i, file) in files.prefix(60).enumerated() { thumbnails[i] = render(file, fitting: 96) }
+        for (i, file) in files.prefix(60).enumerated() where !Task.isCancelled { thumbnails[i] = await render(file, fitting: 96) }
     }
 
     private func refresh() async {
         guard let file = files[safe: focus] else { return }
-        preview = render(file, fitting: 1000)
         estimate = nil
+        let image = await render(file, fitting: 1000)
+        guard !Task.isCancelled else { return }
+        preview = image
         // Let rapid clicks settle before encoding the real file to measure it.
         try? await Task.sleep(for: .milliseconds(180))
         guard !Task.isCancelled else { return }
         if let px = pixelSize(file), format.isRaster, px.width * px.height > 24_000_000 { return }
-        estimate = Exporter.data(ids: file, document: editor.document, format: format, scale: format.isRaster ? scale : 1)?.count
+        let doc = editor.document, format = format, scale = format.isRaster ? scale : 1
+        let size = await Task.detached(priority: .utility) { Exporter.data(ids: file, document: doc, format: format, scale: scale)?.count }.value
+        if !Task.isCancelled { estimate = size }
     }
 
     private func export() {
         let setting = self.setting
         let doc = editor.document
-        let jobs = files.map { (ids: $0, node: node(for: $0), setting: setting) }
+        let jobs = files.map { Exporter.Job(ids: $0, node: node(for: $0), setting: setting) }
         dismiss()
         DispatchQueue.main.async { Exporter.run(jobs, document: doc, window: NSApp.keyWindow) }
     }

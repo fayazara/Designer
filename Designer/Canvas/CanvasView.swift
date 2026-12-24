@@ -247,7 +247,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { surface.purge() }
+        if window == nil {
+            // The display link would keep a closed window's canvas alive.
+            stopCameraAnimation()
+            surface.purge()
+        }
         needsDisplay = true
         window?.makeFirstResponder(self)
     }
@@ -329,6 +333,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if t >= 1 {
             editor.camera = a.to
             stopCameraAnimation()
+            surface.cameraDidRest()
         }
     }
 

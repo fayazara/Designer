@@ -261,25 +261,54 @@ extension CanvasView {
 
     // MARK: Frame titles
 
+    /// Widths of frame names. They are needed for every frame in view on every redraw, and
+    /// measuring text costs far more than all else the overlay does.
+    private static var titleWidths: [String: CGFloat] = [:]
+    private static let titleFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+
+    private static func titleWidth(_ name: String) -> CGFloat {
+        if let known = titleWidths[name] { return known }
+        let width = (name as NSString).size(withAttributes: [.font: titleFont]).width
+        if titleWidths.count >= 4096 { titleWidths.removeAll(keepingCapacity: true) }
+        titleWidths[name] = width
+        return width
+    }
+
     func frameTitleRect(_ n: Node) -> CGRect {
         let r = editor.camera.toScreen(n.aabb)
         let icon: CGFloat = n.isComponentLike ? 13 : 0
-        let width = min(max(r.width, 20), (n.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).width + 4 + icon)
+        let width = min(max(r.width, 20), Self.titleWidth(n.name) + 4 + icon)
         return CGRect(x: r.minX, y: r.minY - 18, width: width, height: 16)
     }
 
-    private func drawFrameTitles(_ ctx: CGContext) {
+    /// The top-level frames whose title can touch `screen`, bottom → top.
+    func titledFrames(near screen: CGRect) -> [Node] {
+        let area = screen.insetBy(dx: -24, dy: -24)
+        let page = CGRect(origin: editor.camera.toPage(area.origin), size: CGSize(width: area.width / zoom, height: area.height / zoom))
         let doc = editor.document
-        for id in editor.sceneIndex.frames {
-            guard let n = doc.nodes[id], n.kind == .frame, n.isVisible else { continue }
+        return editor.sceneIndex.candidates(editor.currentPage.rootIDs, parent: nil, in: page).compactMap { id in
+            guard doc.nodes.kind(of: id) == .frame, doc.nodes.isVisible(id) == true else { return nil }
+            return doc.nodes[id]
+        }
+    }
+
+    private func drawFrameTitles(_ ctx: CGContext) {
+        let lifted = dragPreview?.ids ?? []
+        // Layers being dragged are drawn away from where the document still has them.
+        let frames = titledFrames(near: bounds) + lifted.compactMap { id in
+            editor.document.nodes[id].flatMap { $0.parentID == nil && $0.kind == .frame && $0.isVisible ? $0 : nil }
+        }
+        var seen = Set<UUID>()
+        for n in frames where seen.insert(n.id).inserted {
+            let id = n.id
             var rect = frameTitleRect(n)
-            if dragPreview?.ids.contains(id) == true { rect = rect.offsetBy(dx: dragOffset.x * zoom, dy: dragOffset.y * zoom) }
+            if lifted.contains(id) { rect = rect.offsetBy(dx: dragOffset.x * zoom, dy: dragOffset.y * zoom) }
             guard rect.intersects(bounds) else { continue }
             let active = editor.selection.contains(id) || editor.hoveredID == id
             let color: NSColor = active ? NSColor.controlAccentColor : NSColor.secondaryLabelColor
             let para = NSMutableParagraphStyle()
             para.lineBreakMode = .byTruncatingTail
-            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: color, .paragraphStyle: para]
+            let attrs: [NSAttributedString.Key: Any] = [.font: Self.titleFont, .foregroundColor: color, .paragraphStyle: para]
             var textX = rect.minX
             if n.isComponentLike {
                 // A small diamond: filled for a main component, outlined for an instance.

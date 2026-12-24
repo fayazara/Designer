@@ -94,7 +94,7 @@ extension CanvasView {
         st.lastSweep = arc.sweep
         let id = st.nodeID
         let stored: EllipseArc? = arc.isFullEllipse && arc.start == 0 ? nil : arc
-        editor.updateInGesture(affecting: [id]) { doc in doc.nodes[id]?.arc = stored }
+        editor.updateInGesture { doc in doc.nodes[id]?.arc = stored }
         arcLabel(st.handle, arc)
     }
 

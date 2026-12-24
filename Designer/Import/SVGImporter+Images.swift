@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 
 /// `<image>`: pictures embedded as `data:` URIs or referenced by a relative file path.
-extension SVGBuilder {
+nonisolated extension SVGBuilder {
     /// The biggest linked picture file read from disk.
     private static let maxFileBytes = 100_000_000
 

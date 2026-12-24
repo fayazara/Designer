@@ -232,6 +232,8 @@ nonisolated final class AgentConnection: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.fayazahmed.Designer.agent-connection")
     private var readSource: DispatchSourceRead?
     private var buffer = Data()
+    /// How much of `buffer` is known to hold no line end, so a long message isn't rescanned per chunk.
+    private var scanned = 0
     private var isClosed = false
 
     var onMessage: (@Sendable (JSONValue) -> Void)?
@@ -280,16 +282,19 @@ nonisolated final class AgentConnection: @unchecked Sendable {
             closeOnQueue()
             return
         }
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            let line = buffer[buffer.startIndex..<newline]
-            buffer.removeSubrange(buffer.startIndex...newline)
+        var start = buffer.startIndex
+        while let newline = buffer[(max(start, buffer.startIndex + scanned))...].firstIndex(of: 0x0A) {
+            let line = Data(buffer[start..<newline])
+            start = newline + 1
             guard !line.isEmpty else { continue }
-            if let message = try? JSONValue.decoder.decode(JSONValue.self, from: Data(line)) {
+            if let message = try? JSONValue.decoder.decode(JSONValue.self, from: line) {
                 onMessage?(message)
             } else {
                 send(AgentProtocol.error(.null, code: -32700, message: "Parse error"))
             }
         }
+        if start > buffer.startIndex { buffer = Data(buffer[start...]) }
+        scanned = buffer.count
     }
 
     private func closeOnQueue() {
@@ -298,6 +303,9 @@ nonisolated final class AgentConnection: @unchecked Sendable {
         readSource?.cancel()
         readSource = nil
         onClose?()
+        // Both hold the session, which holds this connection.
+        onMessage = nil
+        onClose = nil
     }
 }
 

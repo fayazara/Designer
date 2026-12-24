@@ -147,9 +147,6 @@ extension DesignDocument {
         nodes.values.filter { $0.linkedStyleIDs.contains(id) }.map(\.id)
     }
 
-    /// Layers that link to any style.
-    nonisolated var styledNodeIDs: [UUID] { nodes.values.filter { !$0.linkedStyleIDs.isEmpty }.map(\.id) }
-
     /// A library of just the styles `nodes` link to, for copying between documents.
     nonisolated func stylesUsed(by nodes: [Node]) -> StyleLibrary {
         let used = Set(nodes.flatMap(\.linkedStyleIDs))

@@ -11,12 +11,11 @@ extension Editor {
     /// One style-library edit: the library changes, every layer that follows it is rewritten,
     /// and it is a single undo step. Repeated edits with the same `key` merge (colour drags).
     private func editLibrary(name: String, key: String?, _ body: @escaping (inout StyleLibrary) -> Void) {
-        let users = document.styledNodeIDs
         let apply: (inout DesignDocument) -> Void = { doc in
             body(&doc.styles)
             doc.syncStyles()
         }
-        if let key { performCoalesced(key: key, name: name, structure: false, affecting: users, apply) }
+        if let key { performCoalesced(key: key, name: name, structure: false, apply) }
         else { perform(name, structure: false, apply) }
     }
 

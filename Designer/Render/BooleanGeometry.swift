@@ -74,10 +74,10 @@ nonisolated enum BooleanGeometry {
     static func resultPath(of boolean: Node, in doc: DesignDocument) -> CGPath {
         guard let op = boolean.booleanOp else { return CGPath(rect: .null, transform: nil) }
         let key = signature(of: boolean, in: doc)
-        if let hit = cache.lookup(boolean.id, key) { return hit }
+        if let hit = cache[boolean.id], hit.key == key { return hit.path }
         let parts = boolean.childIDs.compactMap { operandPath($0, in: doc) }
         let path = parts.isEmpty ? CGPath(rect: .null, transform: nil) : combine(op, parts)
-        cache.store(boolean.id, key, path)
+        cache[boolean.id] = (key, path)
         return path
     }
 
@@ -134,25 +134,9 @@ nonisolated enum BooleanGeometry {
         return keys
     }
 
-    /// Results are looked up on every repaint and while dragging, so keep the last one per
-    /// boolean. Tiles can render off the main thread, hence the lock.
-    private final class Cache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var entries: [UUID: (key: [Key], path: CGPath)] = [:]
-
-        func lookup(_ id: UUID, _ key: [Key]) -> CGPath? {
-            lock.lock(); defer { lock.unlock() }
-            guard let e = entries[id], e.key == key else { return nil }
-            return e.path
-        }
-
-        func store(_ id: UUID, _ key: [Key], _ path: CGPath) {
-            lock.lock(); defer { lock.unlock() }
-            if entries.count >= 1024 { entries.removeAll(keepingCapacity: true) }
-            entries[id] = (key, path)
-        }
-    }
-    private static let cache = Cache()
+    /// Results are looked up on every repaint and while dragging, so the last one per boolean is
+    /// kept. Tiles are drawn on several threads.
+    private static let cache = BoundedCache<UUID, (key: [Key], path: CGPath)>(limit: 4096)
 
     // MARK: Outline stroke
 

@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-extension SVGBuilder {
+nonisolated extension SVGBuilder {
     /// The `id` in `url(#id)` (quotes allowed), or nil.
     static func reference(_ value: String?) -> String? {
         guard let v = value?.trimmingCharacters(in: .whitespaces), v.hasPrefix("url(") else { return nil }

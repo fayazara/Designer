@@ -185,7 +185,7 @@ extension CanvasView {
         textEdit.pending = nil
         editor.emptyParagraphList = nil
         textEdit.signature = nil
-        editor.updateInGesture(affecting: [id]) { doc in
+        editor.updateInGesture { doc in
             guard var n = doc.nodes[id] else { return }
             // With a case transform the view holds transformed text: the model takes what was
             // actually typed instead.

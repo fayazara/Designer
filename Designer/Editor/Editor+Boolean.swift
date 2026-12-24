@@ -300,15 +300,4 @@ extension Editor {
             return copy
         }
     }
-
-    /// A boolean's outline changes when any operand does, so its footprint must be repainted
-    /// along with the edited layers.
-    func includingBooleanAncestors(_ ids: [UUID]) -> [UUID] {
-        var out = ids
-        var seen = Set(ids)
-        for id in ids {
-            for a in document.ancestors(of: id) where document.nodes[a]?.isBoolean == true && seen.insert(a).inserted { out.append(a) }
-        }
-        return out
-    }
 }

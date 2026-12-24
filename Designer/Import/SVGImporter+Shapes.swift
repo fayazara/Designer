@@ -27,7 +27,7 @@ nonisolated struct SVGDecomposed {
     }
 }
 
-extension SVGBuilder {
+nonisolated extension SVGBuilder {
     /// A shape before paint: the node (no parent yet) and its bounds in the element's own space,
     /// which `objectBoundingBox` gradients and clips are measured against.
     struct Shape {

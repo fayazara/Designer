@@ -200,6 +200,8 @@ final class Editor {
 
     // Canvas hooks.
     @ObservationIgnored private var cachedIndex: SceneIndex?
+    /// Kept by `layerRows`.
+    @ObservationIgnored var layerRowList: LayerRowList?
     @ObservationIgnored let previewPaths = PreviewPaths()
     @ObservationIgnored var onDamage: (([CGRect]?) -> Void)?
     var sceneIndex: SceneIndex {
@@ -308,24 +310,37 @@ final class Editor {
 
     // MARK: Change tracking
 
-    // Local edits report both footprints. Unknown edits, reordering and undo
-    // conservatively discard the index and all tiles.
-    private func footprints(_ ids: [UUID]?) -> [CGRect]? {
-        ids.map { includingBooleanAncestors($0).map { document.visualBounds($0) } }
+    /// The document was replaced or another page is showing: nothing drawn or indexed is kept.
+    func changed(structure: Bool) {
+        cachedIndex = nil
+        onDamage?(nil)
+        bumpVersions(structure: structure)
     }
 
-    func changed(structure: Bool, affected: [UUID]? = nil, before: [CGRect]? = nil) {
-        if let affected = affected.map(includingBooleanAncestors), let before {
-            if let cachedIndex {
-                for id in affected {
-                    cachedIndex.update([id] + document.descendants(of: id), in: document)
-                }
+    /// The document changed from `before`: updates the index and redraws only what differs.
+    /// `ids` are the changed layers, if already known.
+    private func changed(from before: DesignDocument, ids: [UUID]? = nil, structure: Bool) {
+        let ids = ids ?? document.nodes.changes(since: before.nodes)
+        if let damage = SceneDiff.damage(from: before, to: document, changed: ids, page: currentPageID),
+           let page = document.pageIndex(of: currentPageID), let oldPage = before.pageIndex(of: currentPageID) {
+            var area = damage
+            if let index = cachedIndex {
+                let reach = index.blurReach
+                index.update(ids, from: before, oldPage: oldPage, to: document, page: page)
+                // The canvas grows damage by the page's blur reach. A blur that shrank or went
+                // away has to clear what it covered before.
+                let lost = reach - index.blurReach
+                if lost > 0 { area = area.map { $0.insetBy(dx: -lost, dy: -lost) } }
             }
-            onDamage?(before + affected.map { document.visualBounds($0) })
+            onDamage?(area)
         } else {
             cachedIndex = nil
             onDamage?(nil)
         }
+        bumpVersions(structure: structure)
+    }
+
+    private func bumpVersions(structure: Bool) {
         contentVersion &+= 1
         if structure { structureVersion &+= 1 }
         invalidateCanvas()
@@ -336,7 +351,7 @@ final class Editor {
     private func selectionChanged() {
         // Reveal selected layers in the tree.
         for id in selection {
-            for a in document.ancestors(of: id) { expandedLayers.insert(a) }
+            for a in document.ancestors(of: id) where !expandedLayers.contains(a) { expandedLayers.insert(a) }
         }
         if let editing = editingPathID, !selection.contains(editing) { editingPathID = nil }
         selectedPathPoints = []
@@ -361,27 +376,24 @@ final class Editor {
     /// One undoable step.
     func perform(_ name: String, structure: Bool = true, _ body: (inout DesignDocument) -> Void) {
         let before = snapshot()
-        let mirrored = Components.mirroredLayers(nil, in: document)
         body(&document)
-        let comp = componentPass(ids: nil, mirrored: mirrored)
-        relayout(nil)
-        discardUnusedAssets()
+        let edit = settle(from: before.document, discrete: true)
+        discardUnusedAssets(since: before.document, edited: edit.ids)
         coalesce = nil
         registerUndo(before, name: name)
-        changed(structure: structure || comp.structural)
+        changed(from: before.document, ids: edit.ids, structure: structure || edit.structural)
     }
 
     // Run only at discrete edits, never on each drag or camera frame. The
     // pre-edit snapshot keeps original bytes alive for Undo, not decoded pixels.
-    private func discardUnusedAssets() {
+    private func discardUnusedAssets(since before: DesignDocument, edited ids: [UUID]) {
         guard !document.assets.isEmpty else { return }
+        // Only an edit that added a picture or changed a layer showing one can leave one unused.
+        guard document.assets.count != before.assets.count ||
+                ids.contains(where: { before.nodes[$0]?.keptAssetRefs.isEmpty == false }) else { return }
         var unused = Set(document.assets.keys)
         for node in document.nodes.values {
-            if let ref = node.imageRef { unused.remove(ref) }
-            // A fill switched to solid can still be switched back to its image.
-            for fill in node.fills {
-                if let ref = fill.imageRef { unused.remove(ref) }
-            }
+            for ref in node.keptAssetRefs { unused.remove(ref) }
             if unused.isEmpty { return }
         }
         for ref in unused {
@@ -390,59 +402,87 @@ final class Editor {
         }
     }
 
-    /// After an edit: notes what an instance's layers now override, then rewrites the instances
-    /// of every main component the edit touched (all of them when `ids` is nil).
-    private func componentPass(ids: [UUID]?, mirrored: [UUID: Node]) -> Components.SyncResult {
-        if !mirrored.isEmpty { Components.recordOverrides(in: &document, before: mirrored) }
-        var mains: Set<UUID>?
-        if let ids {
-            var set = Set<UUID>()
-            for id in ids { if let m = Components.main(containing: id, in: document) { set.insert(m) } }
-            guard !set.isEmpty else { return Components.SyncResult() }
-            mains = set
+    // MARK: Settling
+
+    /// Brings everything that follows from an edit up to date: instances of the components it
+    /// touched, then the auto layouts around it (and around `extra`, whether or not they
+    /// changed). Returns every layer that changed, and whether syncing instances changed the
+    /// layer tree.
+    private func settle(from before: DesignDocument, discrete: Bool, extra: [UUID] = []) -> (ids: [UUID], structural: Bool) {
+        let edited = document.nodes
+        var ids = edited.changes(since: before.nodes)
+        let comp = componentPass(ids, before: before, discrete: discrete)
+        if !suspendsAutoLayout {
+            AutoLayoutEngine.solve(&document, ids: ids + extra + comp.touched.flatMap { [$0] + document.descendants(of: $0) })
         }
-        return Components.sync(&document, mains: mains)
+        let known = Set(ids)
+        ids += document.nodes.changes(since: edited).filter { !known.contains($0) }
+        return (ids, comp.structural)
     }
 
-    /// The ids to re-lay out: the edited ones plus every layer of the instances that were rewritten.
-    private func layoutIDs(_ ids: [UUID]?, _ comp: Components.SyncResult) -> [UUID]? {
-        guard let ids else { return nil }
-        return comp.touched.isEmpty ? ids : ids + comp.touched.flatMap { [$0] + document.descendants(of: $0) }
+    private enum ComponentScope {
+        case none, mains(Set<UUID>), all
     }
 
-    /// Re-runs auto layout for what `ids` touched (nil: every auto-layout frame). Every edit
-    /// path funnels through here, so layout can't fall out of date. Returns the frames solved.
-    @discardableResult
-    private func relayout(_ ids: [UUID]?) -> [UUID] {
-        guard !suspendsAutoLayout else { return [] }
-        return AutoLayoutEngine.solve(&document, ids: ids)
+    /// Notes what an instance's layers now override, then rewrites the instances that follow
+    /// from the edited layers.
+    private func componentPass(_ ids: [UUID], before: DesignDocument, discrete: Bool) -> Components.SyncResult {
+        let mirrored = Components.mirroredLayers(ids, in: before)
+        if !mirrored.isEmpty { Components.recordOverrides(in: &document, before: mirrored) }
+        switch componentScope(ids, before: before, discrete: discrete) {
+        case .none: return Components.SyncResult()
+        case .mains(let mains): return Components.sync(&document, mains: mains)
+        case .all: return Components.sync(&document)
+        }
     }
 
-    /// `ids` plus the auto-layout frames that reflow around them, for damage tracking.
-    private func layoutScope(_ ids: [UUID]?) -> [UUID]? {
-        guard let ids else { return nil }
-        let frames = AutoLayoutEngine.affectedFrames(for: ids, in: document)
-        return frames.isEmpty ? ids : ids + frames.filter { !ids.contains($0) }
+    /// Which instances an edit can affect. Layers that have nothing to do with components, the
+    /// usual case, need no pass over the document at all.
+    private func componentScope(_ ids: [UUID], before: DesignDocument, discrete: Bool) -> ComponentScope {
+        var mains = Set<UUID>()
+        /// Collects the mains around a layer; true when it sits in an instance or a set.
+        /// Layers edited together share most of their ancestors, so `seen` ones are skipped.
+        func climb(_ id: UUID, _ doc: DesignDocument, seen: inout Set<UUID>) -> Bool {
+            var linked = false
+            var cur: UUID? = id
+            while let c = cur, seen.insert(c).inserted {
+                switch doc.nodes.componentRole(of: c) {
+                case .main: mains.insert(c)
+                case .instance, .set: linked = true
+                case nil: break
+                }
+                cur = doc.nodes.parent(of: c)
+            }
+            return linked
+        }
+        var seenNow = Set<UUID>(), seenBefore = Set<UUID>()
+        var relisted: [UUID] = []
+        for id in ids {
+            let old = before.nodes[id], new = document.nodes[id]
+            // Links made, changed or removed: a deleted main detaches its instances, a new
+            // variant renames its set.
+            if !Components.sameLinks(old, new) { return .all }
+            let now = climb(id, document, seen: &seenNow), then = climb(id, before, seen: &seenBefore)
+            // An instance takes back what it can't override once the edit is done.
+            if now || then, discrete { return .all }
+            if old?.childIDs != new?.childIDs { relisted.append(id) }
+        }
+        if relisted.contains(where: { id in
+            [document, before].contains { doc in ([id] + doc.ancestors(of: id)).contains { [.instance, .set].contains(doc.nodes.componentRole(of: $0)) } }
+        }) { return .all }
+        return mains.isEmpty ? .none : .mains(mains)
     }
 
     /// Repeated edits with the same key within a second collapse into one undo step —
     /// used by colour wells, sliders and scrubbing.
-    func performCoalesced(key: String, name: String, structure: Bool = false, affecting ids: [UUID]? = nil, _ body: (inout DesignDocument) -> Void) {
-        let old = footprints(layoutScope(ids))
-        let mirrored = Components.mirroredLayers(ids ?? [], in: document)
+    func performCoalesced(key: String, name: String, structure: Bool = false, _ body: (inout DesignDocument) -> Void) {
         let now = Date()
-        if let c = coalesce, c.key == key, now.timeIntervalSince(c.time) < 1.0 {
-            body(&document)
-        } else {
-            let before = snapshot()
-            body(&document)
-            registerUndo(before, name: name)
-        }
-        let comp = componentPass(ids: ids, mirrored: mirrored)
-        relayout(layoutIDs(ids, comp))
+        let before = snapshot()
+        body(&document)
+        if coalesce.map({ $0.key == key && now.timeIntervalSince($0.time) < 1 }) != true { registerUndo(before, name: name) }
         coalesce = (key, now)
-        if comp.touched.isEmpty { changed(structure: structure || comp.structural, affected: layoutScope(ids), before: old) }
-        else { changed(structure: structure || comp.structural) }
+        let edit = settle(from: before.document, discrete: false)
+        changed(from: before.document, ids: edit.ids, structure: structure || edit.structural)
     }
 
     func beginGesture() {
@@ -452,15 +492,13 @@ final class Editor {
 
     var isInGesture: Bool { pendingSnapshot != nil }
 
-    /// Mutates without registering undo; must be bracketed by begin/endGesture.
-    func updateInGesture(structure: Bool = false, affecting ids: [UUID]? = nil, _ body: (inout DesignDocument) -> Void) {
-        let old = footprints(layoutScope(ids))
-        let mirrored = Components.mirroredLayers(ids ?? [], in: document)
+    /// Mutates without registering undo; must be bracketed by begin/endGesture. The layouts
+    /// around `settling` are brought up to date even if the edit itself doesn't touch them.
+    func updateInGesture(structure: Bool = false, settling: [UUID] = [], _ body: (inout DesignDocument) -> Void) {
+        let before = document
         body(&document)
-        let comp = componentPass(ids: ids, mirrored: mirrored)
-        relayout(layoutIDs(ids, comp))
-        if comp.touched.isEmpty { changed(structure: structure || comp.structural, affected: layoutScope(ids), before: old) }
-        else { changed(structure: structure || comp.structural) }
+        let edit = settle(from: before, discrete: false, extra: settling)
+        changed(from: before, ids: edit.ids, structure: structure || edit.structural)
     }
 
     func endGesture(_ name: String, structure: Bool = true) {
@@ -468,16 +506,17 @@ final class Editor {
         pendingSnapshot = nil
         suspendsAutoLayout = false
         registerUndo(snap, name: name)
-        changed(structure: structure, affected: [], before: [])
+        bumpVersions(structure: structure)
     }
 
     func cancelGesture() {
         guard let snap = pendingSnapshot else { return }
         pendingSnapshot = nil
         suspendsAutoLayout = false
+        let before = document
         document = snap.document
         selection = snap.selection.filter { document.nodes[$0] != nil }
-        changed(structure: true)
+        changed(from: before, structure: true)
     }
 
     private func registerUndo(_ snap: Snapshot, name: String) {
@@ -494,11 +533,12 @@ final class Editor {
         registerUndo(current, name: name)
         for ref in document.assets.keys where snap.document.assets[ref] == nil { ImageCache.remove(ref) }
         document = snap.document
+        let samePage = currentPageID == snap.pageID
         if document.pageIndex(of: snap.pageID) != nil { currentPageID = snap.pageID }
         selection = snap.selection.filter { document.nodes[$0] != nil }
         editingPathID = nil
         coalesce = nil
-        changed(structure: true)
+        if samePage { changed(from: current.document, structure: true) } else { changed(structure: true) }
     }
 
     // MARK: Agent batches
@@ -533,9 +573,10 @@ final class Editor {
         if commit {
             inOwnUndoGroup { registerUndo(batch.before, name: name) }
         } else {
+            let failed = document
             document = batch.before.document
             selection = batch.before.selection.filter { document.nodes[$0] != nil }
-            changed(structure: true)
+            changed(from: failed, structure: true)
         }
     }
 

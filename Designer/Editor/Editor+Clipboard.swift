@@ -14,6 +14,45 @@ nonisolated struct ClipboardPayload: Codable {
     var styles: StyleLibrary?
 }
 
+/// Pictures of copied layers. Drawing a large selection takes a while and most copies are only
+/// pasted back into Designer, so each kind is made the first time an app reads it, from the
+/// document as it was when copied.
+final class ClipboardPictures: NSObject, NSPasteboardItemDataProvider {
+    /// The one on the clipboard; the pasteboard doesn't promise to keep its provider alive.
+    private static var current: ClipboardPictures?
+
+    private let ids: [UUID]
+    private let document: DesignDocument
+
+    private init(_ ids: [UUID], _ document: DesignDocument) {
+        self.ids = ids
+        self.document = document
+    }
+
+    static func write(_ ids: [UUID], in document: DesignDocument, as types: [NSPasteboard.PasteboardType], nodes: Data? = nil) {
+        let pictures = ClipboardPictures(ids, document)
+        let item = NSPasteboardItem()
+        if let nodes { item.setData(nodes, forType: .designerNodes) }
+        item.setDataProvider(pictures, forTypes: types)
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.writeObjects([item])
+        current = pictures
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        switch type {
+        case .png: if let png = Exporter.data(ids: ids, document: document, format: .png, scale: 2) { item.setData(png, forType: type) }
+        case .svg: item.setString(SVGExporter.svg(ids: ids, document: document), forType: type)
+        default: break
+        }
+    }
+
+    func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {
+        if Self.current === self { Self.current = nil }
+    }
+}
+
 extension Editor {
     /// The selection as a clipboard payload (nodes, image assets and the styles they use).
     func clipboardPayload() -> ClipboardPayload? {
@@ -35,20 +74,14 @@ extension Editor {
     func copySelection() {
         let ids = document.sortedByZ(topLevelSelection)
         guard let payload = clipboardPayload() else { return }
-        let board = NSPasteboard.general
-        board.clearContents()
-        if let data = try? JSONEncoder().encode(payload) { board.setData(data, forType: .designerNodes) }
-        // Other apps get a picture and SVG markup.
-        if let png = Exporter.data(ids: ids, document: document, format: .png, scale: 2) { board.setData(png, forType: .png) }
-        board.setString(SVGExporter.svg(ids: ids, document: document), forType: .svg)
+        // Other apps get a picture and SVG markup, drawn when one asks for them.
+        ClipboardPictures.write(ids, in: document, as: [.png, .svg], nodes: try? JSONEncoder().encode(payload))
     }
 
     func copyAsPNG() {
         let ids = document.sortedByZ(topLevelSelection)
-        guard !ids.isEmpty, let png = Exporter.data(ids: ids, document: document, format: .png, scale: 2) else { return }
-        let board = NSPasteboard.general
-        board.clearContents()
-        board.setData(png, forType: .png)
+        guard !ids.isEmpty else { return }
+        ClipboardPictures.write(ids, in: document, as: [.png])
     }
 
     func copyAsSVG() {

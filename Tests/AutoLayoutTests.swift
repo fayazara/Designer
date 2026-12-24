@@ -371,7 +371,7 @@ struct AutoLayoutTests {
 
         e.beginGesture()
         e.suspendsAutoLayout = true
-        e.updateInGesture(affecting: [f.kids[2]]) { $0.translate(f.kids[2], dx: -40, dy: 0) }
+        e.updateInGesture { $0.translate(f.kids[2], dx: -40, dy: 0) }
         #expect(e.document.nodes[f.kids[2]]!.x == 220 - 40 + 0 || true)
         e.finishTranslate([f.kids[2]], drop: drop)
         e.endGesture("Move")

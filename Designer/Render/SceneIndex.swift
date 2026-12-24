@@ -54,34 +54,72 @@ nonisolated final class SceneIndex {
 
     private var grids: [UUID?: Grid] = [:]
     private(set) var frames: [UUID] = []
-    /// Conservative until the next rebuild, so reducing a blur still clears its old footprint.
+    /// How far a change on this page can alter pixels beyond itself.
     private(set) var blurReach: CGFloat = 0
     /// The page has a visible mask. Masked content must stay off the GPU fast path.
     private(set) var hasMasks = false
 
     init(_ doc: DesignDocument, page: Int) {
         func build(_ ids: [UUID], parent: UUID?) {
-            var grid = ids.count >= 64 ? Grid(ids, doc: doc) : nil
-            for (i, id) in ids.enumerated() {
+            grids[parent] = Self.grid(ids, in: doc)
+            for id in ids {
                 guard let n = doc.nodes[id] else { continue }
                 if parent == nil && n.kind == .frame { frames.append(id) }
                 if n.isActiveMask { hasMasks = true }
                 blurReach = max(blurReach, n.blurReach)
-                grid?.update(n, at: i)
                 if !n.childIDs.isEmpty { build(n.childIDs, parent: id) }
             }
-            grids[parent] = grid
         }
         build(doc.pages[page].rootIDs, parent: nil)
     }
 
-    func update(_ ids: [UUID], in doc: DesignDocument) {
+    /// Brings the index in line with an edit that changed `ids`, rebuilding only the lists whose
+    /// layers were added, removed or reordered.
+    func update(_ ids: [UUID], from old: DesignDocument, oldPage: Int, to new: DesignDocument, page: Int) {
+        let roots = new.pages[page].rootIDs
+        let rootsChanged = roots != old.pages[oldPage].rootIDs
+        var rebuilt = Set<UUID?>()
+        if rootsChanged { rebuilt.insert(nil) }
+        var lostMask = false, gainedMask = false, kindChanged = false, lostReach = false
         for id in ids {
-            guard let node = doc.nodes[id] else { continue }
-            blurReach = max(blurReach, node.blurReach)
-            guard let i = grids[node.parentID]?.order[id] else { continue }
+            let a = old.nodes[id], b = new.nodes[id]
+            if a?.isActiveMask == true, b?.isActiveMask != true { lostMask = true }
+            if b?.isActiveMask == true, a?.isActiveMask != true { gainedMask = true }
+            if a?.kind != b?.kind { kindChanged = true }
+            if let reach = a?.blurReach, reach > 0, reach >= blurReach, reach > b?.blurReach ?? 0 { lostReach = true }
+            guard let b else { grids[id] = nil; continue }
+            blurReach = max(blurReach, b.blurReach)
+            if a?.childIDs != b.childIDs { rebuilt.insert(id) }
+        }
+        for parent in rebuilt {
+            grids[parent] = Self.grid(parent.map { new.nodes[$0]?.childIDs ?? [] } ?? roots, in: new)
+        }
+        for id in ids {
+            guard let node = new.nodes[id], !rebuilt.contains(node.parentID),
+                  let i = grids[node.parentID]?.order[id] else { continue }
             grids[node.parentID]?.update(node, at: i)
         }
+        if rootsChanged || kindChanged { frames = roots.filter { new.nodes[$0]?.kind == .frame } }
+        if lostReach {
+            func reach(_ ids: [UUID]) -> CGFloat {
+                ids.reduce(0) { most, id in new.nodes[id].map { max(most, $0.blurReach, reach($0.childIDs)) } ?? most }
+            }
+            blurReach = reach(roots)
+        }
+        if lostMask || (gainedMask && !hasMasks) {
+            func search(_ ids: [UUID]) -> Bool {
+                ids.contains { id in new.nodes[id].map { $0.isActiveMask || search($0.childIDs) } ?? false }
+            }
+            hasMasks = search(roots)
+        }
+    }
+
+    /// Short lists are quicker to walk than to look up.
+    private static func grid(_ ids: [UUID], in doc: DesignDocument) -> Grid? {
+        guard ids.count >= 64 else { return nil }
+        var grid = Grid(ids, doc: doc)
+        for (i, id) in ids.enumerated() { if let n = doc.nodes[id] { grid.update(n, at: i) } }
+        return grid
     }
 
     // Arrays, sets and dictionaries stay shared until an edit changes a grid.
@@ -117,28 +155,31 @@ nonisolated final class PreviewPaths {
             source.innerRadius == n.innerRadius && source.arc == n.arc && source.path == n.path
         }
     }
-    private var text: [UUID: (Node, TextLayout.LineLayout)] = [:]
+    private let texts: BoundedCache<UUID, (Node, TextLayout.LineLayout)>
+    private let outlines: BoundedCache<UUID, Entry>
+
+    init(outlines: Int = 16384, texts: Int = 512) {
+        self.outlines = BoundedCache(limit: outlines)
+        self.texts = BoundedCache(limit: texts)
+    }
 
     func lineLayout(_ n: Node) -> TextLayout.LineLayout {
-        if let (source, layout) = text[n.id], source.text == n.text, source.textStyle == n.textStyle, source.textRuns == n.textRuns,
+        if let (source, layout) = texts[n.id], source.text == n.text, source.textStyle == n.textStyle, source.textRuns == n.textRuns,
            source.width == n.width, source.height == n.height, source.fills == n.fills { return layout }
         let layout = TextLayout.layout(n)
-        if text.count >= 256 { text.removeAll(keepingCapacity: true) }
-        text[n.id] = (n, layout)
+        texts[n.id] = (n, layout)
         return layout
     }
 
-    func purge() {
-        text.removeAll()
-        entries.removeAll()
+    func path(_ n: Node) -> CGPath {
+        if let entry = outlines[n.id], entry.matches(n) { return entry.path }
+        let path = ShapeGeometry.path(for: n)
+        outlines[n.id] = Entry(source: n, path: path)
+        return path
     }
 
-    private var entries: [UUID: Entry] = [:]
-    func path(_ n: Node) -> CGPath {
-        if let entry = entries[n.id], entry.matches(n) { return entry.path }
-        let path = ShapeGeometry.path(for: n)
-        if entries.count >= 8192 { entries.removeAll(keepingCapacity: true) }
-        entries[n.id] = Entry(source: n, path: path)
-        return path
+    func purge() {
+        texts.removeAll()
+        outlines.removeAll()
     }
 }

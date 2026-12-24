@@ -3,10 +3,15 @@ import AppKit
 /// Font resolution, attributed strings and measurement for text nodes, with small caches so
 /// the canvas never rebuilds fonts while panning.
 nonisolated enum TextLayout {
-    private static let fontLock = NSLock()
-    nonisolated(unsafe) private static var fontCache: [String: NSFont] = [:]
-    private static let measureCacheLock = NSLock()
-    nonisolated(unsafe) private static var measureCache: [String: CGSize] = [:]
+    private struct FontKey: Hashable {
+        let family: String, weight: Int, italic: Bool, size: CGFloat
+        let openType: OpenTypeFeatures?
+    }
+    private struct MeasureKey: Hashable {
+        let text: String, style: TextStyle, runs: [TextRun]?, width: CGFloat?
+    }
+    private static let fonts = BoundedCache<FontKey, NSFont>(limit: 1024)
+    private static let sizes = BoundedCache<MeasureKey, CGSize>(limit: 8192)
 
     static let weights: [(Int, String)] = [
         (100, "Thin"), (200, "Extra Light"), (300, "Light"), (400, "Regular"), (500, "Medium"),
@@ -17,8 +22,8 @@ nonisolated enum TextLayout {
 
     static func font(_ s: TextStyle, scale: CGFloat = 1) -> NSFont {
         let size = max(1, CGFloat(s.fontSize) * scale)
-        let key = "\(s.fontFamily)|\(s.weight)|\(s.italic)|\(size)|\(s.openType.map { "\($0.hashValue)" } ?? "")"
-        if let f = fontLock.withLock({ fontCache[key] }) { return f }
+        let key = FontKey(family: s.fontFamily, weight: s.weight, italic: s.italic, size: size, openType: s.openType)
+        if let f = fonts[key] { return f }
         // NSFontManager belongs to AppKit. Only a cold lookup needs the main thread.
         if Thread.isMainThread {
             let face: CTFont = MainActor.assumeIsolated { resolve(s, size: size, key: key) as CTFont }
@@ -27,7 +32,7 @@ nonisolated enum TextLayout {
         return DispatchQueue.main.sync { resolve(s, size: size, key: key) }
     }
 
-    @MainActor private static func resolve(_ s: TextStyle, size: CGFloat, key: String) -> NSFont {
+    @MainActor private static func resolve(_ s: TextStyle, size: CGFloat, key: FontKey) -> NSFont {
         var font: NSFont
         if s.fontFamily == TextStyle.systemFamily {
             font = NSFont.systemFont(ofSize: size, weight: systemWeight(s.weight))
@@ -40,10 +45,7 @@ nonisolated enum TextLayout {
             font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
         }
         if let features = s.openType, !features.isEmpty { font = applying(features, to: font) }
-        fontLock.withLock {
-            if fontCache.count > 512 { fontCache.removeAll() }
-            fontCache[key] = font
-        }
+        fonts[key] = font
         return font
     }
 
@@ -216,8 +218,8 @@ nonisolated enum TextLayout {
 
     /// Size of `text`; `width` constrains wrapping for fixed-width text.
     static func measure(_ text: String, style: TextStyle, runs: [TextRun]? = nil, width: CGFloat?) -> CGSize {
-        let key = "\(text.hashValue)|\(text.count)|\(style.hashValue)|\(width ?? -1)|\(runs.map { "\($0.hashValue)" } ?? "")"
-        if let s = measureCacheLock.withLock({ measureCache[key] }) { return s }
+        let key = MeasureKey(text: text, style: style, runs: runs, width: width)
+        if let known = sizes[key] { return known }
         var t = text.isEmpty ? " " : text
         if t.hasSuffix("\n") { t += " " }
         let hasLists = runs?.contains { $0.style.list != nil } ?? false
@@ -239,10 +241,7 @@ nonisolated enum TextLayout {
             let height = style.lineHeight > 0 || runs?.isEmpty == false ? LineLayout(attr, width: width ?? ceil(r.width + 3)).height : r.height
             size = CGSize(width: width ?? ceil(r.width + 1), height: ceil(height))
         }
-        measureCacheLock.withLock {
-            if measureCache.count > 4096 { measureCache.removeAll() }
-            measureCache[key] = size
-        }
+        sizes[key] = size
         return size
     }
 

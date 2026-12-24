@@ -275,7 +275,7 @@ enum Prototype {
 
     /// Layers "Scroll to" can bring into view: everything inside frames that scroll.
     static func scrollTargets(in doc: DesignDocument, pageIndex: Int) -> [UUID] {
-        frames(in: doc, pageIndex: pageIndex).filter { doc.nodes[$0]?.resolvedOverflow != .none }.flatMap { doc.descendants(of: $0) }
+        frames(in: doc, pageIndex: pageIndex).filter { (doc.nodes[$0]?.resolvedOverflow ?? OverflowScrolling.none) != OverflowScrolling.none }.flatMap { doc.descendants(of: $0) }
     }
 
     /// Resolves a "Change to" action: the variant `target` if the instance holding `layer` can

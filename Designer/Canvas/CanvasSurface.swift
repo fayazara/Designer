@@ -2,20 +2,66 @@ import AppKit
 import QuartzCore
 import Metal
 
-/// A transparent AppKit plane for handles, snap lines and other transient UI.
+/// A transparent plane for handles, snap lines and other transient UI.
 /// It never receives mouse events. Inline text editors sit above it.
 final class CanvasOverlay: NSView {
-    weak var canvas: CanvasView?
+    weak var canvas: CanvasView? { didSet { drawing.overlay = self } }
+    private let drawing = Drawing()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        // The overlay is drawn again for every frame of a pan. AppKit would keep it in 16-bit
+        // floats on a wide-gamut display, and swap buffers whenever only greys are showing; a
+        // layer of its own stays in plain 8-bit colour.
+        drawing.contentsFormat = .RGBA8Uint
+        drawing.isOpaque = false
+        drawing.needsDisplayOnBoundsChange = true
+        drawing.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "contentsScale": NSNull()]
+        layer?.addSublayer(drawing)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
     override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext, let canvas else { return }
-        ctx.clear(dirtyRect)
-        if !canvas.surface.presenting { canvas.drawQuartz(dirtyRect, in: ctx) }
-        canvas.drawInteraction(in: ctx)
+
+    /// Draws everything again with the next frame.
+    func redraw() {
+        drawing.frame = bounds
+        drawing.contentsScale = window?.backingScaleFactor ?? 2
+        drawing.setNeedsDisplay()
+    }
+
+    /// Draws into a context whose y axis points down.
+    func draw(in ctx: CGContext) {
+        guard let canvas else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if !canvas.surface.presenting { canvas.drawQuartz(bounds, in: ctx) }
+            canvas.drawInteraction(in: ctx)
+        }
+    }
+
+    private final class Drawing: CALayer {
+        weak var overlay: CanvasOverlay?
+        override func draw(in ctx: CGContext) {
+            ctx.saveGState()
+            if ctx.ctm.d > 0 {
+                ctx.translateBy(x: 0, y: bounds.height)
+                ctx.scaleBy(x: 1, y: -1)
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            overlay?.draw(in: ctx)
+            NSGraphicsContext.restoreGraphicsState()
+            ctx.restoreGState()
+        }
     }
 }
 
+/// Shows the page through `MetalPreview`, and decides when to draw: at once for anything the user
+/// does, again as workers deliver tiles, and at the exact resolution once the camera rests.
 final class CanvasSurface {
     private struct State: Equatable {
         var camera: Camera
@@ -37,27 +83,56 @@ final class CanvasSurface {
     private var idle: Task<Void, Never>?
     private var pressure: DispatchSourceMemoryPressure?
     private var dirty = true
+    /// Draw the next frame at the camera's exact resolution.
     private var refine = false
-    /// Tiles are still being filled in after the last frame; come back quickly.
-    private var filling = false
-    /// Seconds a frame may spend drawing new tiles while the camera moves, and at rest. A
-    /// moving frame stretches what is cached instead (see `MetalPreview.encode`).
-    private static let movingBudget = 0.006
-    private static let restingBudget = 0.008
+    private var lastMove: CFTimeInterval = 0
+    private var gpuFailures = 0
+    /// Without an end-of-gesture event (a mouse wheel), how long the camera must hold still
+    /// before its exact resolution is worth drawing.
+    private static let restDelay = 0.08
+    /// Tiles nobody is waiting for are drawn only once everything has been quiet for a while.
+    private static let prefetchDelay = 0.15
+    /// Seconds a frame may spend preparing tiles on the main thread, while the camera moves and
+    /// at rest. Workers draw the rest.
+    private static let movingBudget = 0.004
+    private static let restingBudget = 0.006
     private(set) var presenting = false
     var hasMissingTiles: Bool { preview?.incomplete == true }
     var statistics: MetalPreview.Stats? { preview?.stats }
+    /// The tiles on screen match the camera's exact resolution.
+    var isSharp: Bool {
+        guard let last else { return false }
+        return preview?.isAtScale(last.camera.zoom * last.backing) == true
+    }
+    /// Counts the times edited content reached the screen.
+    var pictures: Int { preview?.pictures ?? 0 }
     private let overlay = CanvasOverlay()
+
+    isolated deinit {
+        idle?.cancel()
+        pressure?.cancel()
+    }
 
     func install(in canvas: CanvasView) {
         overlay.canvas = canvas
         overlay.frame = canvas.bounds
         overlay.autoresizingMask = [.width, .height]
-        overlay.wantsLayer = true
         canvas.addSubview(overlay)
-        guard ProcessInfo.processInfo.environment["DESIGNER_QUARTZ"] != "1",
-              let renderer = MetalPreview() else { return }
-        preview = renderer
+        guard ProcessInfo.processInfo.environment["DESIGNER_QUARTZ"] != "1", startPreview(canvas) else { return }
+        metal.pixelFormat = .bgra8Unorm
+        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metal.isOpaque = true
+        metal.presentsWithTransaction = true
+        metal.isHidden = true
+        canvas.layer?.insertSublayer(metal, at: 0)
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in self?.releaseMemory() }
+        source.resume()
+        pressure = source
+    }
+
+    private func startPreview(_ canvas: CanvasView) -> Bool {
+        guard let renderer = MetalPreview() else { return false }
         renderer.onTileReady = { [weak self, weak canvas] in
             self?.dirty = true
             canvas?.needsDisplay = true
@@ -67,27 +142,32 @@ final class CanvasSurface {
             canvas?.needsDisplay = true
         }
         metal.device = renderer.device
-        metal.pixelFormat = .bgra8Unorm
-        metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-        metal.isOpaque = true
-        metal.presentsWithTransaction = true
-        metal.isHidden = true
-        canvas.layer?.insertSublayer(metal, at: 0)
-        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
-        source.setEventHandler { [weak self] in self?.purge() }
-        source.resume()
-        pressure = source
+        preview = renderer
+        last = nil
+        dirty = true
+        return true
     }
 
+    /// The canvas left its window: keep nothing.
     func purge() {
         displayedDrag = nil
         idle?.cancel()
-        if let editor = overlay.canvas?.editor {
-            editor.previewPaths.purge()
-            for ref in editor.document.assets.keys { ImageCache.remove(ref) }
-        }
+        releaseDecodedContent()
         preview?.purge()
         dirty = true
+    }
+
+    /// The system is short of memory: give back what isn't on screen.
+    private func releaseMemory() {
+        idle?.cancel()
+        releaseDecodedContent()
+        preview?.releaseMemory()
+    }
+
+    private func releaseDecodedContent() {
+        guard let editor = overlay.canvas?.editor else { return }
+        editor.previewPaths.purge()
+        for ref in editor.document.assets.keys { ImageCache.remove(ref) }
     }
 
     func invalidate(_ regions: [CGRect]?) {
@@ -101,40 +181,52 @@ final class CanvasSurface {
         idle?.cancel()
     }
 
+    /// The fingers lifted or an animation arrived: no need to wait before sharpening.
+    func cameraDidRest() {
+        guard let last, let canvas = overlay.canvas,
+              preview?.isAtScale(canvas.editor.camera.zoom * last.backing) == false else { return }
+        refine = true
+        canvas.needsDisplay = true
+    }
+
     private func frame(_ canvas: CanvasView, _ state: State) -> PreviewFrame {
         let e = canvas.editor
         return PreviewFrame(document: e.document, page: e.pageIndex, index: e.sceneIndex, paths: e.previewPaths,
                             hidden: state.hidden, background: state.background, origin: state.camera.origin,
-                            pixelsPerPoint: state.camera.zoom * state.backing, viewport: state.size, lifted: state.lifted)
+                            pixelsPerPoint: state.camera.zoom * state.backing, viewport: state.size, lifted: state.lifted,
+                            drag: Self.lifting(canvas))
+    }
+
+    /// The drag whose layers the overlay can already show.
+    private static func lifting(_ canvas: CanvasView) -> DragPreview? {
+        canvas.dragPreview.flatMap { $0.image == nil ? nil : $0 }
     }
 
     func display(_ canvas: CanvasView) {
-        overlay.needsDisplay = true
+        overlay.redraw()
         guard let preview, let window = canvas.window, !canvas.bounds.isEmpty else { return }
         let backing = window.backingScaleFactor
         // Outline mode and pixel preview are drawn by Quartz on the overlay; the tiles sit out.
         if canvas.editor.viewMode.bypassesMetal(zoom: canvas.editor.camera.zoom, backing: backing) {
-            idle?.cancel()
-            metal.isHidden = true
-            presenting = false
-            dirty = true
+            yieldToQuartz()
             return
         }
         let size = CGSize(width: ceil(canvas.bounds.width * backing), height: ceil(canvas.bounds.height * backing))
         let bg = RGBA(nsColor: NSColor(cgColor: canvas.canvasBackground) ?? .white)
-        let previewDrag = canvas.dragPreview.flatMap { $0.image == nil ? nil : $0 }
-        if let previewDrag, displayedDrag === previewDrag { displayedOffset = canvas.dragOffset }
+        let drag = Self.lifting(canvas)
+        if let drag, displayedDrag === drag { displayedOffset = canvas.dragOffset }
         let state = State(camera: canvas.editor.camera, size: size, backing: backing, background: bg,
-                          hidden: canvas.textEditingID, lifted: previewDrag?.ids ?? [],
-                          liftedArea: previewDrag?.area, page: canvas.editor.currentPageID)
+                          hidden: canvas.textEditingID, lifted: drag?.ids ?? [],
+                          liftedArea: drag?.area, page: canvas.editor.currentPageID)
         if last?.lifted != state.lifted {
             let affected = [last?.liftedArea, state.liftedArea].compactMap { $0 }
             if !affected.isEmpty { invalidate(affected) }
         }
         guard dirty || refine || state != last else { return }
         idle?.cancel()
+        let moved = last != nil && last?.camera != state.camera
         let settle = refine || last == nil || last?.backing != backing || last?.page != state.page
-        let moving = !settle && last?.camera != state.camera
+        if moved { lastMove = CACurrentMediaTime() }
         refine = false
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -142,55 +234,89 @@ final class CanvasSurface {
         metal.frame = canvas.bounds
         metal.contentsScale = backing
         if metal.drawableSize != size { metal.drawableSize = size }
-        metal.isHidden = false
-        guard let drawable = metal.nextDrawable(), let command = preview.queue.makeCommandBuffer(),
-              preview.encode(frame(canvas, state), into: drawable.texture, command: command, settled: settle,
-                             budget: moving ? Self.movingBudget : Self.restingBudget) else {
-            metal.isHidden = true
-            presenting = false
+        guard let drawable = metal.nextDrawable(), let command = preview.queue.makeCommandBuffer() else {
+            // The GPU is behind or the display is changing. What is on screen is still right for
+            // the previous frame, and redrawing a big page with Quartz would only add to it.
             dirty = true
+            refine = refine || settle
+            retry(canvas)
             return
         }
-        command.addCompletedHandler { [weak self] buffer in
+        guard preview.encode(frame(canvas, state), into: drawable.texture, command: command, settled: settle,
+                             budget: moved && !settle ? Self.movingBudget : Self.restingBudget) else {
+            yieldToQuartz()
+            return
+        }
+        command.addCompletedHandler { [weak self, weak canvas] buffer in
             guard buffer.status == .error else { return }
             DispatchQueue.main.async {
-                self?.preview = nil
-                self?.metal.isHidden = true
-                self?.presenting = false
-                self?.overlay.needsDisplay = true
+                guard let self, let canvas else { return }
+                self.recover(canvas)
             }
         }
+        metal.isHidden = false
         // Present in the same transaction as the overlay, without waiting for GPU completion.
         command.commit()
         command.waitUntilScheduled()
         drawable.present()
-        if !preview.holdingPreviousFrame {
-            displayedDrag = previewDrag
-            displayedOffset = canvas.dragOffset
-        }
+        displayedDrag = preview.shownDrag as? DragPreview
+        if displayedDrag != nil, displayedDrag === drag { displayedOffset = canvas.dragOffset }
         presenting = true
         dirty = false
         last = state
-        let quick = filling && !moving
+        scheduleIdleWork(canvas, state)
+    }
+
+    private func yieldToQuartz() {
+        idle?.cancel()
+        metal.isHidden = true
+        presenting = false
+        displayedDrag = nil
+        dirty = true
+    }
+
+    private func retry(_ canvas: CanvasView) {
+        idle = Task { [weak canvas] in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled else { return }
+            canvas?.needsDisplay = true
+        }
+    }
+
+    /// The GPU reported an error, for example after a reset: start over with fresh textures, and
+    /// leave the canvas to Quartz only if that keeps happening.
+    private func recover(_ canvas: CanvasView) {
+        gpuFailures += 1
+        idle?.cancel()
+        displayedDrag = nil
+        if gpuFailures > 3 || !startPreview(canvas) {
+            preview = nil
+            metal.isHidden = true
+            presenting = false
+            overlay.redraw()
+        }
+        canvas.needsDisplay = true
+    }
+
+    /// Sharpens once the camera rests, then draws ahead. Finished tiles ask for display on their
+    /// own, so nothing here polls for them.
+    private func scheduleIdleWork(_ canvas: CanvasView, _ state: State) {
+        guard let preview else { return }
         idle = Task { [weak self, weak canvas] in
-            // Wait for the camera to rest; keep filling straight away once it has.
-            try? await Task.sleep(for: .milliseconds(quick ? 1 : 110))
-            guard !Task.isCancelled, let self, let canvas, canvas.window != nil else { return }
-            if !preview.isAtScale(state.camera.zoom * backing) {
-                // Switch to the exact resolution now: what isn't drawn yet is stood in for by
-                // the level on screen, and sharpens tile by tile below.
-                self.refine = true
-                self.filling = true
-                canvas.needsDisplay = true
+            if !preview.isAtScale(state.camera.zoom * state.backing) {
+                let rest = (self?.lastMove ?? 0) + Self.restDelay - CACurrentMediaTime()
+                try? await Task.sleep(for: .seconds(max(rest, 0)))
+                guard !Task.isCancelled else { return }
+                self?.refine = true
+                canvas?.needsDisplay = true
                 return
             }
-            self.filling = false
-            // Worker completion requests display. Never poll or draw Quartz tiles here.
-            if preview.fillMissing(self.frame(canvas, state)) || preview.incomplete { return }
-            while !Task.isCancelled && !self.dirty && self.last == state &&
-                  canvas.window?.occlusionState.contains(.visible) == true &&
+            if preview.incomplete { return }
+            try? await Task.sleep(for: .seconds(Self.prefetchDelay))
+            while !Task.isCancelled, let self, let canvas, !self.dirty, self.last == state,
+                  canvas.window?.occlusionState.contains(.visible) == true,
                   preview.prefetch(self.frame(canvas, state)) {
-                try? await Task.sleep(for: .milliseconds(20))
+                try? await Task.sleep(for: .milliseconds(12))
             }
         }
     }

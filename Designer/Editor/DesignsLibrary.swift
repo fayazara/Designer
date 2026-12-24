@@ -8,7 +8,7 @@ import Observation
 final class DesignsLibrary {
     static let shared = DesignsLibrary()
 
-    struct Item: Identifiable, Hashable {
+    nonisolated struct Item: Identifiable, Hashable, Sendable {
         let url: URL
         var name: String
         var modified: Date
@@ -57,17 +57,37 @@ final class DesignsLibrary {
     @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var rendering: Task<Void, Never>?
     @ObservationIgnored private var pendingReload = false
+    /// Home is on screen. Previews wait while it isn't: every autosave of an open design touches
+    /// the folder, and reading and drawing it again each time would be wasted work.
+    @ObservationIgnored private var isShown = false
 
-    /// Starts watching the folder. Safe to call more than once.
+    /// Home went away.
+    func pause() {
+        isShown = false
+        rendering?.cancel()
+    }
+
+    /// Home appeared: starts watching the folder. Safe to call more than once.
     func start() {
-        guard watcher == nil else { return }
+        isShown = true
+        guard watcher == nil else { reload(); return }
         try? FileManager.default.createDirectory(at: DesignsFolder.url, withIntermediateDirectories: true)
         reload()
         let fd = Darwin.open(DesignsFolder.url.path, O_EVTONLY)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
         // Saves replace files in the folder, so a write to the folder covers edits, adds and removals.
-        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.scheduleReload() } }
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // The folder itself moved or went away: watch the new one next time Home appears.
+                if !source.data.isDisjoint(with: [.rename, .delete]) {
+                    source.cancel()
+                    self.watcher = nil
+                }
+                self.scheduleReload()
+            }
+        }
         source.setCancelHandler { close(fd) }
         source.resume()
         watcher = source
@@ -102,48 +122,60 @@ final class DesignsLibrary {
 
     // MARK: Previews
 
-    /// Draws the previews that are missing or out of date, one per run-loop turn so Home stays responsive.
+    /// Draws the previews that are missing or out of date, one at a time off the main thread.
     private func renderMissingPreviews() {
         rendering?.cancel()
+        guard isShown else { return }
         let stale = items.filter { previewDates[$0.url] != $0.modified }
         guard !stale.isEmpty else { return }
         rendering = Task { @MainActor in
             for item in stale {
                 if Task.isCancelled { return }
-                await Task.yield()
-                var image = Self.cachedPreview(for: item)
-                if image == nil {
-                    let url = item.url
-                    let doc = await Task.detached(priority: .utility) { try? DesignPackage.read(at: url) }.value
-                    if Task.isCancelled { return }
-                    if let doc { image = Self.renderPreview(for: item, document: doc) }
-                }
+                let picture = await Task.detached(priority: .utility) { () -> CGImage? in
+                    if let cached = Self.cachedPreview(for: item) { return cached }
+                    guard let doc = try? DesignPackage.read(at: item.url) else { return nil }
+                    return Self.renderPreview(for: item, document: doc)
+                }.value
+                if Task.isCancelled { return }
                 previewDates[item.url] = item.modified
-                if let image { previews[item.url] = image } else { previews[item.url] = nil }
+                previews[item.url] = picture.map { NSImage(cgImage: $0, size: NSSize(width: Self.previewSize.width / 2, height: Self.previewSize.height / 2)) }
             }
+            let current = Set(items.map { Self.cacheURL(for: $0).lastPathComponent })
+            Task.detached(priority: .background) { Self.discardCachedPreviews(except: current) }
         }
     }
 
     /// Preview size in pixels: the cards' 16:10 shape at 2×.
-    static let previewSize = CGSize(width: 640, height: 400)
+    nonisolated static let previewSize = CGSize(width: 640, height: 400)
 
-    private static var cacheFolder: URL {
+    nonisolated private static var cacheFolder: URL {
         URL.cachesDirectory.appending(path: "Previews", directoryHint: .isDirectory)
     }
 
-    private static func cacheURL(for item: Item) -> URL {
+    nonisolated private static func cacheURL(for item: Item) -> URL {
         let key = "\(item.url.path)|\(item.modified.timeIntervalSince1970)"
         let hash = Insecure.SHA1.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         return cacheFolder.appending(path: "\(hash).png")
     }
 
-    private static func cachedPreview(for item: Item) -> NSImage? {
-        NSImage(contentsOf: cacheURL(for: item))
+    nonisolated private static func cachedPreview(for item: Item) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(cacheURL(for: item) as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    /// Every save gives a design a new preview; without this the old ones pile up on disk.
+    /// Only in the app's own container, where nothing else keeps files in this folder.
+    nonisolated private static func discardCachedPreviews(except current: Set<String>) {
+        guard cacheFolder.path.contains("/Library/Containers/") else { return }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: cacheFolder.path)) ?? []
+        where name.wholeMatch(of: #/[0-9a-f]{40}\.png/#) != nil && !current.contains(name) {
+            try? FileManager.default.removeItem(at: cacheFolder.appending(path: name))
+        }
     }
 
     /// The first page on its own background, its layers centred and scaled to fit with a margin.
     /// Nil for an unreadable file; an empty page is just its background.
-    private static func renderPreview(for item: Item, document doc: DesignDocument) -> NSImage? {
+    nonisolated private static func renderPreview(for item: Item, document doc: DesignDocument) -> CGImage? {
         guard let page = doc.pages.first else { return nil }
         let size = previewSize
         guard let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
@@ -171,9 +203,7 @@ final class DesignsLibrary {
             try? FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
             try? png.write(to: cacheURL(for: item))
         }
-        let image = NSImage(size: NSSize(width: size.width / 2, height: size.height / 2))
-        image.addRepresentation(rep)
-        return image
+        return cg
     }
 
     // MARK: Actions

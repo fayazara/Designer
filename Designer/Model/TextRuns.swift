@@ -209,7 +209,7 @@ nonisolated enum TextRuns {
     }
 }
 
-extension Node {
+nonisolated extension Node {
     /// The colour text is drawn in where no run overrides it.
     nonisolated var baseTextColor: RGBA { fills.first { $0.isEnabled }?.color ?? .black }
 
@@ -301,7 +301,7 @@ extension Node {
             if s.letterSpacing == base.letterSpacing { s.letterSpacing = nil }
             if s.underline == base.underline { s.underline = nil }
             if s.strikethrough == (base.strikethrough ?? false) { s.strikethrough = nil }
-            if s.list == (base.list ?? .none) { s.list = nil }
+            if s.list == (base.list ?? TextListKind.none) { s.list = nil }
             list[i].style = s
         }
         textRuns = TextRuns.stored(list, length: textLength)
@@ -330,7 +330,7 @@ extension Node {
     }
 }
 
-extension Node {
+nonisolated extension Node {
     /// Drops the run overrides a shared text style controls (family, weight, size, letter
     /// spacing), so a linked layer reads exactly like its style. Colour and decorations stay.
     mutating func clearRunsCoveredByTextStyle() {

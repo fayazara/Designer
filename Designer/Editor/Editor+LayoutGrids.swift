@@ -19,10 +19,10 @@ extension Editor {
         }
         if key.isEmpty {
             beginGesture()
-            updateInGesture(affecting: [], apply)
+            updateInGesture(apply)
             endGesture(name, structure: false)
         } else {
-            performCoalesced(key: "grid" + key + ids.map(\.uuidString).joined(), name: name, structure: false, affecting: [], apply)
+            performCoalesced(key: "grid" + key + ids.map(\.uuidString).joined(), name: name, structure: false, apply)
         }
     }
 

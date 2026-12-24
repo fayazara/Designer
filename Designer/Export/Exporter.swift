@@ -3,7 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Raster and PDF export through the same renderer the canvas uses.
-enum Exporter {
+nonisolated enum Exporter {
     static func bounds(_ ids: [UUID], in doc: DesignDocument) -> CGRect? {
         CGRect.union(ids.compactMap { id -> CGRect? in
             guard let n = doc.nodes[id] else { return nil }
@@ -100,19 +100,79 @@ enum Exporter {
         return base + setting.suffix + scaleSuffix + "." + setting.format.fileExtension
     }
 
+    struct Job: Sendable {
+        var ids: [UUID]
+        /// The layer the file is named after.
+        var node: Node?
+        var setting: ExportSetting
+    }
+
+    private struct Failure: LocalizedError {
+        var names: [String]
+        var reason: String?
+        var errorDescription: String? {
+            names.count == 1 ? "“\(names[0])” couldn’t be exported." : "\(names.count) files couldn’t be exported."
+        }
+        var recoverySuggestion: String? { reason }
+    }
+
+    /// Names for files going into one folder, numbered where two would be the same. The disk
+    /// usually ignores case, so names that differ only by case are the same too.
+    static func fileNames(for jobs: [Job]) -> [String] {
+        var used = Set<String>()
+        return jobs.map { job in
+            let name = fileName(for: job.node, setting: job.setting) as NSString
+            var candidate = name as String
+            var n = 2
+            while !used.insert(candidate.lowercased()).inserted {
+                candidate = "\(name.deletingPathExtension) \(n).\(name.pathExtension)"
+                n += 1
+            }
+            return candidate
+        }
+    }
+
+    /// Draws each job and writes it to its place; throws after trying them all if any failed.
+    static func write(_ jobs: [(job: Job, url: URL)], document doc: DesignDocument) throws {
+        var failed: [String] = []
+        var reason: String?
+        for (job, url) in jobs {
+            do {
+                guard let data = data(ids: job.ids, document: doc, format: job.setting.format, scale: job.setting.scale) else {
+                    failed.append(url.lastPathComponent)
+                    reason = reason ?? "It is empty, or too large at this scale."
+                    continue
+                }
+                try data.write(to: url, options: .atomic)
+            } catch {
+                failed.append(url.lastPathComponent)
+                reason = reason ?? error.localizedDescription
+            }
+        }
+        if !failed.isEmpty { throw Failure(names: failed, reason: reason) }
+    }
+
     /// Exports each node with each of its settings. One file → save panel; many → folder.
+    /// Drawing and writing happen in the background, so the canvas stays usable meanwhile.
     @MainActor
-    static func run(_ jobs: [(ids: [UUID], node: Node?, setting: ExportSetting)], document doc: DesignDocument, window: NSWindow?) {
+    static func run(_ jobs: [Job], document doc: DesignDocument, window: NSWindow?) {
         guard !jobs.isEmpty else { return }
+        func start(_ files: [(job: Job, url: URL)]) {
+            Task {
+                do {
+                    try await Task.detached(priority: .userInitiated) { try write(files, document: doc) }.value
+                } catch {
+                    if let window, window.isVisible { _ = await NSAlert(error: error).beginSheetModal(for: window) } else { NSApp.presentError(error) }
+                }
+            }
+        }
         if jobs.count == 1, let job = jobs.first {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = fileName(for: job.node, setting: job.setting)
             panel.allowedContentTypes = [UTType(filenameExtension: job.setting.format.fileExtension) ?? .data]
             panel.canCreateDirectories = true
             let handler: (NSApplication.ModalResponse) -> Void = { response in
-                guard response == .OK, let url = panel.url,
-                      let data = data(ids: job.ids, document: doc, format: job.setting.format, scale: job.setting.scale) else { return }
-                try? data.write(to: url)
+                if response == .OK, let url = panel.url { start([(job, url)]) }
             }
             if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }
             return
@@ -125,23 +185,13 @@ enum Exporter {
         panel.message = "Choose a folder for \(jobs.count) files"
         let handler: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let folder = panel.url else { return }
-            var used: [String: Int] = [:]
-            for job in jobs {
-                guard let data = data(ids: job.ids, document: doc, format: job.setting.format, scale: job.setting.scale) else { continue }
-                var name = fileName(for: job.node, setting: job.setting)
-                if let n = used[name] {
-                    used[name] = n + 1
-                    let ext = (name as NSString).pathExtension
-                    name = (name as NSString).deletingPathExtension + " \(n + 1)." + ext
-                } else { used[name] = 1 }
-                try? data.write(to: folder.appendingPathComponent(name))
-            }
+            start(zip(jobs, fileNames(for: jobs)).map { ($0, folder.appendingPathComponent($1)) })
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }
     }
 }
 
-extension NSImage {
+nonisolated extension NSImage {
     var pngData: Data? {
         guard let tiff = tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
         return rep.representation(using: .png, properties: [:])

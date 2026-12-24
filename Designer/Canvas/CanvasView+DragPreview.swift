@@ -21,9 +21,9 @@ final class DragPreview {
         guard scale.isFinite, scale > 0 else { return nil }
 
         // Until the image arrives the selection outline already tracks the pointer.
-        RasterWorkers.drag.submit { [weak self, weak canvas] in
+        RasterWorkers.drag.submit { [weak self, weak canvas] paths in
             guard self != nil else { return }
-            let image = Self.raster(doc, ids: ids, area: area, scale: scale)
+            let image = Self.raster(doc, ids: ids, area: area, scale: scale, paths: paths)
             DispatchQueue.main.async { [weak self, weak canvas] in
                 guard let self, let canvas, canvas.dragPreview === self, let image else { return }
                 self.image = image
@@ -32,7 +32,7 @@ final class DragPreview {
         }
     }
 
-    nonisolated static func raster(_ doc: DesignDocument, ids: [UUID], area: CGRect, scale: CGFloat) -> CGImage? {
+    nonisolated static func raster(_ doc: DesignDocument, ids: [UUID], area: CGRect, scale: CGFloat, paths: PreviewPaths) -> CGImage? {
         let width = ceil(area.width * scale), height = ceil(area.height * scale)
         guard width > 0, height > 0, width <= 2049, height <= 2049,
               let ctx = CGContext(data: nil, width: Int(width), height: Int(height), bitsPerComponent: 8, bytesPerRow: 0,
@@ -43,7 +43,7 @@ final class DragPreview {
         ctx.scaleBy(x: width / area.width, y: -height / area.height)
         ctx.translateBy(x: -area.minX, y: -area.minY)
         var renderer = Renderer(document: doc, shadowScale: scale)
-        renderer.paths = PreviewPaths()
+        renderer.paths = paths
         renderer.drawNodes(ids.count == 1 ? ids : doc.sortedByZ(ids), in: ctx)
         return ctx.makeImage()
     }

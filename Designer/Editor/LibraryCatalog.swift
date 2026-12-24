@@ -165,7 +165,7 @@ final class LibraryCatalog {
     /// Writes off the main thread.
     func publish(_ snapshot: LibrarySnapshot) async throws {
         let root = root
-        try await Task.detached(priority: .userInitiated) { try LibraryStore.write(snapshot, root: root) }.value
+        try await Task.detached(priority: .userInitiated) { _ = try LibraryStore.write(snapshot, root: root) }.value
         snapshots[snapshot.manifest.id] = snapshot
         await refresh()
     }

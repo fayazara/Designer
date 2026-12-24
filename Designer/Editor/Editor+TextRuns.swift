@@ -53,7 +53,7 @@ extension Editor {
     func setTextProp(_ prop: TextProp, name: String, key: String = "") {
         if let id = editingTextID, selection == [id], isInGesture {
             let range = activeTextRange
-            updateInGesture(affecting: [id]) { doc in
+            updateInGesture { doc in
                 guard var n = doc.nodes[id] else { return }
                 n.setTextProp(prop, range: range)
                 TextLayout.fit(&n)

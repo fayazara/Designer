@@ -20,7 +20,7 @@ struct CanvasTests {
         var damage: [CGRect] = []
         editor.onDamage = { damage = $0 ?? [] }
         editor.beginGesture()
-        editor.updateInGesture(affecting: [id]) { $0.translate(id, dx: -49900, dy: 0) }
+        editor.updateInGesture { $0.translate(id, dx: -49900, dy: 0) }
         #expect(damage.contains { $0.contains(original) })
         #expect(damage.contains { $0.contains(target) })
         #expect(editor.hitChain(at: original, tolerance: 1) == nil)
@@ -310,13 +310,13 @@ extension CanvasTests {
         doc.insert(distant, parent: nil, pageIndex: 1)
         let index = SceneIndex(doc, page: 0)
         #expect(index.blurReach == 0)
+        let sharp = doc
         node.layerBlur = Blur(radius: 20)
         doc.nodes[node.id] = node
-        index.update([node.id], in: doc)
+        index.update([node.id], from: sharp, oldPage: 0, to: doc, page: 0)
         #expect(index.blurReach == 30)
-        doc.nodes[node.id]?.layerBlur = nil
-        index.update([node.id], in: doc)
-        #expect(index.blurReach == 30)
-        #expect(SceneIndex(doc, page: 0).blurReach == 0)
+        index.update([node.id], from: doc, oldPage: 0, to: sharp, page: 0)
+        #expect(index.blurReach == 0)
+        #expect(SceneIndex(doc, page: 1).blurReach == 750)
     }
 }

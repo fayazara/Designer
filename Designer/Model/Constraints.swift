@@ -75,7 +75,7 @@ extension Node {
 /// coordinates, so everything is worked out in the frame's local space: each child's bounding
 /// box is read through the frame's old transform, moved or stretched, and mapped back through
 /// the new one.
-enum ConstraintEngine {
+nonisolated enum ConstraintEngine {
     private static let epsilon = 1e-6
 
     /// Re-places the children of `frameID` after the frame went from `old` to its current

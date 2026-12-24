@@ -1,22 +1,11 @@
 {
   "fill" : {
-    "automatic-gradient" : "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+    "solid" : "display-p3:0.36475,0.70605,0.58057,1.00000"
   },
   "groups" : [
     {
       "layers" : [
-        {
-          "glass" : true,
-          "image-name" : "image-qeU27kLMCxPIrrTSdPZflQCqwrNkK6.png",
-          "name" : "image-qeU27kLMCxPIrrTSdPZflQCqwrNkK6",
-          "position" : {
-            "scale" : 1.41,
-            "translation-in-points" : [
-              423,
-              -399
-            ]
-          }
-        }
+
       ],
       "shadow" : {
         "kind" : "neutral",

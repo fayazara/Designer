@@ -159,7 +159,7 @@ private struct LayerHitRow: View {
     /// The text with the query's first match in bold.
     private func highlighted(_ text: String) -> Text {
         guard !query.isEmpty, let r = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else { return Text(text) }
-        return Text(text[..<r.lowerBound]) + Text(text[r]).bold() + Text(text[r.upperBound...])
+        return Text("\(Text(text[..<r.lowerBound]))\(Text(text[r]).bold())\(Text(text[r.upperBound...]))")
     }
 }
 

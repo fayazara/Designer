@@ -63,7 +63,7 @@ extension Editor {
             }
         }
         if key.isEmpty { perform(name, structure: structure, apply) } else {
-            performCoalesced(key: key + ids.map(\.uuidString).joined(), name: name, structure: structure, affecting: ids, apply)
+            performCoalesced(key: key + ids.map(\.uuidString).joined(), name: name, structure: structure, apply)
         }
     }
 
@@ -86,7 +86,7 @@ extension Editor {
         let dx = x.map { $0 - ox } ?? 0, dy = y.map { $0 - oy } ?? 0
         guard dx != 0 || dy != 0 else { return }
         let ids = topLevelSelection
-        performCoalesced(key: "pos", name: "Move", structure: false, affecting: ids) { doc in
+        performCoalesced(key: "pos", name: "Move", structure: false) { doc in
             for id in ids {
                 doc.translate(id, dx: dx, dy: dy)
                 doc.refreshGroups(from: id)
@@ -103,7 +103,7 @@ extension Editor {
                 if width != nil { h = w * n.height / max(n.width, 0.01) } else if height != nil { w = h * n.width / max(n.height, 0.01) }
             }
             let id = n.id
-            performCoalesced(key: "size", name: "Resize", structure: false, affecting: [id]) { doc in
+            performCoalesced(key: "size", name: "Resize", structure: false) { doc in
                 guard var m = doc.nodes[id] else { return }
                 let before = m
                 Editor.resize(&m, width: w, height: h, anchorTopLeft: true)
@@ -115,7 +115,7 @@ extension Editor {
             let nw = max(width ?? box.width, 0.01), nh = max(height ?? box.height, 0.01)
             let target = CGRect(x: box.minX, y: box.minY, width: nw, height: nh)
             let ids = topLevelSelection
-            performCoalesced(key: "size", name: "Resize", structure: false, affecting: ids) { doc in
+            performCoalesced(key: "size", name: "Resize", structure: false) { doc in
                 Editor.scale(ids, from: box, to: target, in: &doc)
             }
         }
@@ -219,7 +219,7 @@ extension Editor {
         guard k.isFinite, k > 0, abs(k - 1) > 1e-9, let box = selectionBounds else { return }
         let anchor = CGPoint(x: box.minX + box.width * scaleAnchor.x, y: box.minY + box.height * scaleAnchor.y)
         let ids = topLevelSelection
-        performCoalesced(key: "scale", name: "Scale", structure: false, affecting: ids) { doc in
+        performCoalesced(key: "scale", name: "Scale", structure: false) { doc in
             Editor.scaleUniform(ids, by: k, about: anchor, in: &doc)
         }
     }
@@ -282,7 +282,7 @@ extension Editor {
         let delta = normalizeDegrees(degrees - n.rotation)
         guard delta != 0 else { return }
         let id = n.id, pivot = n.aabb.center
-        performCoalesced(key: "rot", name: "Rotate", structure: false, affecting: [id]) { doc in
+        performCoalesced(key: "rot", name: "Rotate", structure: false) { doc in
             doc.rotate(id, by: delta, around: pivot)
             doc.refreshAncestorGroups(of: id)
         }

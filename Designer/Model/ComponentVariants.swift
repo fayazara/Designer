@@ -80,7 +80,7 @@ struct InstanceProperty: Identifiable, Equatable {
     var value: String
 }
 
-extension Components {
+nonisolated extension Components {
     static let setPadding: Double = 20
     static let variantGap: Double = 24
 

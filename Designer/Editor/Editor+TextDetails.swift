@@ -57,7 +57,7 @@ extension Editor {
                 invalidateCanvas()
                 return
             }
-            updateInGesture(affecting: [id]) { doc in
+            updateInGesture { doc in
                 guard var n = doc.nodes[id] else { return }
                 n.setTextProp(.list(kind), range: range)
                 TextLayout.fit(&n)

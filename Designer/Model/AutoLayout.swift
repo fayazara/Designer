@@ -250,7 +250,7 @@ extension Node {
 /// the result through the frame's transform. Widths are resolved before heights because wrapped
 /// text height depends on its width; on each axis, hug sizes are measured bottom-up and
 /// fill sizes and positions are assigned top-down.
-enum AutoLayoutEngine {
+nonisolated enum AutoLayoutEngine {
     // MARK: Queries
 
     /// Does the parent's layout position this node? Hidden and absolute children are left alone.
