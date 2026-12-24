@@ -301,7 +301,8 @@ private struct BooleanSection: View {
         let isBoolean = editor.selectionIsBoolean
         let flatten = editor.canFlatten, outline = editor.canOutlineStroke
         if combining || isBoolean || flatten || outline {
-            InspectorSection("Boolean") {
+            // One plain layer has nothing to combine, only Flatten and Outline.
+            InspectorSection(combining || isBoolean ? "Boolean" : "Shape") {
                 VStack(spacing: DS.rowGap) {
                     if combining || isBoolean {
                         // Combining several layers has no current operation to show.
