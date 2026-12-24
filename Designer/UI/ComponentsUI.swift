@@ -184,11 +184,31 @@ private struct InstanceSection: View {
                     Button { editor.detachInstance() } label: { Text("Detach") }
                         .buttonStyle(PanelButtonStyle()).help("Detach Instance (⌥⌘B)")
                 }
-                let has = editor.selectionHasOverrides
-                Button { editor.resetAllOverrides() } label: { Text("Reset All Overrides") }
-                    .buttonStyle(PanelButtonStyle()).disabled(!has).opacity(has ? 1 : 0.45)
+                let changed = editor.selectionHasOverrides, pushes = editor.canPushOverrides
+                Columns(count: 2) {
+                    Menu { ResetMenuItems(editor: editor) } label: { Text("Reset") }
+                        .menuStyle(.button).buttonStyle(PanelButtonStyle()).menuIndicator(.hidden)
+                        .disabled(!changed).opacity(changed ? 1 : 0.45)
+                        .help("Put changed properties back to the main component's")
+                    Button { editor.pushOverrides() } label: { Text("Push to Main") }
+                        .buttonStyle(PanelButtonStyle()).disabled(!pushes).opacity(pushes ? 1 : 0.45)
+                        .help("Push Changes to Main Component")
+                }
             }
         }
+    }
+}
+
+/// The changed properties of the selection, each to reset on its own, then all of them.
+struct ResetMenuItems: View {
+    let editor: Editor
+
+    var body: some View {
+        ForEach(editor.resettableProperties, id: \.title) { p in
+            Button("Reset \(p.title)") { editor.resetOverrides(p.keys) }
+        }
+        Divider()
+        Button("Reset All Changes") { editor.resetAllOverrides() }
     }
 }
 

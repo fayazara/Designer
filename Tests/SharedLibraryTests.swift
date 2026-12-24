@@ -241,7 +241,7 @@ struct SharedLibraryTests {
         let inst = try insertButton(e, m1, lib: lib)
         let labelLayer = try #require(e.document.nodes[inst]?.childIDs.first { e.document.nodes[$0]?.sourceID == lib.label })
         e.update([labelLayer], key: "", name: "Text") { $0.text = "Buy" }
-        #expect(e.document.nodes[labelLayer]?.hasOverride(.text) == true)
+        #expect(e.document.nodes[labelLayer]?.hasOverride(.characters) == true)
         #expect(e.pendingLibraryUpdates.isEmpty)
 
         // The library edits the background colour, adds a layer and publishes version 2.
@@ -265,7 +265,7 @@ struct SharedLibraryTests {
         #expect(kids.contains { doc.nodes[$0]?.sourceID == dotID })
         let bgLayer = try #require(kids.first { doc.nodes[$0]?.sourceID == lib.bg })
         #expect(doc.nodes[bgLayer]?.fills.first?.color == RGBA(hex: "0000FF")!)
-        #expect(doc.nodes[labelLayer]?.text == "Buy" && doc.nodes[labelLayer]?.hasOverride(.text) == true)
+        #expect(doc.nodes[labelLayer]?.text == "Buy" && doc.nodes[labelLayer]?.hasOverride(.characters) == true)
         #expect(doc.libraryUse.subscription(m1.id)?.version == 2)
         #expect(e.pendingLibraryUpdates.isEmpty)
     }

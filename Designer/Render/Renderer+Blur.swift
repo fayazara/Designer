@@ -100,14 +100,26 @@ nonisolated extension Renderer {
         ctx.restoreGState()
     }
 
-    // MARK: Group shadows
+    // MARK: Content shadows
 
-    /// A group has no outline of its own: its content casts the shadow, whatever its shape.
-    /// Spread needs an outline to grow, so it doesn't apply.
-    func drawGroupShadows(_ n: Node, inner: Bool, in ctx: CGContext) {
+    /// Groups and unfilled layers have no outline to cast a shadow: what they paint casts it,
+    /// whatever its shape. Spread needs an outline to grow, so it doesn't apply. Draws in page space.
+    func drawContentShadows(_ n: Node, inner: Bool, in ctx: CGContext) {
+        // The layer as it paints by itself: a frame's strokes and clipping shape the shadow too.
+        var plain = n
+        plain.shadows = []
+        plain.layerBlur = nil
+        plain.backgroundBlur = nil
+        plain.surfaceEffects = nil
+        plain.opacity = 1
+        plain.blendMode = .normal
+        // Nothing painted, nothing cast.
+        guard n.kind.isContainer && !n.isBoolean || n.hasVisibleStroke else { return }
         for s in n.shadows where s.isEnabled && s.isInner == inner && s.color.a > 0 {
             let soft = Blur(radius: s.blur), offset = n.pageOffset(for: s)
-            var region = n.childIDs.reduce(CGRect.null) { $0.union(doc.visualBounds($1)) }
+            let isGroup = n.kind == .group && !n.isBoolean
+            var region = isGroup ? .null : n.aabb.insetBy(dx: -plain.visualOutset, dy: -plain.visualOutset)
+            if isGroup || (n.kind == .frame && !n.clipsContent) { region = n.childIDs.reduce(region) { $0.union(doc.visualBounds($1)) } }
             if let cull {
                 let reach = n.reach(of: s) + 1
                 region = region.intersection(cull.insetBy(dx: -reach, dy: -reach))
@@ -124,7 +136,7 @@ nonisolated extension Renderer {
             content.blur.stop = nil
             content.blur.roots = nil
             content.coverageOnly = true
-            content.drawSiblings(n.childIDs, parent: n.id, uniform: true, in: bitmap.ctx)
+            content.draw(plain, in: bitmap.ctx)
             let shape = inner ? bitmap.ctx.makeImage() : nil
             Self.tint(bitmap, inner ? CGColor(gray: 0, alpha: 1) : s.color.cgColor)
             Self.gaussianBlur(bitmap.ctx, sigma: soft.sigma * bitmap.scale)

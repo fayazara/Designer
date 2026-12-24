@@ -327,6 +327,13 @@ nonisolated enum ShapeGeometry {
             path.addLine(to: tip)
             path.addLine(to: back - nrm * (size * 0.6))
             return (path, false)
+        case .lineArrow:
+            let arm = strokeWidth * 4.5 * CGFloat(0.5).squareRoot()
+            let back = tip - u * arm
+            path.move(to: back + nrm * arm)
+            path.addLine(to: tip)
+            path.addLine(to: back - nrm * arm)
+            return (path, false)
         case .triangle:
             let back = tip - u * size
             path.move(to: tip)

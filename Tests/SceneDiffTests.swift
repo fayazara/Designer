@@ -43,7 +43,11 @@ private struct Random: RandomNumberGenerator {
                 let container = depth < 2 && r.chance(0.4)
                 var n = Node(kind: container ? (r.chance(0.5) ? .frame : .group) : [.rectangle, .ellipse, .star].randomElement(using: &r)!, name: "n", rect: rect)
                 if n.kind != .group { dress(&n, &r) }
-                if n.kind == .frame { n.clipsContent = r.chance(0.6) }
+                if n.kind == .frame {
+                    n.clipsContent = r.chance(0.6)
+                    // See-through frames paint their content's shadow, away from the edited layer.
+                    if r.chance(0.3) { n.fills = []; n.shadows = [Shadow(x: 14, y: 14, blur: 6)] }
+                }
                 doc.insert(n, parent: parent, pageIndex: 0)
                 if container {
                     fill(n.id, rect, depth: depth + 1)

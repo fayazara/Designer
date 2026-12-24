@@ -41,7 +41,7 @@ extension Editor {
         let layer = selection.first
         return variables.variables.filter { $0.kind == .color }.map { v in
             let c = variables.collection(v.collectionID)
-            let value = layer.flatMap { resolver.value(v.id, for: $0, slot: .fill(0), in: document) } ?? c.flatMap { c in c.modes.first.flatMap { v.value(in: $0.id, of: c) } }
+            let value = layer.flatMap { resolver.value(v.id, for: $0, slot: .fill(0), in: document) } ?? c?.modes.first.flatMap { variables.value(of: v, in: $0.id) }
             return StyleEntry(id: v.id, name: v.name, preview: .color(value?.color ?? .black), section: c?.name)
         } + colorStyleEntries
     }

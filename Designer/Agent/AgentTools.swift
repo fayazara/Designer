@@ -188,13 +188,16 @@ enum AgentTools {
                     "values": ["type": "object", "additionalProperties": ["type": "string"]],
                  ], required: ["action"]),
             tool("set_instance", "Configure instance",
-                 "Sets an instance's variant (by property name → value) and component properties (by name or id → value), swaps it to another component, resets its overrides or detaches it.",
+                 "Sets an instance's variant (by property name → value) and component properties (by name or id → value), swaps it to another component, resets what it changes, pushes that to its main component, or detaches it.",
                  [
                     "instance": ["type": "string"],
                     "variant": ["type": "object", "additionalProperties": ["type": "string"]],
                     "properties": ["type": "object", "additionalProperties": true],
                     "swapTo": ["type": "string", "description": "Component id."],
-                    "resetOverrides": ["type": "boolean"],
+                    "reset": ["type": "array", "items": ["type": "string", "enum": .array(OverrideKey.allCases.map { .string($0.rawValue) })],
+                              "description": "Overrides to put back to the main's, in the whole instance."],
+                    "resetOverrides": ["type": "boolean", "description": "Puts all of them back, and the instance's size."],
+                    "push": ["type": "boolean", "description": "Makes the instance's overrides its main component's own, so every instance gets them."],
                     "detach": ["type": "boolean"],
                  ], required: ["instance"]),
             tool("replace_text", "Find and replace text",
@@ -212,7 +215,7 @@ enum AgentTools {
 
             // MARK: Design system
             tool("variables", "Variables",
-                 "Named colours and numbers (spacing, radius, font size) with a value per mode, such as Light and Dark. Layers follow one when a property is set to \"$Name\" (fill:\"$Surface\", gap:\"$Space/M\"), and take the mode of the nearest layer around them that sets one with modes:{Theme:\"Dark\"}. Prefer them over raw values. Actions: list; set {variables:[{name, value | values:{Light:…, Dark:…}, note?, collection?, rename?}]} makes or changes; set_modes {collection, modes:[names, default first]}; set_page_mode {page?, modes:{collection:mode}}; delete {names | collection}; from_styles turns colour styles into variables; export {format: css|swift|json}; import {css} reads custom properties, with .dark and prefers-color-scheme as modes.",
+                 "Named colours and numbers (spacing, radius, font size) with a value per mode, such as Light and Dark. Layers follow one when a property is set to \"$Name\" (fill:\"$Surface\", gap:\"$Space/M\"), and take the mode of the nearest layer around them that sets one with modes:{Theme:\"Dark\"}. Prefer them over raw values. Actions: list; set {variables:[{name, value | values:{Light:…, Dark:…}, note?, collection?, rename?}]} makes or changes, and a value can be another variable (\"$Gray/50\"); set_modes {collection, modes:[names, default first]}; set_page_mode {page?, modes:{collection:mode}}; delete {names | collection}; from_styles turns colour styles into variables; export {format: css|swift|json}; import {css} reads custom properties, with .dark and prefers-color-scheme as modes.",
                  [
                     "action": ["type": "string", "enum": ["list", "set", "set_modes", "set_page_mode", "delete", "from_styles", "export", "import"]],
                     "variables": ["type": "array", "items": ["type": "object", "additionalProperties": true]],

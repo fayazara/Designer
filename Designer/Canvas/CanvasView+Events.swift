@@ -1013,7 +1013,18 @@ extension CanvasView {
         if editor.canCreateComponent { add("Create Component", "k", [.command, .option]) { [weak self] in self?.editor.createComponent() } }
         if editor.canDetachInstance {
             add("Go to Main Component") { [weak self] in self?.editor.goToMainComponent() }
-            add("Reset All Overrides") { [weak self] in self?.editor.resetAllOverrides() }
+            if editor.selectionHasOverrides {
+                let item = NSMenuItem(title: "Reset", action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                for p in editor.resettableProperties {
+                    sub.addItem(ClosureMenuItem(title: "Reset \(p.title)", keyEquivalent: "") { [weak self] in self?.editor.resetOverrides(p.keys) })
+                }
+                if !sub.items.isEmpty { sub.addItem(.separator()) }
+                sub.addItem(ClosureMenuItem(title: "Reset All Changes", keyEquivalent: "") { [weak self] in self?.editor.resetAllOverrides() })
+                item.submenu = sub
+                menu.addItem(item)
+            }
+            if editor.canPushOverrides { add("Push Changes to Main Component") { [weak self] in self?.editor.pushOverrides() } }
             add("Detach Instance", "b", [.command, .option]) { [weak self] in self?.editor.detachInstance() }
         }
         add("Add Auto Layout", "a", .shift) { [weak self] in self?.editor.addAutoLayout() }

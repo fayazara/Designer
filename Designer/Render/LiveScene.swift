@@ -505,7 +505,7 @@ fileprivate nonisolated extension LiveScene {
                 // Part of what is beneath everything that is edited.
                 if !beneathDone { return }
             } else if role != .still || n.activeBackgroundBlur != nil || n.activeLayerBlur != nil || n.opacity < 0.999 || n.blendMode != .normal
-                        || (n.kind == .group && !n.isBoolean && n.shadows.contains(where: \.isEnabled)) {
+                        || (n.shadowsFollowContent && n.shadows.contains(where: \.isEnabled)) {
                 finishBeneath(at: n.id)
             }
             var n = n
@@ -567,7 +567,7 @@ fileprivate nonisolated extension LiveScene {
             func sources(_ look: Node) -> Sources { Sources(look: look, inside: n.isBoolean ? n.id : nil) }
             let shadows = n.shadows.enumerated().filter { $0.element.isEnabled }
             let group = n.kind == .group && !n.isBoolean
-            let casts = !shadows.isEmpty && group
+            let casts = !shadows.isEmpty && n.shadowsFollowContent
             let open = n.isPathBased && !(n.path?.closed ?? false)
             guard shadows.isEmpty || !open, n.kind != .text || shadows.isEmpty else { throw Unsupported() }
 
@@ -599,6 +599,7 @@ fileprivate nonisolated extension LiveScene {
                     me.emit(Key(ids: [n.id], part: 100 + i), role, sources(caster),
                             bounds: n.aabb.insetBy(dx: -caster.visualOutset, dy: -caster.visualOutset),
                             alpha: alpha, blend: s.blendMode ?? blend) { r, ctx in
+                        if casts { r.drawContentShadows(caster, inner: inner, in: ctx); return }
                         let path = caster.isBoolean ? BooleanGeometry.localPath(for: caster, in: r.doc) : ShapeGeometry.path(for: caster)
                         ctx.saveGState()
                         ctx.concatenate(caster.transform)
@@ -678,7 +679,7 @@ fileprivate nonisolated extension LiveScene {
                 }
             }
             let caster = outline(casterOnly, 400 + i, spread: s)
-            let shape = outline(shapeOnly, 9, spread: nil)
+            let shape = s.isInner || s.showsBehind != true ? outline(shapeOnly, 9, spread: nil) : nil
             begin()
             if caster.width > 0, caster.height > 0 { ops.append(Op(kind: .picture(caster))) }
             reach = max(reach, n.reach(of: s))

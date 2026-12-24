@@ -28,7 +28,7 @@ extension AgentHandlers {
                  "variables": .array(lib.variables.filter { $0.collectionID == c.id }.map { v in
                     JSONValue.compact([
                         "name": .string(v.name), "kind": .string(v.kind.rawValue), "note": .optional(v.note), "layers": .number(Double(uses[v.id] ?? 0)),
-                        "values": .object(Dictionary(c.modes.compactMap { m in v.value(in: m.id, of: c).map { (m.name, Self.json($0)) } }, uniquingKeysWith: { a, _ in a })),
+                        "values": .object(Dictionary(c.modes.compactMap { m in v.entry(in: m.id, of: c).map { (m.name, Self.json($0, in: lib)) } }, uniquingKeysWith: { a, _ in a })),
                     ])
                  })]
             }))]
@@ -53,7 +53,7 @@ extension AgentHandlers {
                     let c = d.variables.collections[ci]
                     var values: [String: VariableValue] = [:]
                     for (mode, value) in raw {
-                        guard let v = Self.value(value) else { throw AgentError("\"\(name)\": \(value.compactString) is neither a colour nor a number.") }
+                        guard let v = try Self.value(value, in: d.variables) else { throw AgentError("\"\(name)\": \(value.compactString) is neither a colour nor a number.") }
                         if mode.isEmpty {
                             // One value for all modes, or for the default of a variable that has others.
                             for m in known == nil ? c.modes : Array(c.modes.prefix(1)) { values[m.id.uuidString] = v }
@@ -66,13 +66,16 @@ extension AgentHandlers {
                     }
                     if let known {
                         let kind = d.variables.variables[known].kind
-                        guard values.values.allSatisfy({ $0.kind == kind }) else { throw AgentError("\"\(name)\" is a \(kind.rawValue).") }
+                        guard values.values.allSatisfy({ d.variables.kind(of: $0) == kind }) else { throw AgentError("\"\(name)\" is a \(kind.rawValue).") }
+                        for target in values.values.compactMap(\.alias) where !d.variables.canAlias(d.variables.variables[known].id, to: target) {
+                            throw AgentError("\"\(name)\" can't follow \"\(d.variables.variable(target)?.name ?? "")\", which follows it.")
+                        }
                         d.variables.variables[known].values.merge(values) { _, new in new }
                         if let rename = o["rename"]?.stringValue, !rename.isEmpty { d.variables.variables[known].name = rename }
                         if let note = o["note"] { d.variables.variables[known].note = note.stringValue }
                         changed += 1
                     } else {
-                        guard let kind = values.values.first?.kind, values.values.allSatisfy({ $0.kind == kind }) else { throw AgentError("\"\(name)\" needs a value (or values by mode), all colours or all numbers.") }
+                        guard let kind = values.values.first.flatMap({ d.variables.kind(of: $0) }), values.values.allSatisfy({ d.variables.kind(of: $0) == kind }) else { throw AgentError("\"\(name)\" needs a value (or values by mode), all colours or all numbers.") }
                         // The first mode is what the others fall back on.
                         if let first = c.modes.first, values[first.id.uuidString] == nil { values[first.id.uuidString] = values.values.first }
                         d.variables.variables.append(DesignVariable(name: name, collectionID: c.id, kind: kind, values: values, note: o["note"]?.stringValue))
@@ -146,15 +149,20 @@ extension AgentHandlers {
         }
     }
 
-    private static func json(_ v: VariableValue) -> JSONValue {
+    private static func json(_ v: VariableValue, in lib: VariableLibrary) -> JSONValue {
         switch v {
         case .color(let c): .string(c.css)
         case .number(let n): .rounded(n)
+        case .alias(let id): .string("$" + (lib.variable(id)?.name ?? ""))
         }
     }
 
-    private static func value(_ v: JSONValue) -> VariableValue? {
+    private static func value(_ v: JSONValue, in lib: VariableLibrary) throws -> VariableValue? {
         if let d = v.doubleValue { return .number(d) }
+        if let s = v.stringValue, s.hasPrefix("$") {
+            guard let target = lib.named(String(s.dropFirst())) else { throw AgentError("No variable \"\(s.dropFirst())\" to follow. Make it first.") }
+            return .alias(target.id)
+        }
         return v.stringValue.flatMap { DesignTokens.parse($0) }
     }
 

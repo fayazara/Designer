@@ -16,7 +16,8 @@ nonisolated struct Page: Codable, Identifiable, Equatable, Sendable {
 
 /// The whole file: pages, a flat node table and shared image assets.
 nonisolated struct DesignDocument: Codable, Sendable {
-    var version = 1
+    /// 2: overrides are kept per property (`Components.upgradeOverrides`).
+    var version = 2
     var pages: [Page]
     var nodes = NodeTable()
     var assets: [UUID: Data] = [:]
@@ -66,6 +67,8 @@ nonisolated struct DesignDocument: Codable, Sendable {
         brief = try c.decodeIfPresent(String.self, forKey: .brief)
         codeSync = try c.decodeIfPresent(CodeSyncPoint.self, forKey: .codeSync)
         if pages.isEmpty { pages = [Page(name: "Page 1")] }
+        // A package keeps its layers apart; `DesignPackage` upgrades once it has them.
+        if !nodes.isEmpty { Components.upgradeOverrides(&self) }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -195,6 +198,11 @@ nonisolated struct DesignDocument: Codable, Sendable {
         // A boolean paints only its own combined outline, never its children.
         if (n.kind == .group && n.booleanOp == nil) || (n.kind == .frame && !n.clipsContent) {
             for box in Masks.visibleBoxes(n.childIDs, in: self, box: { visualBounds($0) }) { r = r.union(box) }
+            // Shadows of the content land beyond the content, not just beyond the container's box.
+            if n.shadowsFollowContent {
+                let reach = n.shadows.reduce(CGFloat(0)) { $1.isEnabled && !$1.isInner ? max($0, n.reach(of: $1)) : $0 }
+                r = r.insetBy(dx: -reach, dy: -reach)
+            }
             // Blurring the container smears its content past the content's own bounds.
             if let blur = n.activeLayerBlur { r = r.insetBy(dx: -blur.reach, dy: -blur.reach) }
         }

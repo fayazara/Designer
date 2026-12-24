@@ -188,10 +188,10 @@ nonisolated enum SVGExporter {
             }
         }
 
-        /// Works in the layer's own space, or in the page's for a plain group: its children, which
-        /// cast the shadow, are written in page coordinates.
+        /// Works in the layer's own space, or in the page's when the content casts the shadow: children
+        /// are written in page coordinates.
         mutating func shadowFilter(_ n: Node) -> String? {
-            let onPage = n.kind == .group && !n.isBoolean
+            let onPage = n.kind.isContainer && !n.isBoolean && n.shadowsFollowContent
             let shadows = n.shadows.filter(\.isEnabled)
             guard !shadows.isEmpty else { return nil }
             let id = uid("fx")
@@ -203,13 +203,17 @@ nonisolated enum SVGExporter {
             let bounds = (onPage ? doc.visualBounds(n.id) : n.localRect).insetBy(dx: -reach - 2, dy: -reach - 2)
             var s = "    <filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\">\n"
             var drops: [String] = [], inners: [String] = []
+            // A translucent fill still casts a full shadow, cut out beneath it unless set to show.
+            let translucent = !n.shadowsFollowContent && !n.hasOpaqueFill && n.kind != .text && n.kind != .image && n.hasPaintedFill
+            let alpha = translucent ? "solid" : "SourceAlpha"
+            if translucent { s += "      <feColorMatrix in=\"SourceAlpha\" type=\"matrix\" values=\"0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 127 0\" result=\"solid\"/>\n" }
             for (i, sh) in shadows.enumerated() {
                 let r = "s\(i)"
-                var source = "SourceAlpha"
-                let spread = onPage ? 0 : (sh.spread ?? 0) * (sh.isInner ? -1 : 1)
+                var source = alpha
+                let spread = n.shadowsFollowContent ? 0 : (sh.spread ?? 0) * (sh.isInner ? -1 : 1)
                 let offset = onPage ? n.pageOffset(for: sh) : CGSize(width: sh.x, height: sh.y)
                 if abs(spread) > 0.001 {
-                    s += "      <feMorphology in=\"SourceAlpha\" operator=\"\(spread > 0 ? "dilate" : "erode")\" radius=\"\(f(abs(spread)))\" result=\"\(r)m\"/>\n"
+                    s += "      <feMorphology in=\"\(alpha)\" operator=\"\(spread > 0 ? "dilate" : "erode")\" radius=\"\(f(abs(spread)))\" result=\"\(r)m\"/>\n"
                     source = "\(r)m"
                 }
                 s += "      <feGaussianBlur in=\"\(source)\" stdDeviation=\"\(f(sh.blur / 2))\" result=\"\(r)a\"/>\n"
@@ -219,9 +223,12 @@ nonisolated enum SVGExporter {
                     s += "      <feComposite in=\"SourceAlpha\" in2=\"\(r)b\" operator=\"out\" result=\"\(r)c\"/>\n"
                     inners.append(r)
                 } else {
+                    if translucent && sh.showsBehind != true {
+                        s += "      <feComposite in=\"\(r)b\" in2=\"solid\" operator=\"out\" result=\"\(r)c\"/>\n"
+                    }
                     drops.append(r)
                 }
-                let mask = sh.isInner ? "\(r)c" : "\(r)b"
+                let mask = sh.isInner || (translucent && sh.showsBehind != true) ? "\(r)c" : "\(r)b"
                 s += "      <feFlood flood-color=\"\(sh.color.svgColor)\" flood-opacity=\"\(f(sh.color.a))\"/>\n"
                 s += "      <feComposite operator=\"in\" in2=\"\(mask)\" result=\"\(r)\"/>\n"
             }
@@ -371,9 +378,10 @@ nonisolated enum SVGExporter {
                 body += "\(p)</g>\n"
             case .frame:
                 let shape = d(ShapeGeometry.path(for: n))
-                body += "\(p)<g\(commonAttrs(n))>\n"
                 let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
-                shapeElements(n, d: shape, indent: indent + 1, filter: filter, strokes: false)
+                let whole = n.shadowsFollowContent
+                body += "\(p)<g\(commonAttrs(n))\(whole ? filter : "")>\n"
+                shapeElements(n, d: shape, indent: indent + 1, filter: whole ? "" : filter, strokes: false)
                 noiseOverlay(n, indent: indent + 1)
                 if n.clipsContent && !n.childIDs.isEmpty {
                     let clip = uid("clip")
@@ -391,6 +399,9 @@ nonisolated enum SVGExporter {
                     let filter = shadowFilter(n).map { " filter=\"url(#\($0))\"" } ?? ""
                     body += "\(p)<g\(commonAttrs(n))\(transformAttr(n))\(filter)>\n"
                     shapeElements(localNode(n), d: d(saved.path()), indent: indent + 1, filter: "", strokes: false)
+                    for e in n.fills.contains(where: \.isEnabled) ? saved.emoji : [] {
+                        body += "\(pad(indent + 1))<text x=\"\(f(e.baseline.x))\" y=\"\(f(e.baseline.y))\" font-family=\"Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji\" font-size=\"\(f(e.fontSize))\">\(e.text)</text>\n"
+                    }
                     body += "\(p)</g>\n"
                 } else {
                     text(n, indent: indent)
@@ -423,10 +434,6 @@ nonisolated enum SVGExporter {
             let p = pad(indent)
             let open = n.isPathBased && !(n.path?.closed ?? false)
             let fills = n.fills.filter(\.isEnabled)
-            if fills.isEmpty && !filter.isEmpty {
-                // Shadows need something to cast from.
-                body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) fill=\"#000\" fill-opacity=\"0.001\"\(filter)/>\n"
-            }
             for (i, fill) in fills.enumerated() where !open || n.kind == .path {
                 let blend = fill.blendMode.map { $0 == .normal ? "" : " style=\"mix-blend-mode:\($0.css)\"" } ?? ""
                 body += "\(p)<path d=\"\(shape)\"\(transformAttr(n)) fill=\(paintAttr(fill, n: n))\(blend)\(i == 0 ? filter : "")/>\n"
@@ -436,6 +443,12 @@ nonisolated enum SVGExporter {
 
         mutating func strokeElements(_ n: Node, d shape: String, indent: Int) {
             let p = pad(indent)
+            if let flat = n.flattenedArrow {
+                body += "\(p)<g opacity=\"\(f(flat.opacity))\">\n"
+                strokeElements(flat.node, d: shape, indent: indent + 1)
+                body += "\(p)</g>\n"
+                return
+            }
             let open = n.isPathBased && !(n.path?.closed ?? false)
             for s in n.strokes where s.isEnabled && s.width > 0 {
                 if let sides = n.activeStrokeSides { sideStrokeElements(n, s, sides, indent: indent); continue }

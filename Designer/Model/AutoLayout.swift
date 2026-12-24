@@ -461,6 +461,8 @@ nonisolated enum AutoLayoutEngine {
         func textNatural(_ n: Node, _ axis: Axis, mode: LayoutSizeMode, parent: Node?) -> Double {
             let style = n.textStyle ?? TextStyle()
             let text = n.text ?? ""
+            // Imported text keeps the room its own font takes, which may not be installed here.
+            if n.importedGlyphs?.matches(n) == true, plan.width[n.id].map({ abs($0 - n.width) < 1e-6 }) ?? true { return n.ownSize(axis) }
             if axis == .horizontal {
                 return mode == .fixed ? n.width : TextLayout.measure(text, style: style, runs: n.textRuns, width: nil).width
             }

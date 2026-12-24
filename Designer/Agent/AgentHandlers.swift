@@ -840,6 +840,10 @@ struct AgentHandlers {
             guard let id = r.resolve(s), doc.nodes[id]?.isComponent == true else { throw AgentError("swapTo must be a main component id.") }
             return id
         }
+        let reset = try (args.raw["reset"]?.arrayValue ?? []).compactMap(\.stringValue).map { s -> OverrideKey in
+            guard let key = OverrideKey(rawValue: s) else { throw AgentError("Nothing called \"\(s)\" can be overridden.") }
+            return key
+        }
         try transact("Agent: Edit Instance") { d, refs in
             if let swap, !Components.swapMain(instance, to: swap, in: &d) { throw AgentError("Couldn't swap to that component (it may contain this instance).") }
             for (k, v) in args.object("variant") ?? [:] {
@@ -849,6 +853,11 @@ struct AgentHandlers {
                 }
             }
             if let props = args.object("properties") { try AgentBuilder.setInstanceProperties(instance, props, in: &d, refs: refs) }
+            if !reset.isEmpty { Components.resetOverrides(instance, keys: Set(reset), in: &d) }
+            if args.bool("push", default: false) {
+                guard Components.canPushOverrides(instance, in: d) else { throw AgentError("Nothing to push, or its main component is in a library or inside another component.") }
+                Components.pushOverrides(instance, in: &d)
+            }
             if args.bool("resetOverrides", default: false) { Components.resetOverrides(instance, in: &d) }
             if args.bool("detach", default: false) { Components.detach(instance, in: &d) }
         }

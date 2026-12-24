@@ -493,8 +493,8 @@ final class Editor {
         if !mirrored.isEmpty { Components.recordOverrides(in: &document, before: mirrored) }
         switch componentScope(ids, before: before, discrete: discrete) {
         case .none: return Components.SyncResult()
-        case .mains(let mains): return Components.sync(&document, mains: mains)
-        case .all: return Components.sync(&document)
+        case .mains(let mains): return Components.sync(&document, mains: mains, layout: !suspendsAutoLayout)
+        case .all: return Components.sync(&document, layout: !suspendsAutoLayout)
         }
     }
 

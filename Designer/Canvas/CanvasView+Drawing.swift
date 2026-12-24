@@ -299,6 +299,11 @@ extension CanvasView {
         let frames = titledFrames(near: bounds) + lifted.compactMap { id in
             editor.document.nodes[id].flatMap { $0.parentID == nil && $0.kind == .frame && $0.isVisible ? $0 : nil }
         }
+        // Titles sit on the page, which can be light in dark mode and the other way round.
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let page = Self.displayedPageBackground(editor.currentPage.background, dark: dark)
+        let onLight = 0.2126 * page.r + 0.7152 * page.g + 0.0722 * page.b > 0.5
+        let idle = NSColor(white: onLight ? 0 : 1, alpha: 0.5)
         var seen = Set<UUID>()
         for n in frames where seen.insert(n.id).inserted {
             let id = n.id
@@ -306,7 +311,7 @@ extension CanvasView {
             if lifted.contains(id) { rect = rect.offsetBy(dx: dragOffset.x * zoom, dy: dragOffset.y * zoom) }
             guard rect.intersects(bounds) else { continue }
             let active = editor.selection.contains(id) || editor.hoveredID == id
-            let color: NSColor = active ? NSColor.controlAccentColor : NSColor.secondaryLabelColor
+            let color: NSColor = active ? .controlAccentColor : idle
             let para = NSMutableParagraphStyle()
             para.lineBreakMode = .byTruncatingTail
             let attrs: [NSAttributedString.Key: Any] = [.font: Self.titleFont, .foregroundColor: color, .paragraphStyle: para]

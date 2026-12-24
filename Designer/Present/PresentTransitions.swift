@@ -258,7 +258,7 @@ extension PresentView {
         var x = a
         x.id = b.id; x.parentID = b.parentID; x.childIDs = b.childIDs; x.sourceID = b.sourceID; x.name = b.name
         x.x = b.x; x.y = b.y; x.width = b.width; x.height = b.height; x.rotation = b.rotation; x.opacity = b.opacity
-        x.interactions = b.interactions; x.overrides = b.overrides; x.syncedMainSize = b.syncedMainSize
+        x.interactions = b.interactions; x.overrides = b.overrides; x.syncedMainSize = b.syncedMainSize; x.componentScale = b.componentScale
         return x != b
     }
 

@@ -107,7 +107,7 @@ enum AgentGuide {
         text black.
         strokes: [{color, width, align: \(cases(StrokeAlign.self)), dash, cap: \(cases(StrokeCap.self)), join: \(cases(StrokeJoin.self)), paint (a gradient paint; replaces color)}]. \
         Shorthand stroke:"#hex" or stroke:{color, width}. strokeSides:{top,right,bottom,left} for per-side widths.
-        shadows: [{color, x, y, blur, spread, isInner, blendMode}]. layerBlur / backgroundBlur: {radius}. \
+        shadows: [{color, x, y, blur, spread, isInner, blendMode, showsBehind}]. layerBlur / backgroundBlur: {radius}. \
         surfaceEffects: {noise:{opacity, size, density}, texture:{size, radius}}.
 
         ## Shape
@@ -183,8 +183,11 @@ enum AgentGuide {
     A main component is a frame with isComponent (create with {type:"component", …} or \
     run_command create_component on a frame). Instances mirror it: {type:"instance", component:"<id>", \
     variant:{Size:"Large"}, properties:{Label:"Buy", "Show icon":false}} in create_nodes. Edit the main and \
-    every instance updates. Changing an instance's layers (text, fills, visibility) records an override \
-    that survives updates; set_instance {resetOverrides:true} clears them.
+    every instance updates. Changing a property of an instance or of a layer in it (a fill, a font size, a \
+    padding) overrides that property alone: it survives updates while the rest keeps following the main. \
+    Position, layer order and constraints always follow the main. set_instance {reset:["fills"]} puts \
+    properties back, {resetOverrides:true} all of them; {push:true} moves them into the main component. \
+    run_command reset_overrides on a layer resets that layer only.
 
     Variants: put mains in a component set with run_command combine_as_variants (ids of the mains). A \
     set has variantProperties (e.g. Size, State); each variant holds values for them. edit_component \
@@ -249,7 +252,8 @@ enum AgentGuide {
     A variable is a named colour or number with one value per mode of its collection. variables {action:"set", \
     collection:"Theme", variables:[{name:"Surface", values:{Light:"#FFFFFF", Dark:"#111113"}, note:"Cards and sheets"}, \
     {name:"Text/Primary", values:{Light:"#111113", Dark:"#F5F5F7"}}]} makes the collection and its modes as needed. \
-    Name by purpose (Surface, Text/Secondary, Space/M), not by look (Gray 100).
+    Name by purpose (Surface, Text/Secondary, Space/M), not by look (Gray 100). A value can be another variable, values:{Light:"$Gray/50", \
+    Dark:"$Gray/900"}, so a palette feeds the names layers use; it takes the mode of the collection it points into.
 
     Use one by giving its name with $: fill:"$Surface", color:"$Text/Primary", stroke:"$Border", strokeWidth, cornerRadius:"$Radius/M", \
     fontSize, opacity, autoLayout:{gap:"$Space/M", padding:"$Space/L"}. Or variables:{"fill.0":"$Surface", gap:"$Space/M"}, \

@@ -25,7 +25,7 @@ nonisolated enum GradientRaster {
     /// rows from the top.
     static func pixels(_ paint: Paint, size: CGSize, width: Int, height: Int) -> [UInt32] {
         var out = [UInt32](repeating: 0, count: width * height)
-        let lut = lookupTable(paint.gradientStops)
+        let lut = lookupTable(paint.ringStops)
         guard let m = GradientMath.matrix(paint.resolvedHandles(size: size), size: size) else {
             let last = lut[lut.count - 1]
             return out.map { _ in last }

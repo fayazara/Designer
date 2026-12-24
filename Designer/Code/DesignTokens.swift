@@ -46,6 +46,7 @@ nonisolated enum DesignTokens {
             switch v {
             case .color(let c): c.css.lowercased()
             case .number(let n): n == 0 ? "0" : number(n) + "px"
+            case .alias(let id): doc.variables.variable(id).map { "var(--\(cssName($0.name)))" } ?? "initial"
             }
         }
         func unit(_ v: DesignVariable, _ value: VariableValue) -> String {
@@ -59,8 +60,8 @@ nonisolated enum DesignTokens {
             for (i, mode) in c.modes.enumerated() {
                 var lines: [String] = []
                 for v in vars {
-                    guard let value = i == 0 ? v.value(in: mode.id, of: c) : v.values[mode.id.uuidString] else { continue }
-                    if i > 0, value == v.value(in: c.modes[0].id, of: c) { continue }
+                    guard let value = i == 0 ? v.entry(in: mode.id, of: c) : v.values[mode.id.uuidString] else { continue }
+                    if i > 0, value == v.entry(in: c.modes[0].id, of: c) { continue }
                     lines.append("  --\(cssName(v.name)): \(unit(v, value));\(i == 0 ? v.note.map { " /* \($0.replacingOccurrences(of: "*/", with: "")) */" } ?? "" : "")")
                 }
                 if i == 0 { base += lines } else if !lines.isEmpty {
@@ -88,17 +89,18 @@ nonisolated enum DesignTokens {
         }
         var colors: [String] = [], numbers: [String] = [], needsDynamic = false
         for v in doc.variables.variables {
-            guard let c = doc.variables.collection(v.collectionID), let first = c.modes.first, let value = v.value(in: first.id, of: c) else { continue }
+            guard let c = doc.variables.collection(v.collectionID), let first = c.modes.first, let value = doc.variables.value(of: v, in: first.id) else { continue }
             let note = v.note.map { "    /// \($0.replacingOccurrences(of: "\n", with: " "))\n" } ?? ""
             switch value {
             case .color(let light):
-                if let dark = c.modes.dropFirst().first(where: { isDark($0.name) }), case .color(let d)? = v.value(in: dark.id, of: c), d != light {
+                if let dark = c.modes.dropFirst().first(where: { isDark($0.name) }), case .color(let d)? = doc.variables.value(of: v, in: dark.id), d != light {
                     needsDynamic = true
                     colors.append("\(note)    static let \(swiftName(v.name)) = Color.dynamic(light: \(color(light)), dark: \(color(d)))")
                 } else { colors.append("\(note)    static let \(swiftName(v.name)) = \(color(light))") }
             case .number(let n):
-                let others = c.modes.dropFirst().compactMap { m in v.values[m.id.uuidString]?.number.map { "\(m.name): \(number($0))" } }
+                let others = c.modes.dropFirst().compactMap { m in (v.values[m.id.uuidString] == nil ? nil : doc.variables.value(of: v, in: m.id)?.number).map { "\(m.name): \(number($0))" } }
                 numbers.append("\(note)    static let \(swiftName(v.name)): CGFloat = \(number(n))\(others.isEmpty ? "" : "  // " + others.joined(separator: ", "))")
+            case .alias: break
             }
         }
         colors += doc.styles.colors.map { "    static let \(swiftName($0.name)) = \(color($0.color))" }
@@ -143,7 +145,7 @@ nonisolated enum DesignTokens {
     }
 
     private static func json(_ doc: DesignDocument) -> String {
-        func value(_ v: VariableValue) -> JSONValue { switch v { case .color(let c): .string(c.css); case .number(let n): .number(n) } }
+        func value(_ v: VariableValue) -> JSONValue { switch v { case .color(let c): .string(c.css); case .number(let n): .number(n); case .alias(let id): .string("$" + (doc.variables.variable(id)?.name ?? "")) } }
         let collections: [JSONValue] = doc.variables.collections.map { c in
             ["name": .string(c.name), "modes": .array(c.modes.map { .string($0.name) }), "variables": .array(doc.variables.variables.filter { $0.collectionID == c.id }.map { v in
                 JSONValue.compact(["name": .string(v.name), "type": .string(v.kind.rawValue), "note": .optional(v.note),

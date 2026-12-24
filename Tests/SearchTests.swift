@@ -221,7 +221,7 @@ struct SearchTests {
 
         // Override the instance's body text so it no longer follows the main.
         s.editor.update([bodyCopy], key: "", name: "Edit") { $0.text = "Custom hello" }
-        #expect(s.editor.document.nodes[bodyCopy]?.hasOverride(.text) == true)
+        #expect(s.editor.document.nodes[bodyCopy]?.hasOverride(.characters) == true)
 
         s.editor.search.find = "hello"
         s.editor.search.replacement = "Howdy"
@@ -231,10 +231,10 @@ struct SearchTests {
         // The main changed and the un-overridden instance layer followed it without becoming an override.
         #expect(d.nodes[s.title]?.text == "Howdy world, Howdy")
         #expect(d.nodes[titleCopy]?.text == "Howdy world, Howdy")
-        #expect(d.nodes[titleCopy]?.hasOverride(.text) == false)
+        #expect(d.nodes[titleCopy]?.hasOverride(.characters) == false)
         // The overridden layer was replaced in place and still overrides.
         #expect(d.nodes[bodyCopy]?.text == "Custom Howdy")
-        #expect(d.nodes[bodyCopy]?.hasOverride(.text) == true)
+        #expect(d.nodes[bodyCopy]?.hasOverride(.characters) == true)
         // The main's own body had no match.
         #expect(d.nodes[s.body]?.text == "Nothing here")
     }
@@ -253,7 +253,7 @@ struct SearchTests {
         s.editor.goToMatch(idx)
         s.editor.replaceCurrent()
         #expect(s.editor.document.nodes[titleCopy]?.text == "Hello there, hello")
-        #expect(s.editor.document.nodes[titleCopy]?.hasOverride(.text) == true)
+        #expect(s.editor.document.nodes[titleCopy]?.hasOverride(.characters) == true)
         #expect(s.editor.document.nodes[s.title]?.text == "Hello world, hello")
     }
 

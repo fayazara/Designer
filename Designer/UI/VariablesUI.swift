@@ -206,10 +206,32 @@ struct VariablesSheet: View {
     }
 
     @ViewBuilder private func cell(_ v: DesignVariable, _ m: VariableMode, _ c: VariableCollection) -> some View {
-        switch v.value(in: m.id, of: c) {
-        case .color(let color)?: ColorField(color: color) { if $0 != color { editor.setVariable(v.id, mode: m.id, to: .color($0)) } }
-        case .number(let n)?: NumberField(icon: "number", value: n) { if $0 != n { editor.setVariable(v.id, mode: m.id, to: .number($0)) } }
+        let lib = editor.variables
+        switch v.entry(in: m.id, of: c) {
+        case .color(let color)?:
+            ColorField(color: color) { if $0 != color { editor.setVariable(v.id, mode: m.id, to: .color($0)) } }.contextMenu { targets(v, m) }
+        case .number(let n)?:
+            NumberField(icon: "number", value: n) { if $0 != n { editor.setVariable(v.id, mode: m.id, to: .number($0)) } }.contextMenu { targets(v, m) }
+        case .alias(let id)?:
+            let value = lib.value(of: v, in: m.id)
+            Menu {
+                targets(v, m)
+                if let value { Divider(); Button("Detach") { editor.setVariable(v.id, mode: m.id, to: value) } }
+            } label: { MenuFieldLabel(title: lib.variable(id)?.name ?? "") }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .help(value.map { v in "Follows \(lib.variable(id)?.name ?? "")" + (v.color.map { ": #\($0.hex)" } ?? v.number.map { ": \($0.formatted())" } ?? "") } ?? "")
         case nil: Color.clear
+        }
+    }
+
+    /// The variables this one can follow in a mode.
+    @ViewBuilder private func targets(_ v: DesignVariable, _ m: VariableMode) -> some View {
+        let lib = editor.variables
+        Menu("Follow Variable") {
+            ForEach(lib.collections) { c in
+                let list = lib.variables.filter { $0.collectionID == c.id && lib.canAlias(v.id, to: $0.id) }
+                if !list.isEmpty { Section(c.name) { ForEach(list) { t in Button(t.name) { editor.setVariable(v.id, mode: m.id, to: .alias(t.id)) } } } }
+            }
         }
     }
 }

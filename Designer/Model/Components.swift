@@ -5,12 +5,7 @@ import Foundation
 // frame whose `componentID` names the main; its layers are real nodes (so rendering, hit testing
 // and export need no special cases) that mirror the main's layers, each carrying a `sourceID`
 // that names the layer it mirrors. Whenever a main changes, `Components.sync` rewrites every
-// instance from it, keeping what the instance overrides.
-
-/// The properties of an instance's layer that survive a sync from the main.
-nonisolated enum OverrideKey: String, Codable, CaseIterable, Sendable {
-    case fills, strokes, text, visible, effects, component
-}
+// instance from it, keeping what the instance overrides (see Overrides.swift).
 
 extension Node {
     nonisolated var isMainComponent: Bool { kind == .frame && isComponent == true }
@@ -18,8 +13,10 @@ extension Node {
     /// A layer inside an instance that mirrors a layer of the main.
     nonisolated var isInstanceLayer: Bool { sourceID != nil }
     nonisolated var isComponentLike: Bool { isMainComponent || isInstance }
-    nonisolated func hasOverride(_ key: OverrideKey) -> Bool { overrides?.contains(key) == true }
-    nonisolated var hasOverrides: Bool { overrides?.isEmpty == false }
+    nonisolated mutating func scaleInstance(by k: Double) {
+        let scale = (componentScale ?? 1) * k
+        componentScale = abs(scale - 1) < 1e-9 ? nil : scale
+    }
 }
 
 nonisolated enum Components {
@@ -185,6 +182,7 @@ nonisolated enum Components {
         guard doc.nodes[id]?.componentID != nil else { return }
         doc.nodes[id]?.componentID = nil
         doc.nodes[id]?.syncedMainSize = nil
+        doc.nodes[id]?.componentScale = nil
         doc.nodes[id]?.overrides = nil
         for d in doc.descendants(of: id) {
             doc.nodes[d]?.sourceID = nil
@@ -196,43 +194,13 @@ nonisolated enum Components {
     /// Clears the overrides of `id` and everything under it. For an instance root this also
     /// returns it to the main's size. Run `sync` afterwards.
     static func resetOverrides(_ id: UUID, in doc: inout DesignDocument) {
-        for n in [id] + doc.descendants(of: id) { doc.nodes[n]?.overrides = nil }
+        for n in [id] + doc.descendants(of: id) { doc.nodes[n]?.overrides = nil; doc.nodes[n]?.swapID = nil }
         if let root = doc.nodes[id], let mainID = root.componentID, let m = doc.nodes[mainID] {
             var r = root
             if r.width != m.width || r.height != m.height { AutoLayoutEngine.setSizeKeepingTopLeft(&r, width: m.width, height: m.height) }
             r.syncedMainSize = CGSize(width: m.width, height: m.height)
+            r.componentScale = nil
             doc.nodes[id] = r
-        }
-    }
-
-    // MARK: Override tracking
-
-    /// Notes which mirrored properties an edit changed. `before` holds the layers as they were
-    /// before the edit; only layers that mirror a main (or instance roots) matter.
-    static func recordOverrides(in doc: inout DesignDocument, before: [UUID: Node]) {
-        // Cached copies of shared-library components are replaced wholesale, never overridden.
-        let cached = doc.libraryUse.items.isEmpty ? Set<UUID>() : doc.cachedLibraryNodeIDs
-        for (id, old) in before {
-            guard !cached.contains(id), var n = doc.nodes[id], n.sourceID != nil || n.componentID != nil else { continue }
-            var keys = Set(n.overrides ?? [])
-            if n.fills != old.fills || n.bindings(coveredBy: .fills) != old.bindings(coveredBy: .fills) { keys.insert(.fills) }
-            if n.strokes != old.strokes || n.strokeSides != old.strokeSides || n.bindings(coveredBy: .strokes) != old.bindings(coveredBy: .strokes) { keys.insert(.strokes) }
-            if n.shadows != old.shadows || n.layerBlur != old.layerBlur || n.backgroundBlur != old.backgroundBlur || n.surfaceEffects != old.surfaceEffects || n.effectStyleID != old.effectStyleID { keys.insert(.effects) }
-            if n.sourceID != nil {
-                // Changing a value back to the main's is no override at all.
-                let src = n.sourceID.flatMap { doc.nodes[$0] }
-                if n.text != old.text || n.textStyle != old.textStyle || n.textRuns != old.textRuns || n.textStyleID != old.textStyleID {
-                    if let src, n.text == src.text, n.textStyle == src.textStyle, n.textRuns == src.textRuns, n.textStyleID == src.textStyleID { keys.remove(.text) } else { keys.insert(.text) }
-                }
-                if n.isVisible != old.isVisible {
-                    if let src, n.isVisible == src.isVisible { keys.remove(.visible) } else { keys.insert(.visible) }
-                }
-            }
-            if keys != Set(n.overrides ?? []) {
-                n.overrides = OverrideKey.allCases.filter(keys.contains)
-                if n.overrides?.isEmpty == true { n.overrides = nil }
-                doc.nodes[id] = n
-            }
         }
     }
 
@@ -246,10 +214,11 @@ nonisolated enum Components {
     // MARK: Sync
 
     /// Rewrites instances from their mains. `mains` limits the work to the instances of those
-    /// mains (nil: every instance). Instances whose main is gone (or that would contain
-    /// themselves) are detached.
+    /// mains, and of the components those are used in (nil: every instance). Instances whose main
+    /// is gone (or that would contain themselves) are detached. `layout` solves the auto layouts
+    /// of each rewritten instance before anything copies it.
     @discardableResult
-    static func sync(_ doc: inout DesignDocument, mains: Set<UUID>? = nil) -> SyncResult {
+    static func sync(_ doc: inout DesignDocument, mains: Set<UUID>? = nil, layout: Bool = true) -> SyncResult {
         var result = SyncResult()
         var roots: [UUID] = []
         var swapped: [(layer: UUID, target: UUID)] = []
@@ -261,21 +230,26 @@ nonisolated enum Components {
         }
         if hasVariants, normalizeVariants(&doc) { result.structural = true }
         guard !roots.isEmpty else { return result }
-        // An instance that holds a layer swapped to a changed main must follow that main too.
-        var mains = mains
-        if let wanted = mains {
-            for (layer, target) in swapped where wanted.contains(target) {
-                if let r = instanceRoot(containing: layer, in: doc), let c = doc.nodes[r]?.componentID { mains?.insert(c) }
-            }
-        }
+        // What each instance copies: its main, and the components layers of it were swapped to.
+        var copied: [UUID: Set<UUID>] = [:]
+        for id in roots { if let c = doc.nodes[id]?.componentID { copied[id] = [c] } }
+        for (layer, target) in swapped { if let r = instanceRoot(containing: layer, in: doc) { copied[r]?.insert(target) } }
 
-        // Instances inside a main component come first, so an instance of that main copies fresh content.
-        func insideMain(_ id: UUID) -> Bool { doc.ancestors(of: id).contains { doc.nodes[$0]?.isMainComponent == true } }
-        let ordered = roots.sorted { a, b in
-            let ia = insideMain(a), ib = insideMain(b)
-            if ia != ib { return ia }
-            return doc.depth(of: a) > doc.depth(of: b)
+        // Instances inside a main come before the instances of that main, however deep it goes,
+        // so everything copies fresh content.
+        var hosts: [UUID: [UUID]] = [:], held: [UUID: [UUID]] = [:]
+        for id in roots {
+            hosts[id] = doc.ancestors(of: id).filter { doc.nodes[$0]?.isMainComponent == true }
+            for m in hosts[id]! { held[m, default: []].append(id) }
         }
+        var ordered: [UUID] = [], seen = Set<UUID>()
+        func visit(_ id: UUID) {
+            guard seen.insert(id).inserted else { return }
+            for m in copied[id] ?? [] { held[m]?.forEach(visit) }
+            ordered.append(id)
+        }
+        roots.sorted { doc.depth(of: $0) > doc.depth(of: $1) }.forEach(visit)
+        var mains = mains
         for id in ordered {
             guard let n = doc.nodes[id], let mainID = n.componentID else { continue }
             guard let m = doc.nodes[mainID], m.isMainComponent, !containsItself(id, main: mainID, in: doc) else {
@@ -284,9 +258,14 @@ nonisolated enum Components {
                 result.structural = true
                 continue
             }
-            if let mains, !mains.contains(mainID) { continue }
+            if let mains, mains.isDisjoint(with: copied[id] ?? [mainID]) { continue }
             let r = syncInstance(id, main: mainID, in: &doc)
-            if r.changed { result.touched.append(id) }
+            if r.changed {
+                result.touched.append(id)
+                if layout { AutoLayoutEngine.solve(&doc, ids: [id] + doc.descendants(of: id)) }
+                // The components it is part of changed with it.
+                mains?.formUnion(hosts[id] ?? [])
+            }
             if r.structural { result.structural = true }
         }
         // Instances took the main's values; where they use other modes theirs differ.
@@ -314,21 +293,23 @@ nonisolated enum Components {
     }
 
     private static func syncInstance(_ rootID: UUID, main mainID: UUID, in doc: inout DesignDocument) -> (changed: Bool, structural: Bool) {
-        guard let main = doc.nodes[mainID] else { return (false, false) }
+        guard let mainRoot = doc.nodes[mainID] else { return (false, false) }
         let before = [rootID] + doc.descendants(of: rootID)
         let beforeNodes = Dictionary(uniqueKeysWithValues: before.compactMap { id in doc.nodes[id].map { (id, $0) } })
         var structural = false
 
         // The root: the main's look, the instance's own place, size, name and layout slot.
         guard let root = doc.nodes[rootID] else { return (false, false) }
+        let scale = root.componentScale ?? 1
+        var main = mainRoot
+        main.scaleUniformly(by: scale)
         var r = main
         r.id = rootID
         r.parentID = root.parentID
         r.childIDs = root.childIDs
-        r.name = root.name
+        r.name = displayName(ofMain: mainID, in: doc)
         r.x = root.x; r.y = root.y; r.width = root.width; r.height = root.height
         r.rotation = root.rotation; r.axisTilt = root.axisTilt; r.flipX = root.flipX; r.flipY = root.flipY
-        r.opacity = root.opacity; r.blendMode = root.blendMode
         r.isVisible = root.isVisible; r.isLocked = root.isLocked
         r.exports = root.exports
         r.layoutSizing = root.layoutSizing
@@ -342,9 +323,10 @@ nonisolated enum Components {
         r.componentID = mainID
         r.sourceID = nil
         r.overrides = root.overrides
+        r.componentScale = root.componentScale
         r.variationOf = root.variationOf
         r.variableModes = root.variableModes ?? main.variableModes
-        apply(overrides: root.overrides, from: root, to: &r)
+        r.takeOverrides(from: root)
         // An instance that was never resized follows its main's size.
         let mainSize = CGSize(width: main.width, height: main.height)
         if let synced = root.syncedMainSize, abs(synced.width - root.width) < 1e-6, abs(synced.height - root.height) < 1e-6 {
@@ -358,7 +340,7 @@ nonisolated enum Components {
         doc.nodes[rootID] = r
 
         // Layers: structure first, then each pair's look and place.
-        let ctx = Context(mainRoot: main, instanceID: rootID)
+        let ctx = Context(mainRoot: mainRoot, instanceID: rootID, scale: scale)
         if reconcile(instance: rootID, main: mainID, ctx: ctx, in: &doc) { structural = true }
 
         // Layers were placed as in the main; an instance of a different size re-places them by
@@ -369,6 +351,14 @@ nonisolated enum Components {
             AutoLayoutEngine.setSizeKeepingTopLeft(&from, width: main.width, height: main.height)
             ConstraintEngine.reflow(frame: rootID, from: from, in: &doc)
         }
+
+        // Text that wraps is only as tall as it is once its width is known.
+        for id in doc.descendants(of: rootID) {
+            guard var n = doc.nodes[id], n.kind == .text, n.textStyle?.sizing == .fixedWidth, n.hasOwnText else { continue }
+            TextLayout.fit(&n)
+            doc.nodes[id] = n
+        }
+        applySizes(in: rootID, from: beforeNodes, in: &doc)
 
         // Text whose content or style changed re-measures; groups refit around their layers.
         for id in doc.descendants(of: rootID).reversed() where doc.nodes[id]?.kind == .group { doc.fitGroup(id) }
@@ -382,6 +372,8 @@ nonisolated enum Components {
     private struct Context {
         var mainRoot: Node
         var instanceID: UUID
+        /// How much the instance's layers are scaled from the main's.
+        var scale: Double
     }
 
     /// Makes `instance`'s children mirror `main`'s: adds missing layers, drops stale ones, orders
@@ -421,7 +413,12 @@ nonisolated enum Components {
             mirror(main: src, instanceLayer: kid, ctx: ctx, in: &doc)
             if let y = swappedMain(of: kid, in: doc, avoiding: ctx), let yr = doc.nodes[y] {
                 // A nested instance swapped to another component mirrors that component instead.
-                if reconcile(instance: kid, main: y, ctx: Context(mainRoot: yr, instanceID: kid), in: &doc) { structural = true }
+                let scale = ctx.scale * (doc.nodes[src]?.componentScale ?? 1)
+                if reconcile(instance: kid, main: y, ctx: Context(mainRoot: yr, instanceID: kid, scale: scale), in: &doc) { structural = true }
+                if var from = doc.nodes[kid], from.kind == .frame {
+                    AutoLayoutEngine.setSizeKeepingTopLeft(&from, width: yr.width * scale, height: yr.height * scale)
+                    ConstraintEngine.reflow(frame: kid, from: from, in: &doc)
+                }
             } else if reconcile(instance: kid, main: src, ctx: ctx, in: &doc) { structural = true }
         }
         return structural
@@ -458,36 +455,14 @@ nonisolated enum Components {
         return id
     }
 
-    /// Copies the instance's overridden properties from `old` onto `n`.
-    private static func apply(overrides: [OverrideKey]?, from old: Node, to n: inout Node) {
-        for key in overrides ?? [] {
-            switch key {
-            case .fills: n.fills = old.fills; n.takeBindings(coveredBy: key, from: old)
-            case .strokes: n.strokes = old.strokes; n.strokeSides = old.strokeSides; n.takeBindings(coveredBy: key, from: old)
-            case .text: n.text = old.text; n.textStyle = old.textStyle; n.textRuns = old.textRuns; n.textStyleID = old.textStyleID; n.takeBindings(coveredBy: key, from: old)
-            case .visible: n.isVisible = old.isVisible
-            case .effects: n.shadows = old.shadows; n.layerBlur = old.layerBlur; n.backgroundBlur = old.backgroundBlur; n.surfaceEffects = old.surfaceEffects; n.effectStyleID = old.effectStyleID
-            case .component: n.swapID = old.swapID
-            }
-        }
-    }
-
     /// One layer of an instance: the main layer's properties, minus the instance's overrides,
     /// placed at the same offset from the instance's top-left as the main layer from the main's.
     private static func mirror(main src: UUID, instanceLayer id: UUID, ctx: Context, in doc: inout DesignDocument) {
         guard let m = doc.nodes[src], let old = doc.nodes[id], let inst = doc.nodes[ctx.instanceID] else { return }
-        var n = m
-        // A nested instance swapped to another component takes that component's look and size
-        // but keeps the slot's place, name and behaviour.
-        if old.hasOverride(.component), let y = old.swapID, let ym = doc.nodes[y], ym.isMainComponent, y != ctx.mainRoot.id, !containsItself(id, main: y, in: doc) {
-            var l = ym
-            l.name = m.name
-            l.rotation = m.rotation; l.axisTilt = m.axisTilt; l.flipX = m.flipX; l.flipY = m.flipY
-            l.opacity = m.opacity; l.blendMode = m.blendMode; l.isVisible = m.isVisible
-            l.constraints = m.constraints; l.layoutSizing = m.layoutSizing
-            l.x = m.center.x - ym.width / 2; l.y = m.center.y - ym.height / 2
-            n = l
-        }
+        // A nested instance swapped to another component takes that component's look and size.
+        var n = swappedMain(of: id, in: doc, avoiding: ctx) != nil ? look(of: m, for: old, in: doc) : m
+        let place = n.center
+        n.scaleUniformly(by: ctx.scale)
         n.id = id
         n.parentID = old.parentID
         n.childIDs = old.childIDs
@@ -500,21 +475,27 @@ nonisolated enum Components {
         n.exports = old.exports
         n.isLocked = old.isLocked
         n.interactions = old.interactions
-        apply(overrides: old.overrides, from: old, to: &n)
+        n.takeOverrides(from: old)
+        if n.kind == .text, let glyphs = old.importedGlyphs, glyphs.text == n.text, glyphs.style == n.textStyle { n.importedGlyphs = glyphs }
 
         let mr = ctx.mainRoot
         let plain = mr.axisTilt == nil && inst.axisTilt == nil && mr.rotation == 0 && inst.rotation == 0 && !mr.flipX && !mr.flipY && !inst.flipX && !inst.flipY
         let center: CGPoint
         if plain {
-            center = CGPoint(x: m.center.x - mr.x + inst.x, y: m.center.y - mr.y + inst.y)
+            center = CGPoint(x: (place.x - mr.x) * ctx.scale + inst.x, y: (place.y - mr.y) * ctx.scale + inst.y)
         } else {
-            center = m.center.applying(mr.transform.inverted()).applying(inst.transform)
+            let local = place.applying(mr.transform.inverted())
+            center = CGPoint(x: local.x * ctx.scale, y: local.y * ctx.scale).applying(inst.transform)
             n.rotation = normalizeDegrees(m.rotation - mr.rotation + inst.rotation)
             if mr.flipX != inst.flipX { n.flipX.toggle() }
             if mr.flipY != inst.flipY { n.flipY.toggle() }
         }
         n.setCenter(center)
-        if n.kind == .text, old.hasOverride(.text) { TextLayout.fit(&n) }
+        if n.kind == .text, n.textStyle?.sizing == .autoWidth, n.hasOwnText {
+            let onPixels = plain && PixelGrid.isWhole(n.x - inst.x)
+            TextLayout.fit(&n)
+            if onPixels { n.x = inst.x + PixelGrid.round(n.x - inst.x) }
+        }
         if n != old { doc.nodes[id] = n }
     }
 
@@ -546,6 +527,7 @@ nonisolated enum Components {
                     nodes[c]?.isComponent = nil
                     nodes[c]?.overrides = nil
                     nodes[c]?.syncedMainSize = nil
+                    nodes[c]?.componentScale = nil
                     if let o = oldByNew[c] { convertedOld.insert(o) }
                     convertedNew.insert(c)
                     walk(c)

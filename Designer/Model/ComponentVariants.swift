@@ -48,6 +48,14 @@ nonisolated enum PropertyBinding: String, Codable, CaseIterable, Sendable {
         case .component: .instanceSwap
         }
     }
+
+    var overrideKey: OverrideKey {
+        switch self {
+        case .visible: .visible
+        case .text: .characters
+        case .component: .component
+        }
+    }
 }
 
 nonisolated struct ComponentProperty: Codable, Equatable, Identifiable, Sendable {
@@ -72,6 +80,7 @@ extension Node {
         usageNote = nil
         codeLink = nil
         variationOf = nil
+        componentScale = nil
     }
 }
 
@@ -416,18 +425,40 @@ nonisolated extension Components {
     @discardableResult
     static func swapMain(_ instance: UUID, to newMain: UUID, in doc: inout DesignDocument) -> Bool {
         guard let root = doc.nodes[instance], root.isInstance, let oldID = root.componentID, oldID != newMain,
-              let nm = doc.nodes[newMain], nm.isMainComponent, !containsItself(instance, main: newMain, in: doc) else { return false }
-        let oldName = displayName(ofMain: oldID, in: doc)
+              let om = doc.nodes[oldID], let nm = doc.nodes[newMain], nm.isMainComponent, !containsItself(instance, main: newMain, in: doc) else { return false }
+        let siblings = setContaining(oldID, in: doc).map { $0 == setContaining(newMain, in: doc) } ?? false
         let have = layerPaths(under: instance, in: doc, skipSwapped: true)
         let want = layerPaths(under: newMain, in: doc, skipSwapped: false)
+        /// Points a layer at the one it mirrors now, with the overrides that still apply there.
+        func relink(_ layer: UUID, to target: UUID) {
+            guard var n = doc.nodes[layer], let source = n.sourceID.flatMap({ doc.nodes[$0] }), let t = doc.nodes[target] else { return }
+            n.setOverrides(overridesKept(n, from: source, to: t, betweenVariants: siblings))
+            n.sourceID = target
+            doc.nodes[layer] = n
+        }
+        var moved: [(text: Node, target: UUID)] = []
         for (path, layer) in have {
             guard let target = want[path], doc.nodes[target]?.kind == doc.nodes[layer]?.kind else { continue }
-            doc.nodes[layer]?.sourceID = target
+            relink(layer, to: target)
         }
+        // Text moves on even where the layers around it are arranged differently.
+        let taken = Set(have.keys.filter { want[$0] != nil }.compactMap { want[$0] })
+        for (path, layer) in have where want[path] == nil {
+            guard let n = doc.nodes[layer], n.kind == .text, n.hasOverride(.characters) else { continue }
+            let same = want.values.filter { !taken.contains($0) && doc.nodes[$0]?.kind == .text && doc.nodes[$0]?.name == n.name }
+            if same.count == 1 { moved.append((n, same[0])) }
+        }
+        doc.nodes[instance]?.setOverrides(overridesKept(root, from: om, to: nm, betweenVariants: siblings).union(root.hasOverride(.name) ? [.name] : []))
         doc.nodes[instance]?.componentID = newMain
-        if root.name == oldName {
-            let name = displayName(ofMain: newMain, in: doc)
-            doc.nodes[instance]?.name = name
+        if !moved.isEmpty {
+            // Those layers sit elsewhere, so they are only there once the instance is rebuilt.
+            sync(&doc, mains: [newMain])
+            for m in moved {
+                guard let l = instanceLayer(for: m.target, in: instance, doc: doc) else { continue }
+                OverrideKey.characters.carry(from: m.text, to: &doc.nodes[l]!)
+                doc.nodes[l]?.setOverride(.characters, true)
+                TextLayout.fit(&doc.nodes[l]!)
+            }
         }
         return true
     }
@@ -483,13 +514,6 @@ nonisolated extension Components {
         }
     }
 
-    private static func setOverride(_ key: OverrideKey, _ on: Bool, _ n: inout Node) {
-        var keys = Set(n.overrides ?? [])
-        if on { keys.insert(key) } else { keys.remove(key) }
-        let list = OverrideKey.allCases.filter(keys.contains)
-        n.overrides = list.isEmpty ? nil : list
-    }
-
     /// Sets a property's value on an instance by overriding its bound layers.
     static func setInstanceProperty(_ instance: UUID, _ prop: UUID, to value: String, in doc: inout DesignDocument) {
         guard let mainID = doc.nodes[instance]?.componentID else { return }
@@ -498,25 +522,25 @@ nonisolated extension Components {
             switch key {
             case .visible:
                 n.isVisible = value == "true"
-                setOverride(.visible, n.isVisible != m.isVisible, &n)
+                n.setOverride(.visible, n.isVisible != m.isVisible)
             case .text:
                 guard n.text != value || m.text != value else { continue }
                 if value == m.text {
                     n.text = m.text; n.textRuns = m.textRuns
-                    if n.textStyle == m.textStyle, n.textStyleID == m.textStyleID { setOverride(.text, false, &n) }
+                    n.setOverride(.characters, false)
                 } else {
                     n.text = value
                     n.textRuns = nil
-                    setOverride(.text, true, &n)
+                    n.setOverride(.characters, true)
                 }
                 TextLayout.fit(&n)
             case .component:
                 if let y = UUID(uuidString: value), y != m.componentID, doc.nodes[y]?.isMainComponent == true {
                     n.swapID = y
-                    setOverride(.component, true, &n)
+                    n.setOverride(.component, true)
                 } else {
                     n.swapID = nil
-                    setOverride(.component, false, &n)
+                    n.setOverride(.component, false)
                 }
             }
             doc.nodes[il] = n

@@ -56,12 +56,12 @@ enum AgentNodeCodec {
         "surfaceEffects", "cornerRadius", "cornerRadii", "cornerSmoothing", "strokeSides", "clipsContent", "sides", "innerRadius", "arc",
         "booleanOp", "path", "startMarker", "endMarker", "text", "textStyle", "textStyleID", "effectStyleID", "textRuns",
         "imageRef", "lockAspect", "isMask", "exports", "autoLayout", "layoutSizing", "layoutGrids", "constraints",
-        "isComponent", "componentID", "sourceID", "overrides", "syncedMainSize", "isComponentSet", "variantProperties",
+        "isComponent", "componentID", "sourceID", "overrides", "syncedMainSize", "componentScale", "isComponentSet", "variantProperties",
         "variantValues", "componentProps", "boundProps", "swapID", "interactions", "flowStart", "overflowScroll", "usageNote", "codeLink", "variationOf",
     ]
 
     /// Fields the app maintains itself; patches can't set them.
-    static let readOnlyKeys: Set<String> = ["id", "kind", "parentID", "childIDs", "sourceID", "overrides", "syncedMainSize", "isComponentSet"]
+    static let readOnlyKeys: Set<String> = ["id", "kind", "parentID", "childIDs", "sourceID", "overrides", "syncedMainSize", "componentScale", "isComponentSet"]
 
     /// Top-level shorthands accepted on top of `nodeKeys`.
     static let textStyleShorthands: [String: String] = [
@@ -162,7 +162,7 @@ enum AgentNodeCodec {
             "width": .rounded(n.width, places: 100),
             "height": .rounded(n.height, places: 100),
         ]
-        let skip: Set<String> = ["id", "kind", "name", "x", "y", "width", "height", "parentID", "childIDs", "syncedMainSize", "overrides", "variableBindings", "variableModes"]
+        let skip: Set<String> = ["id", "kind", "name", "x", "y", "width", "height", "parentID", "childIDs", "syncedMainSize", "componentScale", "overrides", "variableBindings", "variableModes"]
         for (k, v) in raw where !skip.contains(k) {
             if template[k] == v { continue }
             out[k] = present(v, key: k, refs: refs)
@@ -280,7 +280,7 @@ enum AgentNodeCodec {
             switch resolver.value(v.id, for: id, slot: slots[0], in: source) {
             case .color(let c)?: return .string(c.css)
             case .number(let n)?: return .number(n)
-            case nil: throw AgentError("\"\(v.name)\" has no value.")
+            case nil, .alias?: throw AgentError("\"\(v.name)\" has no value.")
             }
         }
         func paint(_ value: JSONValue, _ slot: VariableSlot) throws -> JSONValue {
@@ -378,6 +378,7 @@ enum AgentNodeCodec {
                 var decoded = try merged.decode(Node.self)
                 decoded.id = n.id; decoded.kind = n.kind; decoded.parentID = n.parentID; decoded.childIDs = n.childIDs
                 decoded.sourceID = n.sourceID; decoded.overrides = n.overrides; decoded.syncedMainSize = n.syncedMainSize
+                decoded.componentScale = n.componentScale
                 decoded.isComponentSet = n.isComponentSet
                 if props["cornerRadius"] != nil, props["path"] == nil, decoded.path?.hasPointRadii == true { decoded.setCornerRadius(decoded.cornerRadius) }
                 if decoded.text != n.text, props["textRuns"] == nil { decoded.textRuns = nil }

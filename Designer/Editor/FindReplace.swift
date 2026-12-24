@@ -71,7 +71,7 @@ nonisolated enum FindReplace {
     /// Replaces `matches` in `doc` with `replacement`, keeping each layer's text runs
     /// consistent. Later ranges of one layer are applied first so earlier offsets stay valid.
     ///
-    /// With `skipFollowers`, instance layers that follow their main's text (no text override)
+    /// With `skipFollowers`, instance layers that follow their main's text (no override of it)
     /// are left for the component sync when the main they mirror is being replaced too, so a
     /// replace-all doesn't turn every instance layer into an override.
     static func apply(_ matches: [TextMatch], replacement: String, in doc: inout DesignDocument, skipFollowers: Bool) {
@@ -85,7 +85,7 @@ nonisolated enum FindReplace {
         let newLength = (replacement as NSString).length
         for id in order {
             guard var n = doc.nodes[id], n.kind == .text, let ranges = byNode[id] else { continue }
-            if skipFollowers, let src = n.sourceID, !n.hasOverride(.text), matched.contains(src) { continue }
+            if skipFollowers, let src = n.sourceID, !n.hasOverride(.characters), matched.contains(src) { continue }
             var text = n.text ?? ""
             for r in ranges.sorted(by: { $0.location > $1.location }) {
                 guard NSMaxRange(r) <= (text as NSString).length else { continue }

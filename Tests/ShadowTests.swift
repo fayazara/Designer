@@ -53,6 +53,65 @@ struct ShadowTests {
         try await Self.checkVectors(inner.doc, id: inner.frame, dark: CGPoint(x: 28, y: 40), light: CGPoint(x: 50, y: 50))
     }
 
+    /// A frame without a fill is see-through, so its content casts the shadow, clipped or not.
+    @Test(arguments: [true, false]) func unfilledFramesCastTheirContentsShadow(clips: Bool) async throws {
+        _ = NSApplication.shared
+        func framed(_ shadow: Shadow) -> (doc: DesignDocument, frame: UUID, inner: UUID) {
+            var s = Self.grouped(shadow)
+            s.doc.nodes[s.group]!.kind = .frame
+            s.doc.nodes[s.group]!.fills = []
+            s.doc.nodes[s.group]!.clipsContent = clips
+            return (s.doc, s.frame, s.group)
+        }
+        let drop = framed(Shadow(color: .black, x: 40, y: 40, blur: 0))
+        try await Self.checkVectors(drop.doc, id: drop.frame, dark: CGPoint(x: 100, y: 100), light: CGPoint(x: 108, y: 68))
+        #expect(drop.doc.nodes[drop.inner]!.blurReach >= 40)
+        let inner = framed(Shadow(color: .black, x: 16, y: 0, blur: 0, isInner: true))
+        try await Self.checkVectors(inner.doc, id: inner.frame, dark: CGPoint(x: 28, y: 40), light: CGPoint(x: 50, y: 50))
+        // With a fill, the frame's own box casts it again.
+        var filled = drop.doc
+        filled.nodes[drop.inner]!.fills = [Paint(.white)]
+        #expect(!filled.nodes[drop.inner]!.shadowsFollowContent)
+        try await Self.checkVectors(filled, id: drop.frame, dark: CGPoint(x: 108, y: 76), light: CGPoint(x: 28, y: 28))
+    }
+
+    private static func card(_ alpha: Double, behind: Bool? = nil, stroke: Bool = false, width: Double = 128) -> (doc: DesignDocument, frame: UUID) {
+        let frame = Node(kind: .frame, name: "Frame", rect: CGRect(x: 0, y: 0, width: width, height: 128))
+        var card = Node(kind: .rectangle, name: "Card", rect: CGRect(x: 24, y: 24, width: 48, height: 48))
+        card.fills = [Paint(RGBA(1, 1, 1, alpha))]
+        if stroke { card.strokes = [Stroke(color: .white, width: 8)] }
+        card.shadows = [Shadow(color: .black, x: 32, y: 32, blur: 0, showsBehind: behind)]
+        var doc = DesignDocument()
+        doc.insert(frame, parent: nil, pageIndex: 0)
+        doc.insert(card, parent: frame.id, pageIndex: 0)
+        return (doc, frame.id)
+    }
+
+    /// Only what a layer paints casts a shadow: nothing at 0% fill, the stroke alone without one,
+    /// and a full shadow under any fill at all, seen through it only when it is set to show there.
+    @Test func seeThroughLayersCastWhatTheyPaint() async throws {
+        _ = NSApplication.shared
+        var none = Self.card(0)
+        var mark = Node(kind: .rectangle, name: "Mark", rect: CGRect(x: 100, y: 8, width: 16, height: 16))
+        mark.fills = [Paint(.black)]
+        none.doc.insert(mark, parent: none.frame, pageIndex: 0)
+        try await Self.checkVectors(none.doc, id: none.frame, dark: CGPoint(x: 108, y: 16), light: CGPoint(x: 90, y: 90))
+        let ring = Self.card(0, stroke: true)
+        try await Self.checkVectors(ring.doc, id: ring.frame, dark: CGPoint(x: 100, y: 80), light: CGPoint(x: 80, y: 80))
+        let cut = Self.card(0.1)
+        try await Self.checkVectors(cut.doc, id: cut.frame, dark: CGPoint(x: 90, y: 90), light: CGPoint(x: 64, y: 64))
+        let behind = Self.card(0.1, behind: true)
+        try await Self.checkVectors(behind.doc, id: behind.frame, dark: CGPoint(x: 64, y: 64), light: CGPoint(x: 40, y: 40))
+        // The shape Quartz casts the shadow from is drawn far to the side and must stay hidden.
+        for see in [true, false] {
+            let wide = Self.card(0.1, behind: see, width: 400)
+            let image = try #require(Exporter.image(ids: [wide.frame], document: wide.doc, scale: 1))
+            let data = image.dataProvider!.data!, row = image.bytesPerRow
+            let painted = (120..<400).map { CFDataGetBytePtr(data)[48 * row + $0 * 4 + 3] }.max()
+            #expect(painted == 0, "caster shows beside the layer")
+        }
+    }
+
     /// A tile that holds only the shadow must still draw it, exactly as the whole picture has it.
     @Test func groupShadowsMatchAcrossTiles() throws {
         let scene = Self.grouped(Shadow(color: .black, x: 40, y: 40, blur: 12))

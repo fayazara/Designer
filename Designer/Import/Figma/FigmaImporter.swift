@@ -84,6 +84,8 @@ nonisolated struct FigNode {
     var isExpanded = false
     /// Properties an instance override changed (Figma field names).
     var overridden: Set<String> = []
+    /// The ones changed by the outermost instance itself, not by an instance its component holds.
+    var ownOverrides: Set<String> = []
 
     subscript(key: String) -> KiwiValue? { props[key] }
     /// What override paths call this node: its `overrideKey` when it has one (always, for
@@ -98,6 +100,8 @@ nonisolated struct FigNode {
 nonisolated struct FigOverride {
     var path: [String]
     var props: [String: KiwiValue]
+    /// Set by the outermost instance.
+    var isOwn = false
 }
 
 nonisolated final class FigmaBuilder {
@@ -123,8 +127,16 @@ nonisolated final class FigmaBuilder {
     /// The layers of each main by their path of Figma ids below it, for linking instances.
     private var mainLayers: [String: [String: UUID]] = [:]
     /// Instance links resolved once every main exists.
-    private var pendingInstances: [(id: UUID, symbol: String)] = []
-    private var pendingMirrors: [(id: UUID, symbol: String, path: String, overrides: [OverrideKey])] = []
+    private var pendingInstances: [(id: UUID, symbol: String, scale: Double, overrides: Set<OverrideKey>)] = []
+    private var pendingMirrors: [(id: UUID, instance: UUID, symbol: String, path: String, overrides: Set<OverrideKey>, swap: String?)] = []
+    /// Shared styles by the key references use.
+    private lazy var stylesByKey: [String: FigNode] = {
+        var out: [String: FigNode] = [:]
+        for n in byGuid.values where (n["styleType"]?.string ?? "NONE") != "NONE" { if let k = n["key"]?.string { out[k] = n } }
+        return out
+    }()
+
+    var variables = FigmaVariables()
 
     init(file: FigFile) {
         self.file = file
@@ -201,6 +213,8 @@ nonisolated final class FigmaBuilder {
             } else if kids[id] != nil {
                 note("Some layers exceeded the nesting limit")
             }
+            // Older files keep a component set as a frame that says it is one.
+            if n["isStateGroup"]?.bool == true { n.props["type"] = .enumCase("COMPONENT_SET") }
             byGuid[id] = n
             return n
         }
@@ -209,11 +223,17 @@ nonisolated final class FigmaBuilder {
 
         let canvases = roots.flatMap { $0.type == "DOCUMENT" ? $0.children : [$0] }.filter { $0.type == "CANVAS" }
         var pages: [Page] = []
+        variables = FigmaVariables(byGuid.values)
+        doc.variables = variables.library
+        if variables.hasOtherKinds { note("Text and on/off variables aren't supported. Layers keep the values they had") }
         for canvas in canvases where canvas["internalOnly"]?.bool != true {
             var page = Page(name: canvas.name)
+            page.variableModes = variables.chosen(canvas["variableModeBySetMap"])
+            var around = Ctx()
+            around.modes = variables.modes([:], setBy: canvas["variableModeBySetMap"])
             if let bg = color(canvas["backgroundColor"]) { page.background = RGBA(bg.r, bg.g, bg.b, 1) }
             for child in canvas.children {
-                if let id = convert(child, parentWorld: .identity, parent: nil, ctx: Ctx()) { page.rootIDs.append(id) }
+                if let id = convert(child, parentWorld: .identity, parent: nil, ctx: around) { page.rootIDs.append(id) }
             }
             pages.append(page)
         }
@@ -254,25 +274,53 @@ nonisolated final class FigmaBuilder {
         }
         defer { expanding.remove(symbolID) }
         out.props["__symbol"] = .string(symbolID)
-        func parse(_ list: KiwiValue?) -> [FigOverride] {
+        func parse(_ list: KiwiValue?, own: Bool = false) -> [FigOverride] {
             (list?.array ?? []).compactMap { o in
                 guard var props = o.object else { return nil }
                 let path = (props["guidPath"]?["guids"]?.array ?? []).compactMap { Self.guid($0) }
                 guard !path.isEmpty else { return nil }
                 props["guidPath"] = nil
                 props["guid"] = nil
-                return FigOverride(path: path, props: props)
+                return FigOverride(path: path, props: resolvingStyles(props), isOwn: own)
             }
         }
         // Paths are nonempty by construction. Grouping preserves last-writer order
         // while avoiding a scan of every override for every layer in the instance.
-        let overrides = Dictionary(grouping: parse(inst["symbolData"]?["symbolOverrides"]) + inherited) { $0.path[0] }
+        let overrides = Dictionary(grouping: parse(inst["symbolData"]?["symbolOverrides"], own: depth == 0) + inherited) { $0.path[0] }
+        // The instance holds its own resolved values; this only says which of them it changed.
+        if depth == 0 {
+            for o in overrides[symbol.matchKey] ?? [] where o.path.count == 1 { out.ownOverrides.formUnion(o.props.keys) }
+        }
         let derivedAll = Dictionary(grouping: parse(inst["derivedSymbolData"]) + derived) { $0.path[0] }
         var assignments: [String: KiwiValue] = [:]
         for a in inst["componentPropAssignments"]?.array ?? [] {
             if let id = Self.guid(a["defID"]) { assignments[id] = Self.propValue(a) }
         }
-        out.children = symbol.children.map { applyOverrides($0, overrides, derivedAll, assignments, depth: depth) }
+        let ownAssignments = depth == 0 || inst.ownOverrides.contains("componentPropAssignments")
+        out.children = symbol.children.map { applyOverrides($0, overrides, derivedAll, assignments, own: ownAssignments, depth: depth) }
+        return out
+    }
+
+    /// The shared style a reference names. One that was taken off refers to nothing.
+    func style(_ ref: KiwiValue?) -> FigNode? {
+        guard let ref else { return nil }
+        return ref["assetRef"]?["key"]?.string.flatMap { stylesByKey[$0] } ?? Self.guid(ref["guid"]).flatMap { byGuid[$0] }
+    }
+
+    /// Overrides can name a shared style without the values it stands for; those are the style's.
+    /// (A colour style beside paints is settled in `resolved`, once overrides are in place.)
+    private func resolvingStyles(_ props: [String: KiwiValue]) -> [String: KiwiValue] {
+        var out = props
+        func take(_ reference: String, _ fields: [(style: String, layer: String)]) {
+            guard let ref = props[reference], !fields.contains(where: { props[$0.layer] != nil }),
+                  let style = style(ref) else { return }
+            for f in fields { if let v = style[f.style] { out[f.layer] = v } }
+        }
+        take("styleIdForFill", [("fillPaints", "fillPaints")])
+        take("styleIdForStrokeFill", [("fillPaints", "strokePaints")])
+        take("styleIdForEffect", [("effects", "effects")])
+        take("styleIdForGrid", [("layoutGrids", "layoutGrids")])
+        take("styleIdForText", ["fontName", "fontSize", "lineHeight", "letterSpacing", "textCase", "textDecoration", "paragraphSpacing", "paragraphIndent"].map { ($0, $0) })
         return out
     }
 
@@ -283,7 +331,18 @@ nonisolated final class FigmaBuilder {
         return .object(out)
     }
 
-    private static let derivedKeys: Set<String> = ["size", "transform", "fillGeometry", "strokeGeometry"]
+    /// What Figma works out for an instance's layers: their layout, and, when the instance was
+    /// scaled, every property with a size.
+    private static let derivedKeys: Set<String> = [
+        "size", "transform", "fillGeometry", "strokeGeometry", "derivedTextData",
+        "cornerRadius", "rectangleTopLeftCornerRadius", "rectangleTopRightCornerRadius",
+        "rectangleBottomLeftCornerRadius", "rectangleBottomRightCornerRadius",
+        "strokeWeight", "borderTopWeight", "borderRightWeight", "borderBottomWeight", "borderLeftWeight", "dashPattern",
+        "effects", "fillPaints", "strokePaints",
+        "stackSpacing", "stackCounterSpacing", "stackPadding", "stackHorizontalPadding", "stackVerticalPadding",
+        "stackPaddingRight", "stackPaddingBottom", "minSize", "maxSize",
+        "fontSize", "lineHeight", "letterSpacing", "paragraphSpacing", "paragraphIndent",
+    ]
 
     static func text(_ value: KiwiValue) -> String? { (value["textValue"] ?? value["textDataValue"])?["characters"]?.string }
 
@@ -308,7 +367,7 @@ nonisolated final class FigmaBuilder {
     }
 
     private func applyOverrides(_ node: FigNode, _ overrides: Overrides, _ derived: Overrides,
-                                _ assignments: [String: KiwiValue], depth: Int) -> FigNode {
+                                _ assignments: [String: KiwiValue], own: Bool, depth: Int) -> FigNode {
         var n = node
         let key = n.matchKey
         for o in overrides[key] ?? [] where o.path.count == 1 {
@@ -324,28 +383,45 @@ nonisolated final class FigmaBuilder {
                 }
                 props["componentPropAssignments"] = .array(order.compactMap { byDef[$0] })
             }
+            // What an override binds to a variable counts as changing that property.
+            let bound = props.removeValue(forKey: "variableConsumptionMap")?["entries"]?.array ?? []
+            let fields = Set(o.props.keys).union(bound.compactMap { $0["variableField"]?.string.flatMap { Self.variableFields[$0] } })
+            Self.release(fields, in: &n.props)
             n.props.merge(props) { _, new in new }
-            n.overridden.formUnion(o.props.keys)
+            if !bound.isEmpty { Self.addBindings(bound, to: &n.props) }
+            n.overridden.formUnion(fields)
+            if o.isOwn { n.ownOverrides.formUnion(fields) }
         }
         for d in derived[key] ?? [] where d.path.count == 1 {
-            for (k, v) in d.props where Self.derivedKeys.contains(k) { n.props[k] = v }
+            let computed = d.props.filter { Self.derivedKeys.contains($0.key) }
+            Self.release(computed.keys, in: &n.props)
+            n.props.merge(computed) { _, new in new }
+        }
+        func assigned(_ field: String) {
+            n.overridden.insert(field)
+            if own { n.ownOverrides.insert(field) }
         }
         var slot: FigNode?
         for (field, def) in Self.propBindings(n) {
             guard let value = assignments[def] else { continue }
+            if value["alias"] != nil, let name = Self.variableFields[field] {
+                Self.addBindings([.object(["variableField": .enumCase(field), "variableData": .object(["value": value])])], to: &n.props)
+                assigned(name)
+                continue
+            }
             switch field {
             case "VISIBLE":
-                if let b = value["boolValue"]?.bool { n.props["visible"] = .bool(b); n.overridden.insert("visible") }
+                if let b = value["boolValue"]?.bool { n.props["visible"] = .bool(b); assigned("visible") }
             case "TEXT_DATA":
                 if let chars = Self.text(value) {
                     var data = n["textData"]?.object ?? [:]
                     data["characters"] = .string(chars)
                     if (data["characterStyleIDs"]?.array.count ?? 0) > chars.utf16.count { data["characterStyleIDs"] = nil }
                     n.props["textData"] = .object(data)
-                    n.overridden.insert("textData")
+                    assigned("textData")
                 }
             case "OVERRIDDEN_SYMBOL_ID":
-                if let g = value["guidValue"] ?? value["symbolIdValue"] { n.props["overriddenSymbolID"] = g; n.overridden.insert("overriddenSymbolID") }
+                if let g = value["guidValue"] ?? value["symbolIdValue"] { n.props["overriddenSymbolID"] = g; assigned("overriddenSymbolID") }
             case "SLOT_CONTENT_ID":
                 // A slot: the instance supplies this frame's content, stored as a frame of its own.
                 if let id = Self.guid(value["slotContentIdValue"]?["guid"]), let content = byGuid[id] {
@@ -355,32 +431,70 @@ nonisolated final class FigmaBuilder {
             }
         }
         if n.type == "INSTANCE" {
+            if n.overridden.contains("overriddenSymbolID") { takeLook(ofSwapped: &n, computed: Set((derived[key] ?? []).filter { $0.path.count == 1 }.flatMap(\.props.keys))) }
             func inner(_ list: Overrides) -> [FigOverride] {
-                (list[key] ?? []).filter { $0.path.count > 1 }.map { FigOverride(path: Array($0.path.dropFirst()), props: $0.props) }
+                (list[key] ?? []).filter { $0.path.count > 1 }.map { FigOverride(path: Array($0.path.dropFirst()), props: $0.props, isOwn: $0.isOwn) }
             }
             return expand(n, inherited: inner(overrides), derived: inner(derived), depth: depth + 1)
         }
         if let slot {
             // Slot content is the instance's own: its layers carry their own overrides.
-            n.children = slot.children.map { applyOverrides($0, [:], [:], [:], depth: depth + 1) }
+            n.children = slot.children.map { applyOverrides($0, [:], [:], [:], own: false, depth: depth + 1) }
             return n
         }
-        n.children = n.children.map { applyOverrides($0, overrides, derived, assignments, depth: depth) }
+        n.children = n.children.map { applyOverrides($0, overrides, derived, assignments, own: own, depth: depth) }
         return n
+    }
+
+    /// What a layer keeps from the component it shows rather than from its place in another.
+    private static let lookFields: [String] = [
+        "size", "fillPaints", "strokePaints", "strokeWeight", "strokeAlign", "strokeCap", "strokeJoin", "dashPattern", "effects",
+        "borderTopWeight", "borderRightWeight", "borderBottomWeight", "borderLeftWeight", "borderStrokeWeightsIndependent",
+        "cornerRadius", "rectangleTopLeftCornerRadius", "rectangleTopRightCornerRadius", "rectangleBottomLeftCornerRadius",
+        "rectangleBottomRightCornerRadius", "rectangleCornerRadiiIndependent", "cornerSmoothing", "frameMaskDisabled", "proportionsConstrained",
+        "stackMode", "stackWrap", "stackSpacing", "stackCounterSpacing", "stackPadding", "stackHorizontalPadding", "stackVerticalPadding",
+        "stackPaddingRight", "stackPaddingBottom", "stackPrimaryAlignItems", "stackJustify", "stackCounterAlignItems", "stackCounterAlign",
+        "stackCounterAlignContent", "stackReverseZIndex", "strokesIncludedInLayout", "layoutGrids", "variableModeBySetMap",
+    ]
+
+    /// A nested instance swapped to another component still holds the values of the first one; it
+    /// looks like the second, except where an override or Figma's own result says otherwise.
+    private func takeLook(ofSwapped n: inout FigNode, computed: Set<String>) {
+        guard let id = Self.guid(n["overriddenSymbolID"]), id != Self.guid(n["symbolData"]?["symbolID"]), let symbol = byGuid[id] else { return }
+        // A slot that was given a size of its own keeps it.
+        let was = Self.guid(n["symbolData"]?["symbolID"]).flatMap { byGuid[$0]?.size }
+        let resized = was.map { abs($0.width - n.size.width) > 0.01 || abs($0.height - n.size.height) > 0.01 } ?? false
+        for f in Self.lookFields where !n.overridden.contains(f) && !computed.contains(f) && !(f == "size" && resized) { n.props[f] = symbol[f] }
+        // The styles and variables behind that look come along.
+        func isKept(_ field: String) -> Bool { n.overridden.contains(field) || computed.contains(field) }
+        for (field, style) in Self.styleFields where !isKept(field) && !isKept(style) { n.props[style] = symbol[style] }
+        func isKept(_ e: KiwiValue) -> Bool { e["variableField"]?.string.flatMap { Self.variableFields[$0] }.map(isKept) ?? true }
+        let own = (n["variableConsumptionMap"]?["entries"]?.array ?? []).filter { isKept($0) }
+        let new = (symbol["variableConsumptionMap"]?["entries"]?.array ?? []).filter { !isKept($0) }
+        n.props["variableConsumptionMap"] = own.isEmpty && new.isEmpty ? nil : .object(["entries": .array(own + new)])
     }
 
     /// Points instances at their mains and their layers at the layers they mirror.
     private func linkInstances() {
-        for p in pendingInstances {
+        // A nested instance swapped to a component that isn't in the file can't be followed, and
+        // syncing would bring back the original, so the whole instance stays as plain layers.
+        let unfollowed = Set(pendingMirrors.filter { $0.swap.map { mains[$0] == nil } ?? false }.map(\.instance))
+        for p in pendingInstances where !unfollowed.contains(p.id) {
             guard let main = mains[p.symbol], let m = doc.nodes[main], var n = doc.nodes[p.id] else { continue }
             n.componentID = main
-            n.syncedMainSize = CGSize(width: m.width, height: m.height)
+            n.componentScale = p.scale == 1 ? nil : p.scale
+            n.setOverrides(p.overrides.subtracting(OverrideKey.placement))
+            n.setOverride(.name, n.name != Components.displayName(ofMain: main, in: doc))
+            n.syncedMainSize = CGSize(width: m.width * p.scale, height: m.height * p.scale)
+            // Scaled sizes are rounded in the file; one that was never resized follows its main.
+            if p.scale != 1, abs(m.width * p.scale - n.width) < 0.01, abs(m.height * p.scale - n.height) < 0.01 { n.syncedMainSize = n.rect.size }
             doc.nodes[p.id] = n
         }
-        for p in pendingMirrors {
+        for p in pendingMirrors where !unfollowed.contains(p.instance) {
             guard mains[p.symbol] != nil, let src = mainLayers[p.symbol]?[p.path], var n = doc.nodes[p.id] else { continue }
             n.sourceID = src
-            if !p.overrides.isEmpty { n.overrides = p.overrides }
+            n.setOverrides(p.overrides)
+            n.swapID = p.swap.flatMap { mains[$0] }
             doc.nodes[p.id] = n
         }
     }
@@ -392,6 +506,10 @@ nonisolated final class FigmaBuilder {
         var main: (symbol: String, path: [String])?
         /// Inside an instance: the component it shows and the path of ids below it.
         var mirror: (symbol: String, path: [String])?
+        /// The instance `mirror` is about.
+        var instance: UUID?
+        /// The variable modes that apply here.
+        var modes: FigmaVariables.Modes = [:]
         /// The parent is an auto-layout frame in this direction.
         var parentStack: LayoutDirection?
         /// The parent is a component set.
@@ -410,9 +528,13 @@ nonisolated final class FigmaBuilder {
     private static let silentTypes: Set<String> = ["SLICE", "DOCUMENT", "CANVAS", "VARIABLE", "STYLE", "ASSISTED_LAYOUT"]
 
     func convert(_ source: FigNode, parentWorld: CGAffineTransform, parent: UUID?, ctx: Ctx) -> UUID? {
-        var f = source
+        var f = source.type == "CONNECTOR" ? connectorLine(source) : source
         let type = f.type
         if type == "INSTANCE" && !f.isExpanded { f = expand(f, inherited: [], derived: [], depth: 0) }
+        // An instance uses the modes its component sets unless it sets its own.
+        if type == "INSTANCE", f["variableModeBySetMap"] == nil { f.props["variableModeBySetMap"] = f["__symbol"]?.string.flatMap { byGuid[$0]?["variableModeBySetMap"] } }
+        let modes = variables.modes(ctx.modes, setBy: f["variableModeBySetMap"])
+        f = resolved(f, modes)
 
         let kind: NodeKind
         switch type {
@@ -465,6 +587,7 @@ nonisolated final class FigmaBuilder {
             applyCorners(f, to: &n)
             n.clipsContent = type == "SECTION" ? false : !(f["frameMaskDisabled"]?.bool ?? false)
             applyAutoLayout(f, to: &n)
+            n.layoutGrids = layoutGrids(f)
             if type == "SYMBOL" { n.isComponent = true }
             if type == "COMPONENT_SET" { n.isComponentSet = true }
         case .group:
@@ -505,6 +628,10 @@ nonisolated final class FigmaBuilder {
             n.height = 0
             n.y = place.rect.midY
             n.path = VectorPath(points: [PathPoint(.zero), PathPoint(CGPoint(x: n.width, y: 0))])
+            var ends = FigGeometry.Network()
+            ends.vertices = [.zero, CGPoint(x: n.width, y: 0)]
+            ends.styles = [0, 0]
+            applyEndCaps(f, network: ends, vertices: ends.vertices, contours: [Contour(points: n.path!.points, closed: false)], to: &n)
         case .path:
             guard vectorGeometry(f, place: place, into: &n) else {
                 skipped["vector without readable geometry", default: 0] += 1
@@ -519,20 +646,32 @@ nonisolated final class FigmaBuilder {
         }
         applyEffects(f, to: &n)
         applySizing(f, ctx: ctx, to: &n)
+        bindVariables(f, to: &n)
         if ctx.inComponentSet, type == "SYMBOL" { n.variantValues = Self.variantValues(f.name) }
 
         // Component links, resolved once every main has been converted.
         let isInstanceRoot = type == "INSTANCE" && ctx.mirror == nil
+        var swappedTo: String?
         if let mirror = ctx.mirror, !mirror.path.isEmpty {
-            pendingMirrors.append((n.id, mirror.symbol, mirror.path.joined(separator: "/"), overrideKeys(f.overridden)))
+            let swap = type == "INSTANCE" && f.ownOverrides.contains("overriddenSymbolID") ? f["__symbol"]?.string : nil
+            var keys = FigmaOverrides.keys(for: f, parentStack: ctx.parentStack)
+            if swap == nil { keys.remove(.component) }
+            pendingMirrors.append((n.id, ctx.instance ?? n.id, mirror.symbol, mirror.path.joined(separator: "/"), keys, swap))
+            // What is inside mirrors the component it was swapped to.
+            if let swap { swappedTo = swap }
         }
         if let main = ctx.main, !main.path.isEmpty { mainLayers[main.symbol, default: [:]][main.path.joined(separator: "/")] = n.id }
         if type == "SYMBOL" { mains[f.guid] = n.id; mainLayers[f.guid] = [:] }
-        if isInstanceRoot, let symbol = f["__symbol"]?.string { pendingInstances.append((n.id, symbol)) }
+        if isInstanceRoot, let symbol = f["__symbol"]?.string {
+            let scale = f["symbolData"]?["uniformScaleFactor"]?.double ?? 1
+            pendingInstances.append((n.id, symbol, scale > 0 ? scale : 1, FigmaOverrides.keys(for: f, parentStack: ctx.parentStack)))
+        }
 
         var childCtx = ctx
+        childCtx.modes = modes
         if type == "SYMBOL" { childCtx.main = (f.guid, []) }
-        if isInstanceRoot, let symbol = f["__symbol"]?.string { childCtx.mirror = (symbol, []) }
+        if isInstanceRoot, let symbol = f["__symbol"]?.string { childCtx.mirror = (symbol, []); childCtx.instance = n.id }
+        if let swappedTo { childCtx.mirror = (swappedTo, []) }
         childCtx.inComponentSet = type == "COMPONENT_SET"
         let stack = n.autoLayout?.direction
         for child in f.children {
@@ -556,6 +695,26 @@ nonisolated final class FigmaBuilder {
         return n.id
     }
 
+    /// A frame's layout guides, hidden ones included: layers are pinned to their columns and rows.
+    private func layoutGrids(_ f: FigNode) -> [LayoutGrid]? {
+        let grids = (f["layoutGrids"]?.array ?? []).map { g -> LayoutGrid in
+            let isBands = g["pattern"]?.string == "STRIPES"
+            var out = LayoutGrid(kind: !isBands ? .grid : g["axis"]?.string == "Y" ? .rows : .columns)
+            out.isVisible = g["visible"]?.bool ?? true
+            if let c = color(g["color"]) { out.color = c }
+            let section = max(g["sectionSize"]?.double ?? 0, 0.01)
+            guard isBands else { out.size = section; return out }
+            // Auto is stored as the largest count there is.
+            out.count = g["numSections"]?.int.flatMap { $0 > LayoutGrid.maxCount ? nil : max($0, 1) }
+            out.alignment = switch g["type"]?.string { case "MIN": .start; case "MAX": .end; case "CENTER": .center; default: .stretch }
+            out.sectionSize = section
+            out.gutter = g["gutterSize"]?.double ?? 0
+            out.offset = g["offset"]?.double ?? 0
+            return out
+        }
+        return grids.isEmpty ? nil : grids
+    }
+
     /// "Size=Large, State=Hover" → ["Size": "Large", "State": "Hover"].
     static func variantValues(_ name: String) -> [String: String]? {
         var out: [String: String] = [:]
@@ -566,15 +725,27 @@ nonisolated final class FigmaBuilder {
         return out.isEmpty ? nil : out
     }
 
-    private func overrideKeys(_ fields: Set<String>) -> [OverrideKey] {
-        var keys: [OverrideKey] = []
-        if fields.contains("fillPaints") { keys.append(.fills) }
-        if fields.contains("strokePaints") { keys.append(.strokes) }
-        if fields.contains("textData") || fields.contains("characters") { keys.append(.text) }
-        if fields.contains("visible") { keys.append(.visible) }
-        if fields.contains("effects") { keys.append(.effects) }
-        if fields.contains("overriddenSymbolID") { keys.append(.component) }
-        return keys
+    /// A connector as the vector it draws. Figma generates a small frame for each one: the routed
+    /// line is a hidden layer in it, with its geometry in one list and its look in another.
+    private func connectorLine(_ f: FigNode) -> FigNode {
+        let derived = f["derivedImmutableFrameData"]?["overrides"]?.array ?? []
+        let looks = f["nodeGenerationData"]?["overrides"]?.array ?? []
+        func path(_ v: KiwiValue) -> [String] { (v["guidPath"]?["guids"]?.array ?? []).compactMap { Self.guid($0) } }
+        guard let line = derived.first(where: { $0["vectorData"] != nil })?.object else { return f }
+        let id = path(.object(line))
+        var out = f
+        out.props["type"] = .enumCase("VECTOR")
+        if let look = looks.first(where: { path($0) == id })?.object { out.props.merge(look) { _, new in new } }
+        for key in ["size", "vectorData", "fillGeometry", "strokeGeometry"] { out.props[key] = line[key] }
+        // The line's place inside the connector.
+        if let inner = CGAffineTransform(fig: line["transform"]), inner != .identity {
+            let m = inner.concatenating(CGAffineTransform(fig: f["transform"]) ?? .identity)
+            func n(_ v: CGFloat) -> KiwiValue { .float(Double(v)) }
+            out.props["transform"] = .object(["m00": n(m.a), "m01": n(m.c), "m02": n(m.tx), "m10": n(m.b), "m11": n(m.d), "m12": n(m.ty)])
+        }
+        out.props["guidPath"] = nil
+        if looks.contains(where: { !($0["textData"]?["characters"]?.string ?? "").isEmpty }) { note("Labels on connectors weren't imported") }
+        return out
     }
 
     // MARK: Geometry
@@ -583,6 +754,8 @@ nonisolated final class FigmaBuilder {
     private func vectorGeometry(_ f: FigNode, place: FigPlacement, into n: inout Node) -> Bool {
         var contours: [Contour] = []
         var evenOdd = false
+        var network: FigGeometry.Network?
+        var vertices: [CGPoint] = []
         let size = f.size
         if let vd = f["vectorData"], let data = blob(vd["vectorNetworkBlob"]), let net = FigGeometry.network(data),
            !net.segments.isEmpty || (f["fillGeometry"]?.array ?? []).isEmpty {
@@ -594,6 +767,8 @@ nonisolated final class FigmaBuilder {
                 if let id = style["styleID"]?.int, let r = style["cornerRadius"]?.double { radii[id] = r }
             }
             (contours, evenOdd) = FigGeometry.contours(net, scale: k, radii: radii)
+            network = net
+            vertices = net.vertices.map { CGPoint(x: $0.x * k.width, y: $0.y * k.height) }
         }
         if contours.isEmpty {
             for g in f["fillGeometry"]?.array ?? [] {
@@ -605,6 +780,7 @@ nonisolated final class FigmaBuilder {
         guard !contours.isEmpty else { return false }
         n.fills = fills(f["fillPaints"], size: n.rect.size)
         applyStrokes(f, to: &n)
+        if let network { applyEndCaps(f, network: network, vertices: vertices, contours: contours, to: &n) }
         n.cornerRadius = f["cornerRadius"]?.double ?? 0
         if place.scale != CGSize(width: 1, height: 1) {
             contours = contours.map { $0.applying(CGAffineTransform(scaleX: place.scale.width, y: place.scale.height)) }

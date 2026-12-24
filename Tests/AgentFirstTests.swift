@@ -264,6 +264,33 @@ struct AgentFirstTests {
         #expect(d["Screen"]!.variable(for: .fill(0)) != nil)
     }
 
+    @Test func variablesCanFollowOtherVariables() async throws {
+        let d = Desk()
+        try await d.call("variables", ["action": "set", "collection": "Palette", "variables": [["name": "Gray/50", "value": "#FAFAFA"], ["name": "Gray/900", "value": "#111111"]]])
+        try await d.call("variables", ["action": "set_modes", "collection": "Theme", "modes": ["Light", "Dark"]])
+        try await d.call("variables", ["action": "set", "collection": "Theme", "variables": [["name": "Surface", "values": ["Light": "$Gray/50", "Dark": "$Gray/900"]]]])
+        try await d.build(["type": "frame", "name": "Day", "width": 10, "height": 10, "fill": "$Surface"])
+        try await d.build(["type": "frame", "name": "Night", "width": 10, "height": 10, "fill": "$Surface", "modes": ["Theme": "Dark"]])
+        #expect(d.fill("Day") == "FAFAFA" && d.fill("Night") == "111111")
+        // The palette reaches the layers through the name they use.
+        try await d.call("variables", ["action": "set", "variables": [["name": "Gray/900", "value": "#000022"]]])
+        #expect(d.fill("Day") == "FAFAFA" && d.fill("Night") == "000022")
+        #expect(try await d.call("variables", ["action": "list"]).replacingOccurrences(of: "\\/", with: "/").contains("$Gray/900"))
+        let css = try await d.call("variables", ["action": "export", "format": "css"])
+        #expect(css.contains("--surface: var(--gray-50);") && css.contains("--surface: var(--gray-900);"))
+        #expect(try await d.call("variables", ["action": "export", "format": "swift"]).contains("static let surface = Color.dynamic("))
+        let data = try JSONEncoder().encode(d.editor.document)
+        #expect(try JSONDecoder().decode(DesignDocument.self, from: data).variables == d.editor.variables)
+        // Never in circles, and never a number for a colour.
+        await #expect(throws: AgentError.self) { try await d.call("variables", ["action": "set", "variables": [["name": "Gray/50", "value": "$Surface"]]]) }
+        try await d.call("variables", ["action": "set", "variables": [["name": "Space", "value": 4]]])
+        await #expect(throws: AgentError.self) { try await d.call("variables", ["action": "set", "variables": [["name": "Space", "value": "$Gray/50"]]]) }
+        // Deleting what it follows leaves the value.
+        try await d.call("variables", ["action": "delete", "names": ["Gray/900"]])
+        let c = d.editor.variables.collections.first { $0.name == "Theme" }!
+        #expect(d.editor.variables.named("Surface")!.entry(in: c.modes[1].id, of: c)?.color?.hex == "000022" && d.fill("Night") == "000022")
+    }
+
     @Test func instancesTakeTheModeOfWhereTheyAre() async throws {
         let d = Desk()
         try await d.call("variables", Self.theme)
@@ -271,7 +298,7 @@ struct AgentFirstTests {
         try await d.build(["type": "frame", "name": "Night", "width": 300, "height": 300, "modes": ["Theme": "Dark"], "children": [["type": "instance", "name": "In", "component": d.id("Chip")]]])
         #expect(d.fill("Chip") == "FFFFFF" && d.fill("In") == "111113")
         try await d.call("variables", ["action": "set", "variables": [["name": "Surface", "values": ["Dark": "#222222"]]]])
-        #expect(d.fill("In") == "222222" && d["In"]!.overrides?.isEmpty ?? true)
+        #expect(d.fill("In") == "222222" && d["In"]!.overrides == [.name])
         // An edit to the main that touches the bound property is taken over with its variable.
         try await d.call("update_nodes", ["updates": [["id": d.id("Chip"), "fill": "$Text/Primary"]]])
         #expect(d.fill("In") == "F5F5F7")
@@ -311,7 +338,7 @@ struct AgentFirstTests {
         let v = try #require(other.editor.variables.variables.first { DesignTokens.cssName($0.name) == "surface" })
         let c = other.editor.variables.collections[0]
         let dark = try #require(c.modes.first { DesignTokens.isDark($0.name) })
-        #expect(c.modes.count == 2 && v.value(in: dark.id, of: c)?.color?.hex == "111113" && v.value(in: c.modes[0].id, of: c)?.color?.hex == "FFFFFF")
+        #expect(c.modes.count == 2 && v.entry(in: dark.id, of: c)?.color?.hex == "111113" && v.entry(in: c.modes[0].id, of: c)?.color?.hex == "FFFFFF")
         #expect(try await d.call("variables", ["action": "export", "format": "swift"]).contains("static let surface"))
         // shadcn's bare HSL channels and oklch.
         try await other.call("variables", ["action": "import", "collection": "UI", "css": ":root { --primary: 0 100% 50%; --bg: oklch(1 0 0); --r: 0.5rem; --font: Inter } .dark { --bg: oklch(0 0 0) }"])
@@ -332,7 +359,7 @@ struct AgentFirstTests {
         try await d.call("variables", Self.theme)
         try await d.call("variables", ["action": "set_modes", "collection": "Theme", "modes": ["Dark", "Light", "Sepia"]])
         let c = d.editor.variables.collections[0], v = d.editor.variables.named("Surface")!
-        #expect(v.value(in: c.modes[2].id, of: c)?.color?.hex == "111113")
+        #expect(v.entry(in: c.modes[2].id, of: c)?.color?.hex == "111113")
         await #expect(throws: AgentError.self) { try await d.call("variables", ["action": "set", "variables": [["name": "Surface", "values": ["Nope": "#000000"]]]]) }
         await #expect(throws: AgentError.self) { try await d.call("variables", ["action": "set", "variables": [["name": "Surface", "value": 3]]]) }
     }

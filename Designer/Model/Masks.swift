@@ -49,7 +49,7 @@ nonisolated enum Masks {
     }
 
     private static func glyphPath(_ n: Node) -> CGPath {
-        if let saved = n.importedGlyphs, saved.matches(n) { return saved.path() }
+        if let saved = n.importedGlyphs, saved.matches(n) { return saved.path(withEmoji: true) }
         let layout = TextLayout.layout(n)
         let manager = layout.manager
         let glyphs = manager.glyphRange(for: layout.container)

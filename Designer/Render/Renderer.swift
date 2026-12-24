@@ -328,12 +328,14 @@ nonisolated struct Renderer {
 
         // A boolean is drawn below as one shape; its children only define the outline.
         if n.kind == .group && !n.isBoolean {
-            if hasShadow { drawGroupShadows(n, inner: false, in: ctx) }
+            if hasShadow { drawContentShadows(n, inner: false, in: ctx) }
             drawSiblings(n.childIDs, parent: n.id, uniform: true, firstOnTop: n.paintsFirstOnTop, in: ctx)
-            if hasShadow, blur.stop?.reached != true { drawGroupShadows(n, inner: true, in: ctx) }
+            if hasShadow, blur.stop?.reached != true { drawContentShadows(n, inner: true, in: ctx) }
             return
         }
 
+        let contentCasts = hasShadow && n.shadowsFollowContent
+        if contentCasts { drawContentShadows(n, inner: false, in: ctx) }
         ctx.saveGState()
         ctx.concatenate(n.transform)
         let path = n.isBoolean ? BooleanGeometry.localPath(for: n, in: doc) : (paths?.path(n) ?? ShapeGeometry.path(for: n))
@@ -350,7 +352,7 @@ nonisolated struct Renderer {
             for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, rect: n.localRect, in: ctx) }
             if let noise { drawNoise(noise, path: path, alpha: noiseAlpha, in: ctx) }
         case .frame:
-            drawShadows(n, path: path, inner: false, in: ctx)
+            if !contentCasts { drawShadows(n, path: path, inner: false, in: ctx) }
             for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             if let noise { drawNoise(noise, path: path, alpha: noiseAlpha, in: ctx) }
             ctx.restoreGState()
@@ -363,27 +365,39 @@ nonisolated struct Renderer {
             }
             drawSiblings(n.childIDs, parent: n.id, uniform: true, firstOnTop: n.paintsFirstOnTop, in: ctx)
             ctx.restoreGState()
+            if contentCasts, blur.stop?.reached != true { drawContentShadows(n, inner: true, in: ctx) }
             ctx.saveGState()
             ctx.concatenate(n.transform)
             // A backdrop render ends inside the children: what paints over them is above the layer.
             if blur.stop?.reached != true {
-                drawShadows(n, path: path, inner: true, in: ctx)
+                if !contentCasts { drawShadows(n, path: path, inner: true, in: ctx) }
                 for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: false, rect: n.localRect, in: ctx) }
             }
         default:
             let open = n.isPathBased && !(n.path?.closed ?? false)
             let silhouette = open && hasShadow ? strokeOutline(n, path) : path
-            drawShadows(n, path: silhouette, inner: false, in: ctx)
+            if !contentCasts { drawShadows(n, path: silhouette, inner: false, in: ctx) }
             if !open || n.kind == .path {
                 for f in n.fills where f.isEnabled { fill(f, path: path, rect: local, in: ctx) }
             }
-            if !open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
-            for s in n.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: open, rect: n.localRect, in: ctx, pathBased: n.isPathBased) }
+            if !open && !contentCasts { drawShadows(n, path: silhouette, inner: true, in: ctx) }
+            let flat = n.flattenedArrow, lines = flat?.node ?? n
+            if let flat {
+                ctx.saveGState()
+                ctx.setAlpha(noiseAlpha * CGFloat(flat.opacity))
+                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            }
+            for s in lines.strokes where s.isEnabled && !drawSideStroke(n, s, in: ctx) { stroke(s, path: path, open: open, rect: n.localRect, in: ctx, pathBased: n.isPathBased) }
+            if n.isPathBased { drawMarkers(lines, in: ctx) }
+            if flat != nil {
+                ctx.endTransparencyLayer()
+                ctx.restoreGState()
+            }
             if open { drawShadows(n, path: silhouette, inner: true, in: ctx) }
-            if n.isPathBased { drawMarkers(n, in: ctx) }
             if let noise, !open || n.kind == .path { drawNoise(noise, path: path, alpha: noiseAlpha, in: ctx) }
         }
         ctx.restoreGState()
+        if contentCasts, n.kind != .frame { drawContentShadows(n, inner: true, in: ctx) }
     }
 
     // MARK: Paint
@@ -621,9 +635,10 @@ nonisolated struct Renderer {
             ctx.fillPath(using: .evenOdd)
         } else {
             // Clip the shape out so only the shadow lands (Figma's default behaviour) and
-            // translucent fills don't darken.
+            // translucent fills don't darken, unless the shadow is set to show there.
+            // The box always clips: it keeps the displaced caster itself out of sight.
             ctx.addRect(box)
-            ctx.addPath(path)
+            if s.showsBehind != true { ctx.addPath(path) }
             ctx.clip(using: .evenOdd)
             ctx.translateBy(x: shift, y: 0)
             ctx.addPath(caster)
@@ -666,6 +681,18 @@ nonisolated struct Renderer {
         if let saved = n.importedGlyphs, saved.matches(n) {
             let path = saved.path()
             for paint in n.fills where paint.isEnabled { fill(paint, path: path, rect: n.localRect, in: ctx) }
+            // Emoji have their own colours; a fill only fades them.
+            guard let paint = n.fills.last(where: \.isEnabled) else { return }
+            for e in saved.emoji {
+                ctx.saveGState()
+                if paint.kind == .solid { ctx.setAlpha(paint.color.a) }
+                ctx.translateBy(x: e.baseline.x, y: e.baseline.y)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.textMatrix = .identity
+                ctx.textPosition = .zero
+                CTLineDraw(ImportedGlyphs.line(e.text, e.fontSize), ctx)
+                ctx.restoreGState()
+            }
             return
         }
         withAppKitContext(ctx) {

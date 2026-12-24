@@ -102,6 +102,7 @@ nonisolated enum SceneDiff {
         a.sourceID = b.sourceID
         a.overrides = b.overrides
         a.syncedMainSize = b.syncedMainSize
+        a.componentScale = b.componentScale
         a.isComponentSet = b.isComponentSet
         a.variantProperties = b.variantProperties
         a.variantValues = b.variantValues

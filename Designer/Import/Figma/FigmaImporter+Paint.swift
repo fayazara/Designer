@@ -128,8 +128,9 @@ nonisolated extension FigmaBuilder {
         let cap: StrokeCap? = switch f["strokeCap"]?.string {
         case "ROUND": .round
         case "SQUARE": .square
-        case "NONE": .butt
-        default: nil
+        case nil: nil
+        // Arrowheads and other end points sit on a plain line end.
+        default: .butt
         }
         let join: StrokeJoin? = switch f["strokeJoin"]?.string {
         case "ROUND": .round
@@ -161,6 +162,46 @@ nonisolated extension FigmaBuilder {
         }
     }
 
+    /// The marker a Figma line end stands for; nil for a plain cap.
+    private func marker(_ cap: String?) -> Marker? {
+        switch cap {
+        case nil, "NONE", "ROUND", "SQUARE": return nil
+        case "ARROW_LINES": return .lineArrow
+        case "ARROW_EQUILATERAL": return .triangle
+        case "CIRCLE_FILLED": return .circle
+        default:
+            note("Some line end points became triangles")
+            return .triangle
+        }
+    }
+
+    /// Arrowheads. Figma gives each point its own end cap, falling back to the layer's.
+    /// `contours` are the network's, still at its own points `v`.
+    func applyEndCaps(_ f: FigNode, network net: FigGeometry.Network, vertices v: [CGPoint], contours: [Contour], to n: inout Node) {
+        let open = contours.filter { !$0.closed && $0.points.count > 1 }
+        guard !open.isEmpty else { return }
+        var caps: [Int: String] = [:]
+        for style in f["vectorData"]?["styleOverrideTable"]?.array ?? [] {
+            if let id = style["styleID"]?.int, let cap = style["strokeCap"]?.string { caps[id] = cap }
+        }
+        let layer = f["strokeCap"]?.string
+        func cap(at p: CGPoint) -> String? {
+            guard let i = v.firstIndex(of: p) else { return layer }
+            return caps[net.styles[i]] ?? layer
+        }
+        let ends = open.map { (start: cap(at: $0.points[0].p), end: cap(at: $0.points[$0.points.count - 1].p)) }
+        // Designer keeps one marker at the start of the path and one at its end.
+        if contours.first?.closed == false { n.startMarker = marker(ends[0].start) ?? .none }
+        if contours.last?.closed == false { n.endMarker = marker(ends[ends.count - 1].end) ?? .none }
+        if ends.count > 1, ends.dropFirst().contains(where: { marker($0.start) != nil }) || ends.dropLast().contains(where: { marker($0.end) != nil }) {
+            note("Some arrowheads inside branching lines were left out")
+        }
+        // The line's own cap comes from its ends without a marker.
+        let plain = ends.flatMap { [$0.start, $0.end] }.compactMap { $0 }.filter { marker($0) == nil }
+        let shape: StrokeCap = plain.contains("ROUND") ? .round : plain.contains("SQUARE") ? .square : .butt
+        for i in n.strokes.indices { n.strokes[i].cap = shape }
+    }
+
     // MARK: Effects
 
     func applyEffects(_ f: FigNode, to n: inout Node) {
@@ -175,6 +216,7 @@ nonisolated extension FigmaBuilder {
                 s.blur = e["radius"]?.double ?? 0
                 s.isInner = e["type"]?.string == "INNER_SHADOW"
                 s.isEnabled = visible
+                if !s.isInner, e["showShadowBehindNode"]?.bool == true { s.showsBehind = true }
                 if let spread = e["spread"]?.double, abs(spread) > 0.01 { s.spread = spread }
                 let blend = blendMode(e["blendMode"]?.string)
                 if blend != .normal { s.blendMode = blend }
@@ -341,7 +383,8 @@ nonisolated extension FigmaBuilder {
                 indices[key] = index
                 saved.commands.append(data)
             }
-            saved.glyphs.append(.init(index: index, origin: CGPoint(x: x, y: y), size: size))
+            let emoji = String(String.UnicodeScalarView((g["emojiCodePoints"]?.array ?? []).compactMap { $0.int.flatMap { UInt32(exactly: $0) }.flatMap(Unicode.Scalar.init) }))
+            saved.glyphs.append(.init(index: index, origin: CGPoint(x: x, y: y), size: size, emoji: emoji.isEmpty ? nil : emoji))
         }
         n.importedGlyphs = saved
     }

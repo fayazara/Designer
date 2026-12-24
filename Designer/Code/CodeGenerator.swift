@@ -168,7 +168,7 @@ nonisolated struct CodeGenerator {
         if n.kind == .ellipse { r.append(("border-radius", "50%")) } else if let c = n.cornerRadii {
             r.append(("border-radius", "\(f(c.topLeft))px \(f(c.topRight))px \(f(c.bottomRight))px \(f(c.bottomLeft))px"))
         } else if n.cornerRadius > 0 { r.append(("border-radius", cssNumber(n.cornerRadius, .cornerRadius, n))) }
-        var shadows = n.shadows.filter(\.isEnabled).map { s in "\(s.isInner ? "inset " : "")\(f(s.x))px \(f(s.y))px \(f(s.blur))px\(s.spread.map { " \(f($0))px" } ?? "") \(s.color.css.lowercased())" }
+        var shadows = n.shadows.filter { $0.isEnabled && !n.shadowsFollowContent }.map { s in "\(s.isInner ? "inset " : "")\(f(s.x))px \(f(s.y))px \(f(s.blur))px\(s.spread.map { " \(f($0))px" } ?? "") \(s.color.css.lowercased())" }
         for (i, s) in n.strokes.enumerated() where s.isEnabled && s.width > 0 && n.kind != .text {
             let color = cssColor(s.color, .stroke(i), n, style: s.styleID)
             if let sides = n.strokeSides {
@@ -178,18 +178,22 @@ nonisolated struct CodeGenerator {
                 shadows.append("\(s.align == .inside ? "inset " : "")0 0 0 \(cssNumber(s.width, .strokeWidth(i), n)) \(color)")
             }
         }
+        // Cast by the content, so by whatever the element paints rather than by its box.
+        let casts = n.shadowsFollowContent ? n.shadows.filter { $0.isEnabled && !$0.isInner } : []
         if !shadows.isEmpty { r.append((n.kind == .text ? "text-shadow" : "box-shadow", shadows.joined(separator: ", "))) }
         if n.opacity < 1 { r.append(("opacity", f(n.opacity))) }
         if n.rotation != 0 { r.append(("transform", "rotate(\(f(n.rotation))deg)")) }
         if n.blendMode != .normal { r.append(("mix-blend-mode", n.blendMode.css)) }
-        if let b = n.layerBlur, b.isEnabled { r.append(("filter", "blur(\(f(b.radius / 2))px)")) }
+        let filters = casts.map { "drop-shadow(\(f($0.x))px \(f($0.y))px \(f($0.blur / 2))px \($0.color.css.lowercased()))" }
+            + (n.layerBlur.map { $0.isEnabled ? ["blur(\(f($0.radius / 2))px)"] : [] } ?? [])
+        if !filters.isEmpty { r.append(("filter", filters.joined(separator: " "))) }
         if let b = n.backgroundBlur, b.isEnabled { r.append(("backdrop-filter", "blur(\(f(b.radius / 2))px)")) }
         if n.kind == .frame, n.clipsContent, !n.childIDs.isEmpty { r.append(("overflow", "hidden")) }
         return r
     }
 
     private mutating func background(_ p: Paint, _ i: Int, _ n: Node) -> String {
-        let stops = p.gradientStops.map { "\($0.color.css.lowercased()) \(f($0.position * 100))%" }.joined(separator: ", ")
+        let stops = p.ringStops.map { "\($0.color.css.lowercased()) \(f($0.position * 100))%" }.joined(separator: ", ")
         switch p.kind {
         case .solid:
             let c = cssColor(p.color, .fill(i), n, style: p.styleID)
@@ -300,7 +304,7 @@ nonisolated struct CodeGenerator {
     }
 
     private mutating func swiftFill(_ p: Paint, _ i: Int, _ n: Node) -> String {
-        let stops = "stops: [" + p.gradientStops.map { ".init(color: \(swiftColor($0.color, .opacity, Node(kind: .rectangle, name: "", rect: .zero), style: nil)), location: \(DesignTokens.number($0.position)))" }.joined(separator: ", ") + "]"
+        let stops = "stops: [" + p.ringStops.map { ".init(color: \(swiftColor($0.color, .opacity, Node(kind: .rectangle, name: "", rect: .zero), style: nil)), location: \(DesignTokens.number($0.position)))" }.joined(separator: ", ") + "]"
         switch p.kind {
         case .solid: return swiftColor(p.color, .fill(i), n, style: p.styleID)
         case .linear:

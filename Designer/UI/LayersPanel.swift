@@ -400,8 +400,15 @@ private struct LayerRow: View {
         Divider()
         if row.component == .instance {
             Button("Go to Main Component") { editor.selection = [row.id]; editor.goToMainComponent() }
-            Button("Reset All Overrides") { editor.selection = [row.id]; editor.resetAllOverrides() }
+            Button("Reset All Changes") { editor.selection = [row.id]; editor.resetAllOverrides() }
+            if Components.canPushOverrides(row.id, in: editor.document) {
+                Button("Push Changes to Main Component") { editor.selection = [row.id]; editor.pushOverrides() }
+            }
             Button("Detach Instance") { editor.selection = [row.id]; editor.detachInstance() }
+            Divider()
+        }
+        if row.component != .instance, editor.document.nodes[row.id]?.hasOverrides == true {
+            Button("Reset All Changes") { editor.selection = [row.id]; editor.resetAllOverrides() }
             Divider()
         }
         Button("Zoom to Layer") { editor.selection = [row.id]; editor.zoomToSelection() }

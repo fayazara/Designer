@@ -36,6 +36,19 @@ struct PaintParityTests {
         #expect(abs(GradientMath.parameter(of: p, atLocal: CGPoint(x: 50, y: 90), size: size) - 0.5) < 1e-6)
     }
 
+    /// Figma's angular ramp is a ring: stops that miss 0 and 1 blend across the seam.
+    @Test func angularGradientBlendsAcrossItsSeam() {
+        let p = gradient(.angular, [.init(position: 0.1, color: red), .init(position: 0.7, color: blue)])
+        let ring = p.ringStops
+        #expect(ring.count == 4 && ring.first?.position == 0 && ring.last?.position == 1)
+        #expect(close(ring[0].color, RGBA(0.75, 0, 0.25, 1)) && ring[0].color == ring[3].color)
+        let lut = GradientRaster.lookupTable(ring)
+        #expect(lut.first == lut.last)
+        // Stops at both ends keep their hard edge, and other kinds stay flat past theirs.
+        #expect(gradient(.angular, [.init(position: 0, color: red), .init(position: 1, color: blue)]).ringStops.count == 2)
+        #expect(gradient(.diamond, [.init(position: 0.1, color: red), .init(position: 0.7, color: blue)]).ringStops.count == 2)
+    }
+
     @Test func conicStartFollowsTheEndHandle() {
         var p = gradient(.angular, [.init(position: 0, color: red), .init(position: 1, color: blue)])
         // Start the sweep towards the right: a quarter turn later is the bottom.

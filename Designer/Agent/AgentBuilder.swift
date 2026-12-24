@@ -85,7 +85,10 @@ struct AgentBuilder {
             let spot = freeSpot(excluding: id)
             o["x"] = .number(spot.x); o["y"] = .number(spot.y)
         }
+        let made = doc.nodes[id]
         notes += try AgentNodeCodec.apply(o, to: id, in: &doc, refs: refs, creating: true)
+        // What the spec changes on an instance is its own.
+        if let made, made.isInstance { Components.recordOverrides(in: &doc, before: [id: made]) }
         if parent == nil { created.append(id) }
         return id
     }

@@ -13,10 +13,16 @@ nonisolated enum VariableKind: String, Codable, CaseIterable, Sendable {
 
 nonisolated enum VariableValue: Codable, Equatable, Sendable {
     case color(RGBA), number(Double)
+    /// Whatever another variable is, in the mode that applies to that one.
+    case alias(UUID)
+
+    private struct Alias: Codable { var alias: UUID }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
-        if let d = try? c.decode(Double.self) { self = .number(d) } else { self = .color(try c.decode(RGBA.self)) }
+        if let d = try? c.decode(Double.self) { self = .number(d) }
+        else if let a = try? c.decode(Alias.self) { self = .alias(a.alias) }
+        else { self = .color(try c.decode(RGBA.self)) }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -24,12 +30,15 @@ nonisolated enum VariableValue: Codable, Equatable, Sendable {
         switch self {
         case .color(let v): try c.encode(v)
         case .number(let v): try c.encode(v)
+        case .alias(let v): try c.encode(Alias(alias: v))
         }
     }
 
-    var kind: VariableKind { if case .color = self { .color } else { .number } }
+    /// Nil for an alias: that depends on what it names.
+    var kind: VariableKind? { switch self { case .color: .color; case .number: .number; case .alias: nil } }
     var color: RGBA? { if case .color(let c) = self { c } else { nil } }
     var number: Double? { if case .number(let n) = self { n } else { nil } }
+    var alias: UUID? { if case .alias(let v) = self { v } else { nil } }
 }
 
 nonisolated struct VariableMode: Codable, Equatable, Identifiable, Sendable {
@@ -55,7 +64,8 @@ nonisolated struct DesignVariable: Codable, Equatable, Identifiable, Sendable {
     /// When to use it, for people and agents.
     var note: String?
 
-    func value(in mode: UUID, of collection: VariableCollection) -> VariableValue? {
+    /// As it was entered, which may be an alias; `VariableLibrary.value` follows those.
+    func entry(in mode: UUID, of collection: VariableCollection) -> VariableValue? {
         values[mode.uuidString] ?? collection.modes.first.flatMap { values[$0.id.uuidString] }
     }
 }
@@ -69,6 +79,36 @@ nonisolated struct VariableLibrary: Codable, Equatable, Sendable {
     func collection(_ id: UUID?) -> VariableCollection? { id.flatMap { id in collections.first { $0.id == id } } }
     /// Collections whose layers have a choice of mode.
     var switchable: [VariableCollection] { collections.filter { $0.modes.count > 1 } }
+
+    /// The colour or number a variable is in one of its modes. Aliases to other collections use
+    /// their default mode, as nothing here says otherwise.
+    func value(of variable: DesignVariable, in mode: UUID) -> VariableValue? {
+        VariableResolver(self).value(variable.id, modes: [variable.collectionID.uuidString: mode])
+    }
+
+    func kind(of value: VariableValue) -> VariableKind? { value.kind ?? variable(value.alias)?.kind }
+
+    /// Whether `variable` could stand for `other`: the same kind, and not itself made from it.
+    func canAlias(_ variable: UUID, to other: UUID) -> Bool {
+        guard let v = self.variable(variable), let o = self.variable(other), v.kind == o.kind else { return false }
+        var seen: Set<UUID> = [], next = [other]
+        while let id = next.popLast() {
+            if id == variable { return false }
+            if seen.insert(id).inserted { next += self.variable(id)?.values.values.compactMap(\.alias) ?? [] }
+        }
+        return true
+    }
+
+    /// Aliases to variables that are gone become the value they had.
+    mutating func settleAliases(from before: VariableLibrary) {
+        let known = Set(variables.map(\.id))
+        for i in variables.indices {
+            for (mode, value) in variables[i].values {
+                guard let target = value.alias, !known.contains(target) else { continue }
+                variables[i].values[mode] = UUID(uuidString: mode).flatMap { before.value(of: variables[i], in: $0) }
+            }
+        }
+    }
 
     /// By name, with or without its group when that names just one.
     func named(_ name: String) -> DesignVariable? {
@@ -117,13 +157,20 @@ nonisolated enum VariableSlot: Hashable, Sendable {
         }
     }
 
-    /// The override an instance records for it, if instances can override it.
-    var override: OverrideKey? {
+    /// The overrides an instance records for it.
+    var overrides: [OverrideKey] {
         switch self {
-        case .fill: .fills
-        case .stroke, .strokeWidth: .strokes
-        case .fontSize: .text
-        default: nil
+        case .fill: [.fills]
+        case .stroke: [.strokePaints]
+        case .strokeWidth: [.strokeWeight]
+        case .gap: [.gap]
+        case .paddingTop: [.paddingTop]
+        case .paddingRight: [.paddingRight]
+        case .paddingBottom: [.paddingBottom]
+        case .paddingLeft: [.paddingLeft]
+        case .cornerRadius: OverrideKey.corners
+        case .fontSize: [.fontSize]
+        case .opacity: [.opacity]
         }
     }
 
@@ -187,13 +234,13 @@ nonisolated extension Node {
 
     /// The bindings an instance's override covers.
     func bindings(coveredBy key: OverrideKey) -> [String: UUID] {
-        (variableBindings ?? [:]).filter { VariableSlot($0.key)?.override == key }
+        (variableBindings ?? [:]).filter { VariableSlot($0.key)?.overrides.contains(key) == true }
     }
 
     /// Takes over another layer's bindings for what an override covers.
     mutating func takeBindings(coveredBy key: OverrideKey, from other: Node) {
         guard variableBindings != nil || other.variableBindings != nil else { return }
-        var all = (variableBindings ?? [:]).filter { VariableSlot($0.key)?.override != key }
+        var all = (variableBindings ?? [:]).filter { VariableSlot($0.key)?.overrides.contains(key) != true }
         all.merge(other.bindings(coveredBy: key)) { _, new in new }
         variableBindings = all.isEmpty ? nil : all
     }
@@ -229,10 +276,22 @@ nonisolated struct VariableResolver {
 
     /// The value a layer gets from a variable; nil when the variable is gone or of another kind.
     mutating func value(_ variable: UUID, for id: UUID, slot: VariableSlot, in doc: DesignDocument) -> VariableValue? {
-        guard let v = variables[variable], v.kind == slot.kind, let c = collections[v.collectionID] else { return nil }
-        let chosen = modes(id, in: doc)[c.id.uuidString].flatMap { m in c.modes.contains { $0.id == m } ? m : nil }
-        guard let mode = chosen ?? c.modes.first?.id else { return nil }
-        return v.value(in: mode, of: c)
+        guard variables[variable]?.kind == slot.kind else { return nil }
+        return value(variable, modes: modes(id, in: doc))
+    }
+
+    /// The colour or number a variable is under these modes. An alias picks the mode of the
+    /// collection it points into; one that goes round in circles has no value.
+    func value(_ variable: UUID, modes: [String: UUID]) -> VariableValue? {
+        var next = variable, kind: VariableKind?, seen: Set<UUID> = []
+        while seen.insert(next).inserted {
+            guard let v = variables[next], kind == nil || v.kind == kind, let c = collections[v.collectionID] else { return nil }
+            let chosen = modes[c.id.uuidString].flatMap { m in c.modes.contains { $0.id == m } ? m : nil }
+            guard let mode = chosen ?? c.modes.first?.id, let value = v.entry(in: mode, of: c) else { return nil }
+            guard let target = value.alias else { return value.kind == v.kind ? value : nil }
+            (next, kind) = (target, v.kind)
+        }
+        return nil
     }
 }
 
@@ -287,6 +346,7 @@ extension DesignDocument {
     /// Brings variables up to date after an edit that changed `ids`.
     nonisolated mutating func applyVariables(after ids: [UUID], before: DesignDocument) {
         guard !variables.isEmpty || !before.variables.isEmpty else { return }
+        if variables != before.variables { variables.settleAliases(from: before.variables) }
         if variables.isEmpty {
             // The last variable went: layers keep the values they have.
             for id in Array(nodes.keys) where nodes[id]?.variableBindings != nil { nodes[id]?.variableBindings = nil }

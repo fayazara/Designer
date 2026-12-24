@@ -383,7 +383,7 @@ struct IndependentCornersTests {
 
         // Per-side widths set on the instance are a stroke override and survive main edits.
         editor.update([layer], key: "", name: "Sides") { $0.setStrokeSides(StrokeSides(top: 5, right: 0, bottom: 0, left: 0)) }
-        #expect(editor.document.nodes[layer]?.overrides?.contains(.strokes) == true)
+        #expect(editor.document.nodes[layer]?.overrides?.contains(.strokeWeight) == true)
         editor.update([r.id], key: "", name: "Main") { $0.setCornerRadii(CornerRadii(3)) }
         #expect(editor.document.nodes[layer]?.strokeSides == StrokeSides(top: 5, right: 0, bottom: 0, left: 0))
         #expect(editor.document.nodes[layer]?.cornerRadius == 3 && editor.document.nodes[layer]?.cornerRadii == nil)

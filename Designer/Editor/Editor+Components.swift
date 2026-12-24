@@ -74,12 +74,13 @@ extension Editor {
     }
 
     var canDetachInstance: Bool { !selectedInstanceRoots.isEmpty }
+    /// Whether there is anything to reset: changed properties, or an instance at a size or scale
+    /// of its own.
     var selectionHasOverrides: Bool {
-        selectedInstanceRoots.contains { r in ([r] + document.descendants(of: r)).contains { document.nodes[$0]?.hasOverrides == true } }
-            || selectedInstanceRoots.contains { r in
-                guard let n = document.nodes[r], let m = n.componentID.flatMap({ document.nodes[$0] }) else { return false }
-                return n.width != m.width || n.height != m.height
-            }
+        !selectionOverrides.isEmpty || selection.contains { id in
+            guard let n = document.nodes[id], let m = n.componentID.flatMap({ document.nodes[$0] }) else { return false }
+            return n.width != m.width || n.height != m.height || n.componentScale != nil
+        }
     }
 
     // MARK: Commands
@@ -157,11 +158,50 @@ extension Editor {
         zoomToSelection()
     }
 
-    /// Clears every override of the selected instances (and any resize), back to the main's look.
+    /// Puts the selection back to its main's look: a whole instance, with its size, or only the
+    /// selected layers of one.
     func resetAllOverrides() {
-        let roots = selectedInstanceRoots
-        guard !roots.isEmpty else { return }
-        perform("Reset All Overrides") { doc in for r in roots { Components.resetOverrides(r, in: &doc) } }
+        let ids = Array(selection)
+        guard selectionHasOverrides else { return }
+        perform("Reset All Changes") { doc in
+            for id in ids {
+                if doc.nodes[id]?.isInstance == true { Components.resetOverrides(id, in: &doc) }
+                else { Components.resetOverrides(id, keys: Set(OverrideKey.allCases), in: &doc) }
+            }
+        }
+    }
+
+    /// What can be reset: the selected layers' changes, or a whole instance's for its root.
+    var selectionOverrides: [OverrideKey] { Components.overrides(of: Array(selection), in: document) }
+
+    /// The same, as menu entries: properties that read as one share a name.
+    var resettableProperties: [(title: String, keys: Set<OverrideKey>)] {
+        var out: [(title: String, keys: Set<OverrideKey>)] = []
+        for key in selectionOverrides {
+            if let i = out.firstIndex(where: { $0.title == key.title }) { out[i].keys.insert(key) } else { out.append((key.title, [key])) }
+        }
+        return out
+    }
+
+    /// Puts properties of the selected layers back to the main's. A menu entry can stand for
+    /// several, like the four corners.
+    func resetOverrides(_ keys: Set<OverrideKey>) {
+        let ids = Array(selection)
+        guard !Components.overrides(of: ids, in: document).allSatisfy({ !keys.contains($0) }) else { return }
+        let title = Set(keys.map(\.title)).count == 1 ? keys.first!.title : "Changes"
+        perform("Reset \(title)") { doc in for id in ids { Components.resetOverrides(id, keys: keys, in: &doc) } }
+    }
+
+    /// Whether the selection is instances whose changes can become their mains'.
+    var canPushOverrides: Bool {
+        !selection.isEmpty && selection.allSatisfy { Components.canPushOverrides($0, in: document) }
+    }
+
+    /// Moves the selected instances' changes into their mains, and so into every other instance.
+    func pushOverrides() {
+        guard canPushOverrides else { return }
+        let ids = document.sortedByZ(Array(selection))
+        perform("Push Changes to Main Component") { doc in for id in ids { Components.pushOverrides(id, in: &doc) } }
     }
 
     /// ⌥⌘B: instances become plain frames.

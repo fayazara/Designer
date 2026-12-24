@@ -166,6 +166,10 @@ final class MetalShapes {
                 }
                 let effects = n.shadows.filter(\.isEnabled)
                 guard effects.allSatisfy({ ($0.spread ?? 0) == 0 && ($0.blendMode ?? .normal) == .normal }) else { return false }
+                // An unfilled layer's shadow takes the shape of what it paints.
+                if n.shadowsFollowContent && !effects.isEmpty { return false }
+                // The shader cuts a drop shadow out of its layer, which only an opaque fill hides.
+                if !n.hasOpaqueFill && effects.contains(where: { $0.showsBehind == true && !$0.isInner }) { return false }
                 guard paints.count <= 1, effects.count <= 4,
                       paints.allSatisfy({ ($0.blendMode ?? .normal) == .normal }) else { return false }
                 // A monochrome mask cannot represent color emoji, multi-paint text

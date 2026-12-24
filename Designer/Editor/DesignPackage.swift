@@ -146,6 +146,7 @@ nonisolated struct DesignPackage: Sendable {
             document.assets[id] = bytes
         }
         if version == 2 { cache?.store(document, chunks: chunks) }
+        Components.upgradeOverrides(&document)
         return document
     }
 }

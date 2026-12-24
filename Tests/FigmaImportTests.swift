@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -232,6 +233,138 @@ struct FigmaImportTests {
         #expect(g.kind == .group && g.rect == CGRect(x: 55, y: 55, width: 20, height: 20))
     }
 
+    /// What an instance itself changed is an override; what a component it holds did is that one's.
+    /// An override can name a shared style alone, and the instance's own path marks its root.
+    @Test func overridesAreTheOutermostInstances() throws {
+        func override(_ path: [Int], _ props: [String: KiwiValue]) -> KiwiValue {
+            Self.obj(props.merging(["guidPath": Self.obj(["guids": .array(path.map(Self.guid))])]) { $1 })
+        }
+        let red = Self.obj(["assetRef": Self.obj(["key": .string("red-key")])])
+        let r = try Self.build([
+            Self.node(5, "ROUNDED_RECTANGLE", parent: 1, name: "Red", ["styleType": .enumCase("FILL"), "key": .string("red-key"), "fillPaints": .array([Self.solid(1, 0, 0)])]),
+            Self.node(10, "SYMBOL", parent: 1, name: "Dot", size: CGSize(width: 20, height: 20)),
+            Self.node(11, "ELLIPSE", parent: 10, name: "Shape", size: CGSize(width: 8, height: 8)),
+            Self.node(20, "SYMBOL", parent: 1, name: "Button", size: CGSize(width: 120, height: 40)),
+            Self.node(21, "INSTANCE", parent: 20, name: "Dot", size: CGSize(width: 20, height: 20),
+                      ["symbolData": Self.obj(["symbolID": Self.guid(10), "symbolOverrides": .array([override([11], ["opacity": Self.num(0.5)])])])]),
+            Self.node(30, "INSTANCE", parent: 1, name: "Buy", size: CGSize(width: 120, height: 40), transform: CGAffineTransform(translationX: 0, y: 200),
+                      ["opacity": Self.num(0.8), "symbolData": Self.obj(["symbolID": Self.guid(20), "symbolOverrides": .array([
+                        override([21, 11], ["styleIdForFill": red]), override([20], ["opacity": Self.num(0.8), "size": Self.vec(120, 40)])])])]),
+        ])
+        let doc = Editor(document: r.document).document
+        let button = try #require(doc.nodes.values.first { $0.isInstance && $0.name == "Buy" })
+        #expect(button.overrides == [.name, .opacity] && button.opacity == 0.8)
+        let shape = try #require(doc.descendants(of: button.id).compactMap { doc.nodes[$0] }.first { $0.kind == .ellipse })
+        #expect(shape.overrides == [.fills] && shape.opacity == 0.5)
+        #expect(shape.fills.first?.color == RGBA(1, 0, 0, 1))
+    }
+
+    /// Older files keep a component set as a frame with a flag, and layout guides come along hidden.
+    @Test func olderSetsAndLayoutGuidesImport() throws {
+        let columns = Self.obj(["pattern": .enumCase("STRIPES"), "axis": .enumCase("X"), "type": .enumCase("STRETCH"), "numSections": .int(10),
+                                "gutterSize": Self.num(7), "offset": Self.num(0), "sectionSize": Self.num(10), "visible": .bool(false)])
+        let r = try Self.build([
+            Self.node(10, "FRAME", parent: 1, name: "Key", size: CGSize(width: 600, height: 100), ["isStateGroup": .bool(true)]),
+            Self.node(11, "SYMBOL", parent: 10, pos: "!", name: "State=Up", size: CGSize(width: 523, height: 33), ["layoutGrids": .array([columns])]),
+            Self.node(12, "RECTANGLE", parent: 11, name: "Second", size: CGSize(width: 46, height: 33), transform: CGAffineTransform(translationX: 53, y: 0),
+                      ["horizontalConstraint": .enumCase("STRETCH")]),
+            Self.node(13, "SYMBOL", parent: 10, pos: "~", name: "State=Down", size: CGSize(width: 523, height: 33)),
+            Self.node(20, "INSTANCE", parent: 1, name: "Key", size: CGSize(width: 516, height: 33), transform: CGAffineTransform(translationX: 0, y: 200),
+                      ["symbolData": Self.obj(["symbolID": Self.guid(11)])]),
+        ])
+        let doc = Editor(document: r.document).document
+        let set = try #require(doc.nodes.values.first { $0.isVariantSet })
+        #expect(set.variantProperties == ["State"] && set.childIDs.compactMap { doc.nodes[$0]?.variantValues?["State"] } == ["Up", "Down"])
+        let instance = try #require(doc.nodes.values.first { $0.isInstance })
+        #expect(instance.name == "Key" && !instance.hasOverrides)
+        #expect(instance.layoutGrids?.first?.count == 10 && instance.layoutGrids?.first?.isVisible == false)
+        let key = try #require(doc.nodes[instance.childIDs[0]])
+        #expect(key.x - instance.x == 53 && key.width == 44)
+    }
+
+    private static func rgb(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> KiwiValue { obj(["r": num(r), "g": num(g), "b": num(b), "a": num(a)]) }
+    private static func alias(_ id: Int) -> KiwiValue { obj(["dataType": .enumCase("ALIAS"), "value": obj(["alias": obj(["guid": guid(id)])])]) }
+    private static func modes(_ set: Int, _ mode: Int) -> KiwiValue {
+        obj(["entries": .array([obj(["variableSetID": obj(["guid": guid(set)]), "variableModeID": guid(mode)])])])
+    }
+    /// A colour that follows a variable, stored with a stale white.
+    private static func following(_ id: Int) -> KiwiValue { .array([obj(solid(1, 1, 1).object!.merging(["colorVar": alias(id)]) { $1 })]) }
+
+    /// Variables with their modes and aliases come along, and decide over the values stored with the layers.
+    @Test func variablesImportAndDecideWhatLayersShow() throws {
+        func collection(_ id: Int, _ name: String, _ modes: [(Int, String)]) -> KiwiValue {
+            Self.node(id, "VARIABLE_SET", parent: 9, name: name, ["variableSetModes": .array(modes.enumerated().map { i, m in
+                Self.obj(["id": Self.guid(m.0), "name": .string(m.1), "sortPosition": .string(i == 0 ? "!" : "~")]) })])
+        }
+        func variable(_ id: Int, _ name: String, _ set: Int, _ kind: String, _ values: [(Int, KiwiValue)]) -> KiwiValue {
+            Self.node(id, "VARIABLE", parent: 9, name: name, ["variableSetID": Self.obj(["guid": Self.guid(set)]), "variableResolvedType": .enumCase(kind),
+                "variableDataValues": Self.obj(["entries": .array(values.map { Self.obj(["modeID": Self.guid($0.0), "variableData": $0.1]) })])])
+        }
+        func color(_ c: KiwiValue) -> KiwiValue { Self.obj(["dataType": .enumCase("COLOR"), "value": Self.obj(["colorValue": c])]) }
+        func number(_ v: Double) -> KiwiValue { Self.obj(["dataType": .enumCase("FLOAT"), "value": Self.obj(["floatValue": Self.num(v)])]) }
+        let bound = Self.obj(["entries": .array([
+            Self.obj(["variableField": .enumCase("STACK_SPACING"), "variableData": Self.alias(105)]),
+            Self.obj(["variableField": .enumCase("OPACITY"), "variableData": Self.alias(106)]),
+        ])])
+        let ink = Self.obj(["guidPath": Self.obj(["guids": .array([Self.guid(11)])]), "fillPaints": Self.following(103)])
+        let r = try Self.build([
+            Self.obj(["guid": Self.guid(9), "type": .enumCase("CANVAS"), "name": .string("Internal"), "internalOnly": .bool(true),
+                      "parentIndex": Self.obj(["guid": Self.guid(0), "position": .string("~")])]),
+            collection(100, "Theme", [(1000, "Light"), (1001, "Dark")]), collection(101, "Palette", [(1002, "Default")]),
+            variable(102, "Gray/900", 101, "COLOR", [(1002, color(Self.rgb(0, 0, 0)))]),
+            variable(103, "Ink", 100, "COLOR", [(1000, Self.alias(102)), (1001, color(Self.rgb(1, 1, 1)))]),
+            variable(104, "Veil", 100, "COLOR", [(1000, color(Self.rgb(1, 0, 0, 0.25)))]),
+            variable(105, "Gap", 100, "FLOAT", [(1000, number(8)), (1001, number(12))]),
+            variable(106, "Dim", 100, "FLOAT", [(1000, number(50))]),
+            Self.node(10, "SYMBOL", parent: 1, name: "Key", ["stackMode": .enumCase("HORIZONTAL"), "stackSpacing": Self.num(3), "variableConsumptionMap": bound]),
+            Self.node(11, "RECTANGLE", parent: 10, name: "Glyph", ["fillPaints": .array([Self.solid(0, 0, 1)])]),
+            Self.node(12, "RECTANGLE", parent: 1, name: "Veil", ["fillPaints": Self.following(104)]),
+            Self.node(19, "FRAME", parent: 1, name: "Night", ["variableModeBySetMap": Self.modes(100, 1001)]),
+            Self.node(20, "INSTANCE", parent: 1, name: "Day", ["symbolData": Self.obj(["symbolID": Self.guid(10), "symbolOverrides": .array([ink])])]),
+            Self.node(21, "INSTANCE", parent: 19, name: "In the dark", [
+                "symbolData": Self.obj(["symbolID": Self.guid(10), "symbolOverrides": .array([ink])]),
+                "stackMode": .enumCase("HORIZONTAL"), "stackSpacing": Self.num(3), "variableConsumptionMap": bound]),
+        ])
+        let imported = r.document, lib = imported.variables
+        #expect(lib.collections.map(\.name) == ["Theme", "Palette"] || lib.collections.map(\.name) == ["Palette", "Theme"])
+        let theme = try #require(lib.collections.first { $0.name == "Theme" }), inkVariable = try #require(lib.named("Ink"))
+        #expect(theme.modes.map(\.name) == ["Light", "Dark"])
+        #expect(inkVariable.entry(in: theme.modes[0].id, of: theme) == .alias(try #require(lib.named("Gray/900")).id))
+        // The same before and after Designer works everything out for itself.
+        for doc in [imported, Editor(document: imported).document] {
+            func layer(_ name: String) throws -> Node { try #require(doc.nodes.values.first { $0.name == name }) }
+            func glyph(_ name: String) throws -> Node { try #require(doc.nodes[try layer(name).childIDs[0]]) }
+            #expect(try glyph("Day").fills[0].color == RGBA(0, 0, 0) && glyph("In the dark").fills[0].color == RGBA(1, 1, 1))
+            #expect(try glyph("Day").overrides == [.fills] && glyph("Day").variable(for: .fill(0)) == inkVariable.id)
+            #expect(try layer("Veil").fills[0].color == RGBA(1, 0, 0, 0.25))
+            #expect(try layer("Key").autoLayout?.gap == 8 && layer("In the dark").autoLayout?.gap == 12 && layer("Key").opacity == 0.5)
+            #expect(try layer("Night").variableModes == [theme.id.uuidString: theme.modes[1].id])
+        }
+    }
+
+    /// A shared colour style decides over the paint stored with the layer, unless it was taken off.
+    @Test func colourStylesDecideOverStoredPaints() throws {
+        let none = Self.obj(["guid": Self.obj(["sessionID": .int(4294967295), "localID": .int(4294967295)])])
+        let style = Self.obj(["guid": Self.guid(30)])
+        func override(_ extra: [String: KiwiValue]) -> KiwiValue {
+            Self.obj(["symbolID": Self.guid(10), "symbolOverrides": .array([Self.obj(["guidPath": Self.obj(["guids": .array([Self.guid(11)])])].merging(extra) { $1 })])])
+        }
+        let blue = KiwiValue.array([Self.solid(0, 0, 1)])
+        let r = try Self.build([
+            Self.node(9, "FRAME", parent: 1, name: "Styles"),
+            Self.node(30, "RECTANGLE", parent: 9, name: "Yellow", ["styleType": .enumCase("FILL"), "fillPaints": .array([Self.solid(1, 1, 0)])]),
+            Self.node(10, "SYMBOL", parent: 1, name: "Label"),
+            Self.node(11, "RECTANGLE", parent: 10, name: "Swatch", ["styleIdForFill": style, "fillPaints": blue]),
+            Self.node(20, "INSTANCE", parent: 1, name: "Same", ["symbolData": Self.obj(["symbolID": Self.guid(10)])]),
+            Self.node(21, "INSTANCE", parent: 1, name: "Taken off", ["symbolData": override(["styleIdForFill": none, "fillPaints": blue])]),
+            Self.node(22, "INSTANCE", parent: 1, name: "Own paint", ["symbolData": override(["fillPaints": blue])]),
+        ])
+        for doc in [r.document, Editor(document: r.document).document] {
+            func swatch(_ name: String) -> String? { doc.nodes.values.first { $0.name == name }.flatMap { doc.nodes[$0.childIDs[0]] }?.fills[0].color.hex }
+            #expect(["Label", "Same", "Taken off", "Own paint"].map(swatch) == ["FFFF00", "FFFF00", "0000FF", "0000FF"])
+        }
+    }
+
     /// An instance is filled in from its component, with its overrides, and linked back to it.
     @Test func instancesExpandWithOverridesAndLinkToTheirMain() throws {
         let override = Self.obj(["guidPath": Self.obj(["guids": .array([Self.guid(11)])]),
@@ -252,12 +385,52 @@ struct FigmaImportTests {
         #expect(inst.componentID == main.id)
         let kids = inst.childIDs.compactMap { doc.nodes[$0] }
         #expect(kids.map(\.name) == ["Dot", "Label"])
-        #expect(kids[1].text == "Buy now" && kids[1].overrides == [.text])
+        #expect(kids[1].text == "Buy now" && kids[1].overrides == [.characters])
         #expect(kids[1].textStyle?.weight == 600)
         #expect(!kids[0].isVisible && kids[0].overrides == [.visible])
         #expect(kids.map(\.sourceID) == main.childIDs.map { Optional($0) })
         #expect(kids[1].y == 200, "layers follow the instance's position")
         #expect(doc.nodes[main.childIDs[1]]?.text == "Label", "the main keeps its own text")
+    }
+
+    /// An instance made smaller with the Scale tool: Figma stores its layers' scaled values, and
+    /// they must hold when opening the document syncs the instance with its main.
+    @Test func scaledInstancesKeepTheirProportions() throws {
+        func shadow(_ k: Double) -> KiwiValue {
+            .array([Self.obj(["type": .enumCase("DROP_SHADOW"), "visible": .bool(true), "offset": Self.vec(0, 6 * k), "radius": Self.num(2 * k),
+                              "spread": Self.num(10 * k), "color": Self.obj(["r": Self.num(0), "g": Self.num(0), "b": Self.num(0), "a": Self.num(1)])])])
+        }
+        let white = KiwiValue.array([Self.obj(["type": .enumCase("SOLID"), "color": Self.obj(["r": Self.num(1), "g": Self.num(1), "b": Self.num(1), "a": Self.num(1)])])])
+        let scaled = Self.obj(["guidPath": Self.obj(["guids": .array([Self.guid(11)])]), "size": Self.vec(100, 50),
+                               "cornerRadius": Self.num(11), "strokeWeight": Self.num(2), "effects": shadow(0.5)])
+        let r = try Self.build([
+            Self.node(10, "SYMBOL", parent: 1, name: "Key", size: CGSize(width: 200, height: 100)),
+            Self.node(11, "ROUNDED_RECTANGLE", parent: 10, name: "Base", size: CGSize(width: 200, height: 100),
+                      ["cornerRadius": Self.num(22), "strokeWeight": Self.num(4), "strokePaints": white, "effects": shadow(1)]),
+            Self.node(20, "INSTANCE", parent: 1, pos: "~", name: "Small", size: CGSize(width: 100, height: 50),
+                      transform: CGAffineTransform(translationX: 300, y: 40),
+                      ["symbolData": Self.obj(["symbolID": Self.guid(10), "uniformScaleFactor": Self.num(0.5)]), "derivedSymbolData": .array([scaled])]),
+        ])
+        var doc = r.document
+        let inst = try #require(doc.nodes.values.first { $0.isInstance })
+        #expect(inst.componentScale == 0.5)
+        func check(_ step: Comment) throws {
+            let key = try #require(doc.nodes[inst.childIDs[0]])
+            #expect(key.rect == CGRect(x: 300, y: 40, width: 100, height: 50), step)
+            #expect(key.cornerRadius == 11 && key.strokes[0].width == 2, step)
+            let s = try #require(key.shadows.first)
+            #expect(s.y == 3 && s.spread == 5, step)
+            #expect(key.overrides == nil, step)
+        }
+        try check("imported")
+        Components.sync(&doc)
+        try check("opened")
+        let main = try #require(doc.nodes.values.first { $0.isMainComponent })
+        #expect(doc.nodes[main.childIDs[0]]?.cornerRadius == 22)
+        // A change to the main arrives scaled.
+        doc.nodes[main.childIDs[0]]?.cornerRadius = 40
+        Components.sync(&doc)
+        #expect(doc.nodes[inst.childIDs[0]]?.cornerRadius == 20)
     }
 
     /// Newer files bind text to properties through `parameterConsumptionMap`, which wins over a
@@ -309,6 +482,29 @@ struct FigmaImportTests {
         #expect(saved.path().boundingBoxOfPath == CGRect(x: 2, y: 4, width: 12, height: 12))
         label.text = "B"
         #expect(!saved.matches(label))
+    }
+
+    /// Figma leaves a square where an emoji goes; the emoji is drawn in it, not the square.
+    @Test func emojiInSavedGlyphsAreDrawnAsEmoji() throws {
+        var box = Data()
+        for (op, x, y) in [(1, 0.0, -0.07), (2, 1, -0.07), (2, 1, 0.93), (2, 0, 0.93)] {
+            box.append(UInt8(op))
+            for v in [x, y] { withUnsafeBytes(of: Float(v).bitPattern.littleEndian) { box.append(contentsOf: $0) } }
+        }
+        box.append(0)
+        let glyph = Self.obj(["commandsBlob": .int(0), "position": Self.vec(10, 40), "fontSize": Self.num(40), "emojiCodePoints": .array([.int(128077)])])
+        var r = try Self.build([Self.node(2, "TEXT", parent: 1, name: "Label", [
+            "textData": Self.obj(["characters": .string("👍")]), "fontName": Self.obj(["family": .string("Missing Fixture Family")]),
+            "fillPaints": .array([Self.solid(1, 1, 1)]), "derivedTextData": Self.obj(["glyphs": .array([glyph])]),
+        ])], blobs: [box])
+        FigmaImporter.finish(&r)
+        let label = try #require(Self.named(r, "Label")), saved = try #require(label.importedGlyphs)
+        #expect(saved.glyphs.first?.emoji == "👍" && saved.path().isEmpty && !saved.path(withEmoji: true).isEmpty)
+        #expect(SVGExporter.svg(ids: [label.id], document: r.document).contains(">👍</text>"))
+        let image = NSBitmapImageRep(cgImage: try #require(Exporter.image(ids: [label.id], document: r.document, scale: 1, background: .black)))
+        // Yellow in the middle of the square, not the white of the fill.
+        let c = try #require(image.colorAt(x: 30, y: 27)?.usingColorSpace(.sRGB))
+        #expect(c.redComponent > 0.6 && c.blueComponent < 0.5)
     }
 
     @Test func skewedTransformMovesGradientAlongWithVector() throws {
@@ -467,5 +663,63 @@ extension FigmaImportTests {
         #expect(try prepared.matching(FileWrapper(url: target, options: [])) == nil)
         #expect(throws: (any Error).self) { try PreparedImport(result, writingTo: target) }
         #expect(try Data(contentsOf: path) == changed)
+    }
+
+    /// A vector network blob without regions: (style, x, y) vertices joined in order.
+    static func polyline(_ vertices: [(Int, Double, Double)]) -> Data {
+        var d = Data()
+        func u(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { d.append(contentsOf: $0) } }
+        func f(_ v: Double) { withUnsafeBytes(of: Float(v).bitPattern.littleEndian) { d.append(contentsOf: $0) } }
+        u(vertices.count); u(vertices.count - 1); u(0)
+        for v in vertices { u(v.0); f(v.1); f(v.2) }
+        for i in 1..<vertices.count { u(0); u(i - 1); f(0); f(0); u(i); f(0); f(0) }
+        return d
+    }
+
+    private static func capTable(_ caps: [Int: String]) -> KiwiValue {
+        .array(caps.map { obj(["styleID": .int(Int64($0.key)), "strokeCap": .enumCase($0.value)]) })
+    }
+
+    /// Arrowheads live on the points of the network, so each end can have its own.
+    @Test func arrowheadsComeFromEachEndsCap() throws {
+        let blob = Self.polyline([(0, 0, 0), (1, 100, 0)])
+        let result = try Self.build([
+            Self.node(2, "VECTOR", parent: 1, name: "Arrow", size: CGSize(width: 24, height: 0), [
+                "strokePaints": .array([Self.solid(0, 0, 0)]), "strokeWeight": Self.num(1),
+                "vectorData": Self.obj(["vectorNetworkBlob": .int(0), "normalizedSize": Self.vec(100, 0),
+                                        "styleOverrideTable": Self.capTable([1: "ARROW_LINES"])])]),
+            Self.node(3, "LINE", parent: 1, name: "Line", size: CGSize(width: 24, height: 0),
+                      ["strokePaints": .array([Self.solid(0, 0, 0)]), "strokeCap": .enumCase("ARROW_EQUILATERAL")]),
+        ], blobs: [blob])
+        let arrow = try #require(Self.named(result, "Arrow"))
+        #expect(arrow.startMarker == .none && arrow.endMarker == .lineArrow && arrow.strokes[0].cap == .butt)
+        let line = try #require(Self.named(result, "Line"))
+        #expect(line.startMarker == .triangle && line.endMarker == .triangle)
+        // The arms of a 1 pt arrow, as in the outline Figma saves next to it.
+        let box = try #require(ShapeGeometry.marker(.lineArrow, tip: CGPoint(x: 24, y: 0), from: .zero, strokeWidth: 1)).path.boundingBoxOfPath
+        #expect(abs(box.minX - 20.82) < 0.01 && abs(box.maxY - 3.18) < 0.01)
+    }
+
+    /// A connector's line sits in a frame Figma generates, geometry and look in separate lists.
+    @Test func connectorsBecomeEditablePaths() throws {
+        let blob = Self.polyline([(1, 0, 0), (0, 56, 0), (0, 56, 160), (2, 112, 160)])
+        let path = Self.obj(["guids": .array([Self.guid(70)])])
+        let result = try Self.build([
+            Self.node(2, "CONNECTOR", parent: 1, name: "Connector", size: CGSize(width: 112, height: 160),
+                      transform: CGAffineTransform(translationX: 184, y: 160), [
+                "strokeWeight": Self.num(0),
+                "derivedImmutableFrameData": Self.obj(["overrides": .array([Self.obj([
+                    "guidPath": path, "size": Self.vec(112, 160), "transform": Self.matrix(.identity),
+                    "vectorData": Self.obj(["vectorNetworkBlob": .int(0), "normalizedSize": Self.vec(112, 160),
+                                            "styleOverrideTable": Self.capTable([1: "ROUND", 2: "ARROW_LINES"])])])])]),
+                "nodeGenerationData": Self.obj(["overrides": .array([Self.obj([
+                    "guidPath": path, "cornerRadius": Self.num(24), "strokeWeight": Self.num(2),
+                    "strokePaints": .array([Self.solid(0, 0.5, 1)])])])])]),
+        ], blobs: [blob])
+        let n = try #require(Self.named(result, "Connector"))
+        #expect(n.kind == .path && n.rect == CGRect(x: 184, y: 160, width: 112, height: 160))
+        #expect(n.path?.points.count == 4 && n.cornerRadius == 24)
+        #expect(n.strokes.first?.width == 2 && n.strokes.first?.cap == .round)
+        #expect(n.startMarker == .none && n.endMarker == .lineArrow && result.notes.isEmpty)
     }
 }

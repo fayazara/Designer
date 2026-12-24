@@ -141,8 +141,10 @@ struct DesignerCommands: Commands {
                     .disabled(!(editor?.canAddVariant ?? false))
                 Button("Go to Main Component") { editor?.goToMainComponent() }
                     .disabled(!(editor?.canDetachInstance ?? false))
-                Button("Reset All Overrides") { editor?.resetAllOverrides() }
-                    .disabled(!(editor?.canDetachInstance ?? false))
+                Menu("Reset") { if let editor { ResetMenuItems(editor: editor) } }
+                    .disabled(!(editor?.selectionHasOverrides ?? false))
+                Button("Push Changes to Main Component") { editor?.pushOverrides() }
+                    .disabled(!(editor?.canPushOverrides ?? false))
                 Button("Detach Instance") { editor?.detachInstance() }
                     .keyboardShortcut("b", modifiers: [.option, .command])
                     .disabled(!(editor?.canDetachInstance ?? false))

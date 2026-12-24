@@ -83,7 +83,7 @@ struct ComponentTests {
         f.editor.update([i.text], key: "", name: "Text") { $0.text = "Custom" }
         f.editor.update([i.text], key: "", name: "Hide") { $0.isVisible = false }
         #expect(f.doc.nodes[i.rect]!.overrides == [.fills])
-        #expect(Set(f.doc.nodes[i.text]!.overrides ?? []) == [.text, .visible])
+        #expect(f.doc.nodes[i.text]!.overrides == [.characters, .visible])
         // Change the main: untouched properties follow, overridden ones stay.
         f.editor.update([f.rect], key: "", name: "Main") { $0.fills = [Paint(.black)]; $0.cornerRadius = 6 }
         f.editor.update([f.text], key: "", name: "Main") { $0.text = "Changed"; $0.name = "Title" }
@@ -98,7 +98,7 @@ struct ComponentTests {
         let f = Fixture()
         let i = f.instance()
         f.editor.update([i.rect], key: "", name: "S") { $0.strokes = [Stroke()]; $0.shadows = [Shadow()] }
-        #expect(Set(f.doc.nodes[i.rect]!.overrides ?? []) == [.strokes, .effects])
+        #expect(f.doc.nodes[i.rect]!.overrides == [.strokePaints, .effects])
         f.editor.update([f.rect], key: "", name: "M") { $0.strokes = []; $0.shadows = [] }
         #expect(f.doc.nodes[i.rect]!.strokes.count == 1)
         #expect(f.doc.nodes[i.rect]!.shadows.count == 1)

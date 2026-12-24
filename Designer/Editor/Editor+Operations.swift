@@ -163,10 +163,10 @@ extension Editor {
             } else {
                 let c = n.center
                 let nc = CGPoint(x: new.minX + (c.x - old.minX) * sx, y: new.minY + (c.y - old.minY) * sy)
-                // Rotated children scale along their own axes as an approximation.
+                // Rotated children scale along their own axes, by as much as each axis stretches.
                 let rot = radians(n.rotation)
-                let lsx = abs(cos(rot)) * sx + abs(sin(rot)) * sy
-                let lsy = abs(sin(rot)) * sx + abs(cos(rot)) * sy
+                let lsx = hypot(cos(rot) * sx, sin(rot) * sy)
+                let lsy = hypot(sin(rot) * sx, cos(rot) * sy)
                 let w = n.width * lsx, h = n.height * lsy
                 if n.isPathBased, var path = n.path {
                     let psx = n.width > 0.0001 ? w / n.width : 1, psy = n.height > 0.0001 ? h / n.height : 1
@@ -232,49 +232,14 @@ extension Editor {
         func apply(_ id: UUID) {
             guard var n = doc.nodes[id] else { return }
             let c = n.center
-            n.width = max(n.width * k, 0.01)
-            n.height = max(n.height * k, 0.01)
+            n.scaleUniformly(by: k)
             n.setCenter(anchor + (c - anchor) * k)
-            if n.isPathBased, var path = n.path {
-                path.points = path.points.map {
-                    var q = $0.scaled(sx: k, sy: k)
-                    q.cornerRadius = q.cornerRadius.map { $0 * k }
-                    return q
-                }
-                n.path = path
-            }
-            n.cornerRadius *= k
-            n.cornerRadii = n.cornerRadii?.scaled(by: k)
-            n.strokeSides = n.strokeSides?.scaled(by: k)
-            n.autoLayout = n.autoLayout?.scaled(by: k)
-            n.layoutSizing = n.layoutSizing?.scaled(by: k)
-            n.layoutGrids = n.layoutGrids?.map { $0.scaled(by: k) }
-            for i in n.strokes.indices {
-                n.strokes[i].width *= k
-                n.strokes[i].dash *= k
-            }
-            for i in n.shadows.indices {
-                n.shadows[i].x *= k
-                n.shadows[i].y *= k
-                n.shadows[i].blur *= k
-            }
-            n.layerBlur = n.layerBlur?.scaled(by: k)
-            n.backgroundBlur = n.backgroundBlur?.scaled(by: k)
-            n.surfaceEffects = n.surfaceEffects?.scaled(by: k)
-            // Scaled values no longer match a shared style, so the layer lets go of it.
-            if k != 1 { n.effectStyleID = nil; n.textStyleID = nil }
-            if n.kind == .text, var style = n.textStyle {
-                style.fontSize *= k
-                style.letterSpacing *= k
-                style.paragraphSpacing = style.paragraphSpacing.map { $0 * k }
-                style.paragraphIndent = style.paragraphIndent.map { $0 * k }
-                n.textStyle = style
-                n.scaleTextRuns(by: k)
-                TextLayout.fit(&n)
-            }
+            if n.kind == .text { TextLayout.fit(&n) }
+            // Syncing takes the main's values again, scaled by this.
+            if n.isInstance { n.scaleInstance(by: k) }
             if n.kind == .group { groups.append(id) }
             doc.nodes[id] = n
-            if !n.isInstance { for child in n.childIDs { apply(child) } }
+            for child in n.childIDs { apply(child) }
         }
         for id in ids { apply(id) }
         for g in groups.reversed() { doc.fitGroup(g) }

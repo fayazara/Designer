@@ -137,7 +137,8 @@ struct VariantTests {
         #expect(i.layer(f.aLabel) == nil)
         let newLabel = i.layer(f.bLabel)!, newBg = i.layer(f.bBg)!, newIcon = i.layer(f.bIcon)!
         #expect(f.doc.nodes[newLabel]!.text == "Mine")
-        #expect(f.doc.nodes[newBg]!.fills == [Paint(RGBA(hex: "FFFF00")!)] || f.doc.nodes[newBg]!.fills.first?.color == RGBA(hex: "FFFF00")!)
+        // The variants' backgrounds had different fills to begin with, so the change doesn't carry over.
+        #expect(f.doc.nodes[newBg]!.fills == f.doc.nodes[f.bBg]!.fills && !f.doc.nodes[newBg]!.hasOverrides)
         #expect(f.doc.nodes[newIcon]!.isVisible == false)
         #expect(f.doc.nodes[newLabel]!.x == 20 + 0 && f.doc.nodes[newLabel]!.y == 420)
         #expect(f.doc.nodes[i.root]!.childIDs.count == 3)

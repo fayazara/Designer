@@ -26,6 +26,7 @@ enum AgentCommands {
         ("add_variant", { $0.addVariant() }),
         ("detach_instance", { $0.detachInstance() }),
         ("reset_overrides", { $0.resetAllOverrides() }),
+        ("push_overrides", { $0.pushOverrides() }),
         ("go_to_main_component", { $0.goToMainComponent() }),
         // Arrange
         ("bring_to_front", { $0.arrange(.front) }),

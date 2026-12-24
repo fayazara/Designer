@@ -113,7 +113,7 @@ nonisolated enum SimilarLayers {
     // MARK: Changes
 
     /// Never carried over: identity, and what tells the repetitions apart.
-    private static let personal: Set<String> = ["id", "name", "parentID", "childIDs", "x", "y", "width", "height", "sourceID", "overrides", "syncedMainSize",
+    private static let personal: Set<String> = ["id", "name", "parentID", "childIDs", "x", "y", "width", "height", "sourceID", "overrides", "syncedMainSize", "componentScale",
                                                 "importedGlyphs", "variationOf", "interactions", "flowStart", "componentID", "isComponent", "path"]
 
     /// A layer's properties without the ids of its paints and effects.

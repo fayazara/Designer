@@ -280,9 +280,9 @@ nonisolated struct AgentChecks {
         if known == nil {
             known = doc.styles.colors.map { ($0.id, $0.name, $0.color, false) }
             for v in doc.variables.variables where v.kind == .color {
-                guard let c = doc.variables.collection(v.collectionID), let m = c.modes.first, let color = v.value(in: m.id, of: c)?.color else { continue }
+                guard let c = doc.variables.collection(v.collectionID), let m = c.modes.first, let color = doc.variables.value(of: v, in: m.id)?.color else { continue }
                 // White on a coloured button isn't "Surface": it must stay white when Surface turns dark.
-                if color == .white || color == .black, c.modes.contains(where: { v.value(in: $0.id, of: c)?.color != color }) { continue }
+                if color == .white || color == .black, c.modes.contains(where: { doc.variables.value(of: v, in: $0.id)?.color != color }) { continue }
                 known!.append((v.id, v.name, color, true))
             }
         }

@@ -37,4 +37,42 @@ struct ScaleTests {
         #expect(m.path!.points[0].outC == CGPoint(x: 15, y: 5))
         #expect(m.path!.points[1].p == CGPoint(x: 50, y: 25))
     }
+
+    /// Scaling an instance scales what it takes from its main, without overriding any of it.
+    @Test func scaledInstancesStayScaledAndLinked() throws {
+        var doc = DesignDocument()
+        var main = Node(kind: .frame, name: "Key", rect: CGRect(x: 0, y: 0, width: 200, height: 100))
+        main.isComponent = true
+        doc.insert(main, parent: nil, pageIndex: 0)
+        var base = Node(kind: .rectangle, name: "Base", rect: CGRect(x: 20, y: 10, width: 160, height: 80))
+        base.cornerRadius = 22
+        base.strokes = [Stroke(width: 4)]
+        base.shadows = [Shadow(x: 0, y: 6, blur: 2, spread: 10)]
+        doc.insert(base, parent: main.id, pageIndex: 0)
+        let made = try #require(Components.makeInstance(of: main.id, in: doc))
+        for n in made.nodes { doc.nodes[n.id] = n }
+        doc.pages[0].rootIDs.append(made.root)
+
+        let editor = Editor(document: doc)
+        editor.selection = [made.root]
+        editor.scaleAnchor = .zero
+        editor.scaleSelection(by: 0.5)
+        func layer() throws -> Node { try #require(editor.document.nodes[editor.document.nodes[made.root]?.childIDs.first ?? UUID()]) }
+        var kid = try layer()
+        #expect(editor.document.nodes[made.root]?.rect == CGRect(x: 0, y: 0, width: 100, height: 50))
+        #expect(kid.rect == CGRect(x: 10, y: 5, width: 80, height: 40))
+        #expect(kid.cornerRadius == 11 && kid.strokes[0].width == 2)
+        #expect(kid.shadows[0].y == 3 && kid.shadows[0].spread == 5)
+        #expect(!kid.hasOverrides && editor.document.nodes[made.root]?.hasOverrides == false)
+
+        editor.selection = [base.id]
+        editor.updateSelection(key: "radius", name: "Corner Radius") { $0.cornerRadius = 30 }
+        #expect(try layer().cornerRadius == 15)
+
+        editor.selection = [made.root]
+        editor.scaleSelection(by: 2)
+        kid = try layer()
+        #expect(kid.cornerRadius == 30 && kid.rect == CGRect(x: 20, y: 10, width: 160, height: 80))
+        #expect(editor.document.nodes[made.root]?.componentScale == nil)
+    }
 }

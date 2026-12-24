@@ -140,7 +140,7 @@ nonisolated enum GradientMath {
     /// The colour a paint shows at a local point (for angular and diamond fills; linear and
     /// radial use the same maths).
     static func color(of paint: Paint, atLocal point: CGPoint, size: CGSize) -> RGBA {
-        color(paint.gradientStops, at: parameter(of: paint, atLocal: point, size: size))
+        color(paint.ringStops, at: parameter(of: paint, atLocal: point, size: size))
     }
 
     // MARK: Handle editing
@@ -197,6 +197,20 @@ nonisolated extension Paint {
     /// The paint's stops, sorted by position (the two defaults when it has fewer than two).
     var sortedStops: [GradientStop] { gradientStops.sorted { $0.position < $1.position } }
 
+    /// The sorted stops with the ends of the ramp filled in. An angular ramp is a closed ring, so
+    /// the last stop blends on into the first across the seam, as in Figma; unless stops sit at
+    /// both 0 and 1, the seam needs a colour of its own. Other kinds stay flat past their ends.
+    var ringStops: [GradientStop] {
+        let s = sortedStops
+        guard kind == .angular, let first = s.first, let last = s.last else { return s }
+        let before = 1 - last.position, gap = before + first.position
+        guard gap > 1e-9 else { return s }
+        let f = before / gap, a = last.color, b = first.color
+        let seam = RGBA(a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, a.a + (b.a - a.a) * f)
+        return (first.position > 0 ? [GradientStop(position: 0, color: seam)] : []) + s
+            + (last.position < 1 ? [GradientStop(position: 1, color: seam)] : [])
+    }
+
     /// Writes edited stops back in order.
     mutating func setStops(_ new: [GradientStop]) {
         stops = new.sorted { $0.position < $1.position }
@@ -208,7 +222,7 @@ nonisolated extension Paint {
     mutating func addStop(at position: Double) -> Int {
         var s = sortedStops
         let p = min(max(position, 0), 1)
-        let new = GradientStop(position: p, color: GradientMath.color(s, at: p))
+        let new = GradientStop(position: p, color: GradientMath.color(ringStops, at: p))
         let index = s.firstIndex { $0.position > p } ?? s.count
         s.insert(new, at: index)
         stops = s

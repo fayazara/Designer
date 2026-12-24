@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 
 nonisolated enum NodeKind: String, Codable, CaseIterable, Sendable {
@@ -115,6 +116,17 @@ nonisolated struct Paint: Codable, Equatable, Identifiable, Sendable {
 
     init(_ color: RGBA) { self.color = color }
 
+    /// The lowest and highest opacity the paint can show; a picture's own pixels aren't looked at.
+    var opacityRange: ClosedRange<Double> {
+        switch kind {
+        case .solid: return color.a...color.a
+        case .image: return (imageOpacity ?? 1)...(imageOpacity ?? 1)
+        default:
+            let a = gradientStops.map(\.color.a)
+            return (a.min() ?? 1)...(a.max() ?? 1)
+        }
+    }
+
     var gradientStops: [GradientStop] {
         stops.count >= 2 ? stops : [GradientStop(position: 0, color: color), GradientStop(position: 1, color: color.withAlpha(0))]
     }
@@ -197,6 +209,9 @@ nonisolated struct Shadow: Codable, Equatable, Identifiable, Sendable {
     var spread: Double?
     /// How the shadow composites with what lies beneath it; nil is normal.
     var blendMode: BlendMode?
+    /// A drop shadow that also shows through the layer's see-through parts; by default it is cut
+    /// out there. Optional so older documents still decode.
+    var showsBehind: Bool?
 
     /// The outline that casts this shadow: the layer's shape grown by the spread for a drop
     /// shadow, shrunk by it for an inner one (whose shadow is cast by everything outside).
@@ -209,8 +224,9 @@ nonisolated struct Shadow: Codable, Equatable, Identifiable, Sendable {
 }
 
 nonisolated enum Marker: String, Codable, CaseIterable, Sendable {
-    case none, arrow, triangle, circle
-    var title: String { rawValue.capitalized }
+    /// `lineArrow` is Figma's: two arms at 45° that scale with the stroke, however thin.
+    case none, arrow, lineArrow, triangle, circle
+    var title: String { self == .lineArrow ? "Line Arrow" : rawValue.capitalized }
 }
 
 nonisolated enum BlendMode: String, Codable, CaseIterable, Sendable {
@@ -554,8 +570,11 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var isComponent: Bool?
     var componentID: UUID?
     var sourceID: UUID?
-    var overrides: [OverrideKey]?
+    var overrides: OverrideSet?
     var syncedMainSize: CGSize?
+    /// How much an instance was scaled as a whole (the Scale tool), beyond being resized: what it
+    /// takes from its main has its corner radii, strokes, effects and type scaled by this. nil is 1.
+    var componentScale: Double?
     /// Variants and properties (see ComponentVariants.swift). `isComponentSet` marks the frame that
     /// holds variants; `variantProperties` (on the set) orders the property names and
     /// `variantValues` (on each variant) holds its value for each. `componentProps` defines the
@@ -629,6 +648,34 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var hasVisibleFill: Bool { fills.contains { $0.isEnabled } }
     var hasVisibleStroke: Bool { strokes.contains { $0.isEnabled && $0.width > 0 } }
 
+    /// A fill that puts something on the page: one at 0% opacity doesn't.
+    var hasPaintedFill: Bool { fills.contains { $0.isEnabled && $0.opacityRange.upperBound > 0 } }
+    /// The fills hide everything beneath the layer's shape.
+    var hasOpaqueFill: Bool { fills.contains { $0.isEnabled && $0.opacityRange.lowerBound >= 0.999 && $0.kind != .image } }
+
+    /// Whether shadows are cast by what the layer paints instead of its own outline. A group has
+    /// no outline, and a frame or shape without a fill is see-through, so its outline casts
+    /// nothing (as in Figma), only its strokes and children do.
+    var shadowsFollowContent: Bool {
+        switch kind {
+        case .group where !isBoolean: return true
+        case .text, .image, .line, .arrow: return false
+        case .path where !(path?.closed ?? false): return false
+        default: return !hasPaintedFill
+        }
+    }
+
+    /// A see-through line with arrowheads as an opaque one plus the opacity to draw it at, so the
+    /// heads don't show darker where they overlap the line.
+    var flattenedArrow: (node: Node, opacity: Double)? {
+        guard isPathBased, startMarker != .none || endMarker != .none, !hasPaintedFill,
+              let i = strokes.firstIndex(where: \.isEnabled), strokes[i].color.a < 1, strokes[i].paint == nil,
+              strokes.filter(\.isEnabled).count == 1 else { return nil }
+        var n = self
+        n.strokes[i].color.a = 1
+        return (n, strokes[i].color.a)
+    }
+
     // Transform the offset as a vector, ignoring the layer's translation.
     func pageOffset(for shadow: Shadow) -> CGSize {
         CGSize(width: shadow.x, height: shadow.y).applying(transform)
@@ -668,6 +715,8 @@ nonisolated struct ImportedGlyphs: Codable, Equatable, Sendable {
         var index: Int
         var origin: CGPoint
         var size: Double
+        /// An emoji: its outline is only the box it goes in. Optional so older documents decode.
+        var emoji: String?
     }
     var text: String
     var style: TextStyle
@@ -679,16 +728,38 @@ nonisolated struct ImportedGlyphs: Codable, Equatable, Sendable {
         node.text == text && node.textStyle == style && node.textRuns == nil && node.rect.size == size
     }
 
-    func path() -> CGPath {
+    /// The outlines; an emoji's box only when nothing else will draw it.
+    func path(withEmoji: Bool = false) -> CGPath {
         let paths = commands.map { data in
             FigGeometry.path(FigGeometry.contours(commands: data), evenOdd: false).map { ShapeGeometry.vector($0) }
         }
         let result = CGMutablePath()
         for g in glyphs {
-            guard paths.indices.contains(g.index), let path = paths[g.index] else { continue }
+            guard withEmoji || g.emoji == nil, paths.indices.contains(g.index), let path = paths[g.index] else { continue }
             let t = CGAffineTransform(translationX: g.origin.x, y: g.origin.y).scaledBy(x: g.size, y: -g.size)
             result.addPath(path, transform: t)
         }
         return result
+    }
+
+    struct Emoji { var text: String; var fontSize: Double; var baseline: CGPoint }
+
+    /// The emoji, sized to fill the square Figma leaves for each and with their baselines.
+    var emoji: [Emoji] {
+        glyphs.compactMap { g in
+            guard let text = g.emoji else { return nil }
+            func bounds(_ size: Double) -> CGRect { CTLineGetBoundsWithOptions(Self.line(text, size), .useGlyphPathBounds) }
+            let unit = bounds(100)
+            guard unit.width > 0, unit.height > 0 else { return nil }
+            let k = g.size / max(unit.width, unit.height)
+            // The square runs from just below the baseline to just under a full size above it.
+            let box = CGRect(x: g.origin.x, y: g.origin.y - 0.93 * g.size, width: g.size, height: g.size)
+            return Emoji(text: text, fontSize: 100 * k, baseline: CGPoint(x: box.midX - unit.midX * k, y: box.midY + unit.midY * k))
+        }
+    }
+
+    static func line(_ emoji: String, _ size: Double) -> CTLine {
+        let font = CTFontCreateWithName("AppleColorEmoji" as CFString, size, nil)
+        return CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, emoji as CFString, [kCTFontAttributeName: font] as CFDictionary))
     }
 }
