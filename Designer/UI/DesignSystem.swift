@@ -59,6 +59,16 @@ enum DS {
             ? NSColor(white: 1, alpha: 0.09)
             : NSColor(srgbRed: 0.929, green: 0.929, blue: 0.937, alpha: 1)
     })
+    /// The clear, lightly tinted glass of the dock's active tool. Accent on a faint tint reads
+    /// well on light glass but disappears on dark glass, so dark mode has a stronger tint with
+    /// white on it.
+    static func bead(_ scheme: ColorScheme) -> Glass { .clear.tint(Color.accentColor.opacity(scheme == .dark ? 0.62 : beadTint)) }
+    private static let beadTint = 0.14
+    /// The same glass for something larger, like a message, with `accentInk` on it. The tint stays
+    /// faint in dark mode too, where the bead's would make a solid blue slab.
+    static var accentGlass: Glass { .clear.tint(Color.accentColor.opacity(beadTint)) }
+    static func accentInk(_ scheme: ColorScheme) -> Color { scheme == .dark ? .accentColor.mix(with: .white, by: 0.2) : .accentColor }
+    static func onBead(_ scheme: ColorScheme) -> Color { scheme == .dark ? .white : .accentColor }
     static var fieldStroke: Color { Color.primary.opacity(0.10) }
     static var hairline: Color { Color(nsColor: .separatorColor).opacity(0.55) }
     static var hoverFill: Color { Color(nsColor: .labelColor).opacity(0.06) }

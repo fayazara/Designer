@@ -54,10 +54,10 @@ struct AgentPill: View {
     private func review(_ draft: AgentDraft, named: Bool, count: Int) -> some View {
         Button { editor.reviewingDraft = draft } label: {
             Text(!named ? "Review" : count > 1 ? "Review \(count) drafts" : "Review draft").font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(scheme == .dark ? Color.white : .accentColor)
+                .foregroundStyle(DS.onBead(scheme))
                 .padding(.horizontal, 14).frame(height: 28)
                 // The same tinted bead as the dock's active tool.
-                .glassEffect(.clear.tint(Color.accentColor.opacity(scheme == .dark ? 0.62 : 0.14)).interactive(), in: .capsule)
+                .glassEffect(DS.bead(scheme).interactive(), in: .capsule)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain).fixedSize()

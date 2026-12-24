@@ -1622,6 +1622,6 @@ private struct ExportSection: View {
             let settings = n.exports.isEmpty ? [ExportSetting()] : n.exports
             for s in settings { jobs.append(Exporter.Job(ids: [n.id], node: n, setting: s)) }
         }
-        Exporter.run(jobs, document: editor.document, window: NSApp.keyWindow)
+        Exporter.run(jobs, document: editor.document, editor: editor, window: NSApp.keyWindow)
     }
 }

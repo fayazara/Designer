@@ -223,10 +223,10 @@ struct ExportSheet: View {
 
     private func export() {
         let setting = self.setting
-        let doc = editor.document
+        let doc = editor.document, editor = editor
         let jobs = files.map { Exporter.Job(ids: $0, node: node(for: $0), setting: setting) }
         dismiss()
-        DispatchQueue.main.async { Exporter.run(jobs, document: doc, window: NSApp.keyWindow) }
+        DispatchQueue.main.async { Exporter.run(jobs, document: doc, editor: editor, window: NSApp.keyWindow) }
     }
 
     private struct RenderKey: Equatable {

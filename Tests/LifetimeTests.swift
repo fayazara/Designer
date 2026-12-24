@@ -186,4 +186,37 @@ struct ScrollTargetTests {
         }
         #expect(Prototype.scrollTargets(in: doc, pageIndex: 0) == [ids[.vertical]!])
     }
+
+    /// An export says that it is going on, if it takes a while, and where the files are at the end.
+    @MainActor @Test func exportsTellHowTheyGo() async throws {
+        var doc = DesignDocument()
+        var n = Node(kind: .rectangle, name: "Card", rect: CGRect(x: 0, y: 0, width: 600, height: 600))
+        n.fills = [Paint(.black)]
+        doc.insert(n, parent: nil, pageIndex: 0)
+        let editor = Editor(document: doc)
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let job = Exporter.Job(ids: [n.id], node: n, setting: ExportSetting(scale: 4, format: .png))
+        let files = (1...4).map { (job: job, url: folder.appending(path: "Card \($0).png")) }
+
+        let export = Task { try await Exporter.export(files, document: editor.document, editor: editor, noticeAfter: 0) }
+        for _ in 0..<2000 where editor.notice == nil { try await Task.sleep(for: .milliseconds(1)) }
+        let going = try #require(editor.notice)
+        #expect(going.isProgress && going.message == "Exporting 4 files…")
+        try await export.value
+        let done = try #require(editor.notice)
+        #expect(!done.isProgress && done.message == "Exported 4 files" && done.files == files.map(\.url) && done.id == going.id)
+
+        editor.dismissNotice()
+        try await Exporter.export([files[0]], document: editor.document, editor: editor, noticeAfter: 60)
+        #expect(editor.notice?.message == "Exported Card 1.png" && editor.notice?.detail != nil)
+
+        let empty = Exporter.Job(ids: [], node: nil, setting: job.setting)
+        editor.dismissNotice()
+        await #expect(throws: (any Error).self) {
+            try await Exporter.export([(empty, folder.appending(path: "Empty.png"))], document: editor.document, editor: editor, noticeAfter: 0)
+        }
+        #expect(editor.notice == nil, "the alert says what went wrong")
+    }
 }

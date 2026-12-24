@@ -1,12 +1,14 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// A small, non-modal message over the canvas: what an import left out, a paste hint.
+/// A small, non-modal message over the canvas: what an import left out, a paste hint, a finished export.
 struct EditorNotice: Identifiable, Equatable {
-    let id = UUID()
+    var id = UUID()
     var message: String
     var detail: String?
-    /// An import still running (shown with a spinner, not dismissed on a timer).
+    /// Files it is about, to show in the Finder.
+    var files: [URL] = []
+    /// An import or export still running (shown with a spinner, not dismissed on a timer).
     var isProgress = false
 }
 
@@ -21,16 +23,20 @@ enum ImportPlacement {
 extension Editor {
     // MARK: Notices
 
-    func showNotice(_ message: String, detail: String? = nil, isProgress: Bool = false, duration: TimeInterval = 6) {
+    @discardableResult
+    func showNotice(_ message: String, detail: String? = nil, files: [URL] = [], isProgress: Bool = false, duration: TimeInterval = 6) -> UUID {
         noticeTask?.cancel()
-        let n = EditorNotice(message: message, detail: detail, isProgress: isProgress)
+        var n = EditorNotice(message: message, detail: detail, files: files, isProgress: isProgress)
+        // What was going on is done: the same notice says so.
+        if let last = notice, last.isProgress { n.id = last.id }
         notice = n
-        guard !isProgress else { return }
+        guard !isProgress else { return n.id }
         noticeTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled, let self, self.notice?.id == n.id else { return }
             self.notice = nil
         }
+        return n.id
     }
 
     func dismissNotice() {

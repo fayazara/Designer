@@ -137,10 +137,12 @@ nonisolated enum Exporter {
     }
 
     /// Draws each job and writes it to its place; throws after trying them all if any failed.
-    static func write(_ jobs: [(job: Job, url: URL)], document doc: DesignDocument) throws {
+    /// `progress` hears how many are done, on whichever thread draws them.
+    static func write(_ jobs: [(job: Job, url: URL)], document doc: DesignDocument, progress: (Int) -> Void = { _ in }) throws {
         var failed: [String] = []
         var reason: String?
-        for (job, url) in jobs {
+        for (i, (job, url)) in jobs.enumerated() {
+            defer { progress(i + 1) }
             do {
                 guard let data = data(ids: job.ids, document: doc, format: job.setting.format, scale: job.setting.scale) else {
                     failed.append(url.lastPathComponent)
@@ -156,15 +158,46 @@ nonisolated enum Exporter {
         if !failed.isEmpty { throw Failure(names: failed, reason: reason) }
     }
 
-    /// Exports each node with each of its settings. One file → save panel; many → folder.
-    /// Drawing and writing happen in the background, so the canvas stays usable meanwhile.
+    /// Writes the files in the background. The notice waits a moment: most exports are done
+    /// before anyone could read that they are going on.
     @MainActor
-    static func run(_ jobs: [Job], document doc: DesignDocument, window: NSWindow?) {
+    static func export(_ files: [(job: Job, url: URL)], document doc: DesignDocument, editor: Editor, noticeAfter delay: Double = 0.25) async throws {
+        let title = files.count == 1 ? files[0].url.lastPathComponent : "\(files.count) files"
+        let (steps, step) = AsyncStream.makeStream(of: Int.self)
+        let waiting = Task { [weak editor] () -> UUID? in
+            try await Task.sleep(for: .seconds(delay))
+            let id = editor?.showNotice("Exporting \(title)…", isProgress: true)
+            guard files.count > 1, let id else { return id }
+            for await done in steps where done < files.count {
+                // Something else may have been said since.
+                if editor?.notice?.id == id { editor?.notice?.detail = "\(done) of \(files.count) done" }
+            }
+            return id
+        }
+        let result = await Task.detached(priority: .userInitiated) {
+            Result { try write(files, document: doc) { step.yield($0) } }
+        }.value
+        step.finish()
+        waiting.cancel()
+        let shown = try? await waiting.value
+        do { try result.get() } catch {
+            if let shown, editor.notice?.id == shown { editor.dismissNotice() }
+            throw error
+        }
+        let bytes = files.reduce(0) { $0 + ((try? $1.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+        editor.showNotice("Exported \(title)", detail: Int64(bytes).formatted(.byteCount(style: .file)), files: files.map(\.url))
+    }
+
+    /// Exports each node with each of its settings. One file → save panel; many → folder.
+    /// Drawing and writing happen in the background, so the canvas stays usable meanwhile, and
+    /// a notice over it tells how it goes.
+    @MainActor
+    static func run(_ jobs: [Job], document doc: DesignDocument, editor: Editor, window: NSWindow?) {
         guard !jobs.isEmpty else { return }
         func start(_ files: [(job: Job, url: URL)]) {
             Task {
                 do {
-                    try await Task.detached(priority: .userInitiated) { try write(files, document: doc) }.value
+                    try await export(files, document: doc, editor: editor)
                 } catch {
                     if let window, window.isVisible { _ = await NSAlert(error: error).beginSheetModal(for: window) } else { NSApp.presentError(error) }
                 }
