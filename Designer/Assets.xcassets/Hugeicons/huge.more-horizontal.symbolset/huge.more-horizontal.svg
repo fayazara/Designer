@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="3300" height="2200">
+ <!--glyph: "", point size: 100.0, template writer version: "101". Icon from Hugeicons (MIT), https://hugeicons.com -->
+ <g id="Notes">
+  <rect height="2200" id="artboard" style="fill:white;opacity:1" width="3300" x="0" y="0"/>
+ </g>
+ <g id="Guides">
+  <g id="H-reference" style="fill:#27AAE1;stroke:none;" transform="matrix(1 0 0 1 339 696)"></g>
+  <line id="Baseline-S" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="696" y2="696"/>
+  <line id="Capline-S" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="625.541" y2="625.541"/>
+  <g id="H-reference" style="fill:#27AAE1;stroke:none;" transform="matrix(1 0 0 1 339 1126)"></g>
+  <line id="Baseline-M" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="1126" y2="1126"/>
+  <line id="Capline-M" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="1055.54" y2="1055.54"/>
+  <g id="H-reference" style="fill:#27AAE1;stroke:none;" transform="matrix(1 0 0 1 339 1556)"></g>
+  <line id="Baseline-L" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="1556" y2="1556"/>
+  <line id="Capline-L" style="fill:none;stroke:#27AAE1;opacity:1;stroke-width:0.5;" x1="263" x2="3036" y1="1485.54" y2="1485.54"/>
+  <line id="left-margin-Regular-S" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1401.84" x2="1401.84" y1="600.79" y2="720.12"/>
+  <line id="right-margin-Regular-S" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1488.283" x2="1488.283" y1="600.79" y2="720.12"/>
+  <line id="left-margin-Regular-M" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1401.84" x2="1401.84" y1="1030.79" y2="1150.12"/>
+  <line id="right-margin-Regular-M" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1512.24" x2="1512.24" y1="1030.79" y2="1150.12"/>
+  <line id="left-margin-Regular-L" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1401.84" x2="1401.84" y1="1460.79" y2="1580.12"/>
+  <line id="right-margin-Regular-L" style="fill:none;stroke:#00AEEF;stroke-width:0.5;opacity:1.0;" x1="1544.256" x2="1544.256" y1="1460.79" y2="1580.12"/>
+ </g>
+ <g id="Symbols">
+  <g id="Regular-S" transform="matrix(1 0 0 1 1401.84 696)">
+   <path d="M28.364 -33.429C28.364 -29.699 25.361 -26.675 21.611 -26.675C17.889 -26.675 14.857 -29.707 14.857 -33.429C14.857 -37.15 17.889 -40.182 21.611 -40.182C25.361 -40.182 28.364 -37.158 28.364 -33.429ZM71.586 -33.429C71.586 -29.699 68.582 -26.675 64.832 -26.675C61.111 -26.675 58.079 -29.707 58.079 -33.429C58.079 -37.15 61.111 -40.182 64.832 -40.182C68.582 -40.182 71.586 -37.158 71.586 -33.429ZM49.975 -33.429C49.975 -29.699 46.972 -26.675 43.222 -26.675C39.5 -26.675 36.468 -29.707 36.468 -33.429C36.468 -37.15 39.5 -40.182 43.222 -40.182C46.972 -40.182 49.975 -37.158 49.975 -33.429Z"/>
+  </g>
+  <g id="Regular-M" transform="matrix(1 0 0 1 1401.84 1126)">
+   <path d="M36.225 -32.929C36.225 -28.167 32.389 -24.304 27.6 -24.305C22.847 -24.304 18.975 -28.177 18.975 -32.929C18.975 -37.682 22.847 -41.554 27.6 -41.555C32.389 -41.554 36.225 -37.692 36.225 -32.929ZM91.425 -32.929C91.425 -28.167 87.589 -24.304 82.8 -24.305C78.047 -24.304 74.175 -28.177 74.175 -32.929C74.175 -37.682 78.047 -41.554 82.8 -41.555C87.589 -41.554 91.425 -37.692 91.425 -32.929ZM63.825 -32.929C63.825 -28.167 59.989 -24.304 55.2 -24.305C50.447 -24.304 46.575 -28.177 46.575 -32.929C46.575 -37.682 50.447 -41.554 55.2 -41.555C59.989 -41.554 63.825 -37.692 63.825 -32.929Z"/>
+  </g>
+  <g id="Regular-L" transform="matrix(1 0 0 1 1401.84 1556)">
+   <path d="M46.73 -32.263C46.73 -26.119 41.782 -21.136 35.604 -21.136C29.473 -21.136 24.478 -26.131 24.478 -32.263C24.478 -38.394 29.473 -43.389 35.604 -43.389C41.782 -43.389 46.73 -38.406 46.73 -32.263ZM117.938 -32.263C117.938 -26.119 112.99 -21.136 106.812 -21.136C100.681 -21.136 95.686 -26.131 95.686 -32.263C95.686 -38.394 100.681 -43.389 106.812 -43.389C112.99 -43.389 117.938 -38.406 117.938 -32.263ZM82.334 -32.263C82.334 -26.119 77.386 -21.136 71.208 -21.136C65.077 -21.136 60.082 -26.131 60.082 -32.263C60.082 -38.394 65.077 -43.389 71.208 -43.389C77.386 -43.389 82.334 -38.406 82.334 -32.263Z"/>
+  </g>
+ </g>
+</svg>

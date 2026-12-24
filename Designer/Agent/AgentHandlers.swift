@@ -95,11 +95,14 @@ struct AgentHandlers {
         let ws = AgentWorkspace.shared
         let editors = ws.editors
         let open = Set(editors.compactMap { ws.nsDocument(of: $0)?.fileURL?.standardizedFileURL.path })
-        let saved = DesignsFolder.files().filter { !open.contains($0.standardizedFileURL.path) }.prefix(100)
+        let saved = DesignsFolder.files().filter { !open.contains($0.url.path) }.prefix(100)
         return [.json([
             "open": .array(editors.map { describe($0, front: editors.first) }),
             "folder": .string(DesignsFolder.url.path),
-            "saved": .array(saved.map { ["title": .string($0.deletingPathExtension().lastPathComponent), "path": .string($0.path)] }),
+            "saved": .array(saved.map {
+                .compact(["title": .string($0.url.deletingPathExtension().lastPathComponent), "path": .string($0.url.path),
+                          "project": .optional($0.project?.lastPathComponent)])
+            }),
         ])]
     }
 

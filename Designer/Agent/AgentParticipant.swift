@@ -192,6 +192,7 @@ final class AgentParticipant {
         guard !Self.same(from, document) else { return false }
         editor.inOwnUndoGroup { editor.perform(name, landing: true) { $0 = document } }
         editor.dropMissingFocus()
+        (editor.draftHost ?? editor).lastAgentEdit = (name: self.name, date: Date())
         mine.absorb(editor)
         for s in others { s.catchUp(editor, by: .agent) }
         mine.done.append(Step(name: name, from: from, to: editor.document, before: before, mark: editor.undoMark))

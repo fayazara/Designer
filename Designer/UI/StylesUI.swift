@@ -320,7 +320,7 @@ struct LocalStylesSection: View {
                 Button("Text Style") { editor.addTypeStyle() }
                 Button("Effect Style") { editor.addEffectStyle() }
             } label: {
-                CircleIcon()
+                HeaderIcon()
             }
             .menuStyle(.button)
             .buttonStyle(.plain)

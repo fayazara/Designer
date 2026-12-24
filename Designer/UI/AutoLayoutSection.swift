@@ -11,10 +11,11 @@ struct AutoLayoutSection: View {
         let all = nodes.allSatisfy { $0.autoLayout != nil }
         let canAdd = nodes.count == 1 || !all
         InspectorSection("Auto layout", isEmpty: !all) {
-            HStack(spacing: DS.xs) {
+            HStack(spacing: DS.xxs) {
                 if all {
-                    HeaderIconButton(symbol: "rectangle.dashed", help: "Individual padding", isOn: individualPadding) { individualPadding.toggle() }
-                    Button { editor.removeAutoLayout() } label: { CircleIcon(symbol: "minus") }
+                    options
+                    HeaderIconButton(symbol: "square.inset.filled", help: "Individual padding", isOn: individualPadding) { individualPadding.toggle() }
+                    Button { editor.removeAutoLayout() } label: { HeaderIcon(symbol: "minus") }
                         .buttonStyle(.plain)
                         .help("Remove Auto Layout (⌥⇧A)")
                 } else if canAdd {
@@ -49,70 +50,8 @@ struct AutoLayoutSection: View {
                     editor.updateAutoLayout(key: "", name: "Auto Gap") { $0.spaceBetween = on }
                 }
             }
+            // Where the items sit, beside how far apart they are and how far from the edges.
             Columns {
-                NumberField(icon: vertical ? "arrow.up.and.down" : "arrow.left.and.right", value: common(nodes) { $0.autoLayout?.gap ?? 0 },
-                            range: -10_000...10_000) { v in
-                    editor.updateAutoLayout(key: "alGap", name: "Gap") { $0.gap = v; $0.spaceBetween = false }
-                }
-                .help(auto == true ? "Gap is Auto" : wrapped == true ? "Horizontal gap between items (negative overlaps)" : "Gap between items (negative overlaps)")
-                .opacity(auto == true ? 0.5 : 1)
-                if wrapped == true {
-                    NumberField(icon: "arrow.up.and.down", value: common(nodes) { $0.autoLayout?.rowGap ?? 0 }, range: -10_000...10_000) { v in
-                        editor.updateAutoLayout(key: "alRowGap", name: "Row Gap") { $0.crossGap = v }
-                    }
-                    .help("Vertical gap between rows")
-                    Color.clear
-                } else if individualPadding {
-                    Color.clear.span(2)
-                } else {
-                    NumberField(icon: "arrow.left.and.right.square", value: common(nodes) { $0.autoLayout?.horizontalPadding }.flatMap { $0 },
-                                range: 0...10_000) { v in
-                        editor.updateAutoLayout(key: "alPadH", name: "Padding") { $0.paddingLeft = v; $0.paddingRight = v }
-                    }
-                    .help("Horizontal padding")
-                    NumberField(icon: "arrow.up.and.down.square", value: common(nodes) { $0.autoLayout?.verticalPadding }.flatMap { $0 },
-                                range: 0...10_000) { v in
-                        editor.updateAutoLayout(key: "alPadV", name: "Padding") { $0.paddingTop = v; $0.paddingBottom = v }
-                    }
-                    .help("Vertical padding")
-                }
-            }
-            if wrapped == true && !individualPadding {
-                Columns {
-                    NumberField(icon: "arrow.left.and.right.square", value: common(nodes) { $0.autoLayout?.horizontalPadding }.flatMap { $0 },
-                                range: 0...10_000) { v in
-                        editor.updateAutoLayout(key: "alPadH", name: "Padding") { $0.paddingLeft = v; $0.paddingRight = v }
-                    }
-                    .help("Horizontal padding")
-                    NumberField(icon: "arrow.up.and.down.square", value: common(nodes) { $0.autoLayout?.verticalPadding }.flatMap { $0 },
-                                range: 0...10_000) { v in
-                        editor.updateAutoLayout(key: "alPadV", name: "Padding") { $0.paddingTop = v; $0.paddingBottom = v }
-                    }
-                    .help("Vertical padding")
-                    Color.clear
-                }
-            }
-            if individualPadding {
-                Columns(count: 4) {
-                    NumberField(label: "T", value: common(nodes) { $0.autoLayout?.paddingTop ?? 0 }, range: 0...10_000) { v in
-                        editor.updateAutoLayout(key: "alPadT", name: "Padding") { $0.paddingTop = v }
-                    }
-                    .help("Top padding")
-                    NumberField(label: "R", value: common(nodes) { $0.autoLayout?.paddingRight ?? 0 }, range: 0...10_000) { v in
-                        editor.updateAutoLayout(key: "alPadR", name: "Padding") { $0.paddingRight = v }
-                    }
-                    .help("Right padding")
-                    NumberField(label: "B", value: common(nodes) { $0.autoLayout?.paddingBottom ?? 0 }, range: 0...10_000) { v in
-                        editor.updateAutoLayout(key: "alPadB", name: "Padding") { $0.paddingBottom = v }
-                    }
-                    .help("Bottom padding")
-                    NumberField(label: "L", value: common(nodes) { $0.autoLayout?.paddingLeft ?? 0 }, range: 0...10_000) { v in
-                        editor.updateAutoLayout(key: "alPadL", name: "Padding") { $0.paddingLeft = v }
-                    }
-                    .help("Left padding")
-                }
-            }
-            HStack(alignment: .top, spacing: DS.column) {
                 LayoutAlignGrid(layout: nodes.first?.autoLayout ?? AutoLayout()) { row, column in
                     editor.updateAutoLayout(key: "", name: "Alignment") { l in
                         let a = AutoLayout.alignment(row: row, column: column, direction: l.direction)
@@ -120,42 +59,84 @@ struct AutoLayoutSection: View {
                         l.counter = a.counter
                     }
                 }
-                .frame(width: 84)
-                // A frame inside another layout picks Fixed / Hug / Fill in the Layout section.
-                if !nodes.contains(where: { LayoutSizingRow.hasLayoutParent($0, editor.document) }) {
-                    VStack(spacing: DS.rowGap) {
-                        SizingMenu(editor: editor, nodes: nodes, axis: .horizontal)
-                        SizingMenu(editor: editor, nodes: nodes, axis: .vertical)
+                .frame(height: CGFloat(individualPadding ? 3 : 2) * (DS.fieldHeight + DS.rowGap) - DS.rowGap)
+                VStack(spacing: DS.rowGap) {
+                    Columns(count: 2) {
+                        NumberField(icon: vertical ? "arrow.up.and.down" : "arrow.left.and.right", value: auto == true ? nil : common(nodes) { $0.autoLayout?.gap ?? 0 },
+                                    range: -10_000...10_000, empty: auto == true ? "Auto" : "Mixed") { v in
+                            editor.updateAutoLayout(key: "alGap", name: "Gap") { $0.gap = v; $0.spaceBetween = false }
+                        }
+                        .help(auto == true ? "Gap is Auto" : wrapped == true ? "Horizontal gap between items (negative overlaps)" : "Gap between items (negative overlaps)")
+                        .span(wrapped == true ? 1 : 2)
+                        if wrapped == true {
+                            NumberField(icon: "arrow.up.and.down", value: common(nodes) { $0.autoLayout?.rowGap ?? 0 }, range: -10_000...10_000) { v in
+                                editor.updateAutoLayout(key: "alRowGap", name: "Row Gap") { $0.crossGap = v }
+                            }
+                            .help("Vertical gap between rows")
+                        }
+                    }
+                    if individualPadding {
+                        Columns(count: 2) {
+                            side("L", "Left padding", \.paddingLeft)
+                            side("R", "Right padding", \.paddingRight)
+                        }
+                        Columns(count: 2) {
+                            side("T", "Top padding", \.paddingTop)
+                            side("B", "Bottom padding", \.paddingBottom)
+                        }
+                    } else {
+                        Columns(count: 2) {
+                            NumberField(icon: "arrow.left.and.right.square", value: common(nodes) { $0.autoLayout?.horizontalPadding }.flatMap { $0 },
+                                        range: 0...10_000) { v in
+                                editor.updateAutoLayout(key: "alPadH", name: "Padding") { $0.paddingLeft = v; $0.paddingRight = v }
+                            }
+                            .help("Horizontal padding")
+                            NumberField(icon: "arrow.up.and.down.square", value: common(nodes) { $0.autoLayout?.verticalPadding }.flatMap { $0 },
+                                        range: 0...10_000) { v in
+                                editor.updateAutoLayout(key: "alPadV", name: "Padding") { $0.paddingTop = v; $0.paddingBottom = v }
+                            }
+                            .help("Vertical padding")
+                        }
                     }
                 }
-            }
-            if !nodes.contains(where: { LayoutSizingRow.hasLayoutParent($0, editor.document) }) {
-                SizeLimitFields(editor: editor, nodes: nodes)
-            }
-            Columns {
-                let firstOnTop = common(nodes) { $0.autoLayout?.firstOnTop ?? false }
-                FieldMenu(title: firstOnTop == nil ? "Mixed" : firstOnTop == true ? "First on top" : "Last on top", icon: "square.2.layers.3d",
-                          options: [(false, "Last on top"), (true, "First on top")], selection: firstOnTop) { on in
-                    editor.updateAutoLayout(key: "", name: "Canvas Stacking") { $0.firstOnTop = on }
-                }
-                .help("Canvas stacking: which layer paints on top where items overlap")
-                .span(3)
-            }
-            Toggle("Include strokes in layout", isOn: Binding(
-                get: { common(nodes) { $0.autoLayout?.includeStrokes ?? false } == true },
-                set: { on in editor.updateAutoLayout(key: "", name: "Include Strokes") { $0.includeStrokes = on } }))
-                .toggleStyle(.checkbox)
-                .font(DS.bodyFont)
-                .help("Outside and centre strokes count toward the size and spacing of each item")
-            if nodes.allSatisfy({ $0.autoLayout?.direction == .horizontal && $0.autoLayout?.counter == .start }) {
-                Toggle("Align text baselines", isOn: Binding(
-                    get: { common(nodes) { $0.autoLayout?.alignBaseline ?? false } == true },
-                    set: { on in editor.updateAutoLayout(key: "", name: "Align Baselines") { $0.alignBaseline = on } }))
-                    .toggleStyle(.checkbox)
-                    .font(DS.bodyFont)
-                    .help("Line up the first baseline of text across the top row")
+                .span(2)
             }
         }
+    }
+
+    private func side(_ label: String, _ help: String, _ path: WritableKeyPath<AutoLayout, Double>) -> some View {
+        NumberField(label: label, value: common(nodes) { $0.autoLayout?[keyPath: path] ?? 0 }, range: 0...10_000) { v in
+            editor.updateAutoLayout(key: "alPad\(label)", name: "Padding") { $0[keyPath: path] = v }
+        }
+        .help(help)
+    }
+
+    /// Settings most frames never need. The icon is tinted while one is on.
+    private var options: some View {
+        let firstOnTop = common(nodes) { $0.autoLayout?.firstOnTop ?? false }
+        let strokes = common(nodes) { $0.autoLayout?.includeStrokes ?? false }
+        let baseline = common(nodes) { $0.autoLayout?.alignBaseline ?? false }
+        let canAlign = nodes.allSatisfy { $0.autoLayout?.direction == .horizontal && $0.autoLayout?.counter == .start }
+        return Menu {
+            Toggle("First item on top", isOn: Binding(get: { firstOnTop == true }, set: { on in
+                editor.updateAutoLayout(key: "", name: "Canvas Stacking") { $0.firstOnTop = on }
+            }))
+            Toggle("Include strokes in layout", isOn: Binding(get: { strokes == true }, set: { on in
+                editor.updateAutoLayout(key: "", name: "Include Strokes") { $0.includeStrokes = on }
+            }))
+            if canAlign {
+                Toggle("Align text baselines", isOn: Binding(get: { baseline == true }, set: { on in
+                    editor.updateAutoLayout(key: "", name: "Align Baselines") { $0.alignBaseline = on }
+                }))
+            }
+        } label: {
+            HeaderIcon(symbol: "ellipsis", isOn: firstOnTop != false || strokes != false || (canAlign && baseline != false))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More layout options")
     }
 
     /// The direction control: a stack either way, or a horizontal stack that wraps.
@@ -193,8 +174,8 @@ private struct LayoutAlignGrid: View {
                 }
             }
         }
-        .padding(4)
-        .frame(height: 66)
+        .padding(DS.xs)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous).fill(DS.fieldFill))
         .animation(.snappy(duration: 0.15), value: layout.gridCell().row * 3 + layout.gridCell().column)
     }
@@ -234,7 +215,7 @@ private struct SizingMenu: View {
                 }
             }
         } label: {
-            MenuFieldLabel(title: current.map { $0.title } ?? "Mixed", icon: axis == .horizontal ? "arrow.left.and.right" : "arrow.up.and.down")
+            MenuFieldLabel(title: current.map { $0.title } ?? "Mixed")
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -311,6 +292,8 @@ private struct LimitField: View {
 struct LayoutSizingRow: View {
     @Bindable var editor: Editor
     let nodes: [Node]
+    /// Frames with their own layout that aren't inside another: Fixed or Hug.
+    var sizesItself = false
 
     static func hasLayoutParent(_ n: Node, _ doc: DesignDocument) -> Bool {
         n.parentID.flatMap { doc.nodes[$0]?.isAutoLayoutFrame } == true
@@ -319,13 +302,17 @@ struct LayoutSizingRow: View {
     var body: some View {
         let doc = editor.document
         let inLayout = nodes.contains { Self.hasLayoutParent($0, doc) }
-        if inLayout {
+        if inLayout || sizesItself {
             let absolute = common(nodes) { $0.layoutSizing?.absolute ?? false }
             Columns {
                 SizingMenu(editor: editor, nodes: nodes, axis: .horizontal)
                 SizingMenu(editor: editor, nodes: nodes, axis: .vertical)
-                CellButton(symbol: "pin", help: "Absolute position: ignore the frame's auto layout", isOn: absolute == true) {
-                    editor.toggleAbsolutePosition()
+                if inLayout {
+                    CellButton(symbol: "pin", help: "Absolute position: ignore the frame's auto layout", isOn: absolute == true) {
+                        editor.toggleAbsolutePosition()
+                    }
+                } else {
+                    ClipButton(editor: editor, nodes: nodes)
                 }
             }
             SizeLimitFields(editor: editor, nodes: nodes)

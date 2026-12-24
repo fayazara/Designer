@@ -215,6 +215,8 @@ final class Editor {
     @ObservationIgnored var draftOutcomes: [String] = []
     /// For the copy a draft is made on: the window's editor.
     @ObservationIgnored weak var draftHost: Editor?
+    /// Who worked here last besides the user, for Home.
+    @ObservationIgnored var lastAgentEdit: (name: String, date: Date)?
     /// The comment whose thread is open, and one being written that isn't in the document yet.
     var openCommentID: UUID? { didSet { if oldValue != openCommentID { invalidateCanvas(); onOpenComment?() } } }
     var commentDraft: DesignComment?

@@ -47,7 +47,7 @@ text.justify.left	text-wrap
 italic	italic
 underline	underline
 square.fill	square	fill
-square.bottomhalf.filled	resize-field-rectangle
+square.bottomhalf.filled	blend
 circle.circle	radial
 square.on.square	copy-01
 square.inset.filled	square-dashed
@@ -107,6 +107,13 @@ object.outlineStroke	pathfinder-outline
 viewfinder	full-screen
 slider.vertical.3	filter-vertical
 
+# Home
+house	home-03
+folder	folder-01
+square.grid.2x2	grid-view
+list.bullet	left-to-right-list-bullet
+square.and.arrow.down	import
+
 # Agents
 arrow.up	arrow-up-02
 arrow.right	arrow-right-02
@@ -114,3 +121,17 @@ person.fill	user	fill
 sparkle	sparkles
 exclamationmark	exclamation-mark
 chevron.left.chevron.right	arrow-left-right
+ellipsis	more-horizontal
+pin	pin
+arrow.up.and.down	arrow-up-down
+arrow.left.and.right.square	layout-three-column
+arrow.up.and.down.square	layout-three-row
+safari	safari
+diamond	diamond
+diamond.fill	diamond	fill
+arrow.left.arrow.right	exchange-01
+arrow.up.left.and.arrow.down.right	arrow-expand-01
+circle.grid.2x2	dashboard-circle
+paintbrush	paint-bucket
+rectangle.portrait	artboard
+square	border-full

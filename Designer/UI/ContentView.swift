@@ -47,6 +47,7 @@ struct ContentView: View {
         .versionHistorySupport(editor)
         .librarySupport(editor)
         .agentWorkSupport(editor)
+        .recentFramesSupport(editor)
         .sheet(isPresented: $editor.isExportSheetPresented) {
             ExportSheet(editor: editor)
         }

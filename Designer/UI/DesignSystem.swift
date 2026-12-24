@@ -24,6 +24,7 @@ enum DS {
     static let rowHeight: CGFloat = 28
     static let fieldHeight: CGFloat = 30
     static let iconButton: CGFloat = 26
+    static let headerButton: CGFloat = 24
     static let swatch: CGFloat = 18
 
     // Radii
@@ -110,24 +111,27 @@ struct InspectorSection<Content: View, Accessory: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.md + 2) {
-            HStack(spacing: DS.xs) {
+        VStack(alignment: .leading, spacing: DS.sm) {
+            HStack(spacing: DS.xxs) {
                 Text(title)
                     .font(DS.sectionFont)
                     .foregroundStyle(isEmpty ? DS.secondary : Color.primary)
                 Spacer(minLength: 0)
-                accessory()
+                // The icons are smaller than their buttons; this puts the last one's edge on
+                // the edge of the fields below.
+                accessory().padding(.trailing, -Self.overhang)
             }
-            .frame(height: 24)
+            .frame(height: DS.headerButton)
             if !isEmpty { content() }
         }
         .padding(.horizontal, DS.gutter)
-        .padding(.top, isEmpty ? DS.sm : DS.lg + 2)
-        .padding(.bottom, isEmpty ? DS.sm : DS.md)
+        .padding(.vertical, isEmpty ? DS.xs : DS.md + 2)
     }
+
+    private static var overhang: CGFloat { (DS.headerButton - 13) / 2 }
 }
 
-/// Thin rule between the big groups (geometry · appearance · output).
+/// Thin rule between groups in a popover.
 struct GroupDivider: View {
     var body: some View {
         Rectangle().fill(DS.hairline).frame(height: 0.5).padding(.vertical, DS.sm)
@@ -205,11 +209,13 @@ struct CellButton: View {
 /// Several icon actions sharing one field-shaped cell, e.g. show/hide + remove on a fill.
 struct CellButtonGroup: View {
     var items: [(symbol: String, help: String, action: () -> Void)]
+    /// Something that opens a menu, before the buttons.
+    var leading: AnyView?
 
     var body: some View {
         HStack(spacing: 0) {
+            if let leading { leading }
             ForEach(items.indices, id: \.self) { i in
-                if i > 0 { Rectangle().fill(DS.hairline).frame(width: 0.5, height: 14) }
                 GroupItem(symbol: items[i].symbol, help: items[i].help, action: items[i].action)
             }
         }
@@ -235,19 +241,21 @@ struct CellButtonGroup: View {
     }
 }
 
-/// The round "+" in a section header — a small outlined circle, like Sketch and Resurf.
-struct CircleIcon: View {
+/// How every action in a section header looks: a plain icon with a soft tile behind it on hover.
+struct HeaderIcon: View {
     var symbol = "plus"
+    var isOn = false
     @State private var hovering = false
     var body: some View {
         Image(icon: symbol)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(hovering ? Color.primary : DS.secondary)
-            .frame(width: 22, height: 22)
-            .background(Circle().fill(hovering ? DS.fieldFillHover : .clear))
-            .overlay(Circle().strokeBorder(DS.fieldStroke, lineWidth: 1))
-            .contentShape(Circle())
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(isOn ? Color.accentColor : hovering ? Color.primary : DS.secondary)
+            .frame(width: DS.headerButton, height: DS.headerButton)
+            .background(RoundedRectangle(cornerRadius: DS.radiusSM, style: .continuous)
+                .fill(isOn ? Color.accentColor.opacity(0.13) : hovering ? DS.fieldFillHover : .clear))
+            .contentShape(Rectangle())
             .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 
@@ -255,7 +263,7 @@ struct SectionAddButton: View {
     var help: String
     let action: () -> Void
     var body: some View {
-        Button(action: action) { CircleIcon() }
+        Button(action: action) { HeaderIcon() }
             .buttonStyle(.plain)
             .help(help)
     }
@@ -304,25 +312,30 @@ struct IconTray<Content: View>: View {
     }
 }
 
-/// Full-width secondary action, styled like the fields.
+/// Full-width action, the size and shape of a field. The prominent one is tinted like a switch
+/// that is on.
 struct PanelButtonStyle: ButtonStyle {
+    var isProminent = false
     func makeBody(configuration: Configuration) -> some View {
-        PanelButtonBody(configuration: configuration)
+        PanelButtonBody(configuration: configuration, isProminent: isProminent)
     }
 
     private struct PanelButtonBody: View {
         let configuration: ButtonStyleConfiguration
+        let isProminent: Bool
         @State private var hovering = false
+        private var fill: Color {
+            if isProminent { return .accentColor.opacity(configuration.isPressed ? 0.24 : hovering ? 0.18 : 0.13) }
+            return hovering || configuration.isPressed ? DS.fieldFillHover : DS.fieldFill
+        }
         var body: some View {
             configuration.label
                 .font(DS.bodyFont.weight(.medium))
                 .frame(maxWidth: .infinity)
-                .frame(height: DS.fieldHeight + 2)
-                .background(
-                    RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous)
-                        .fill(configuration.isPressed ? DS.fieldFillHover.opacity(1.4) : hovering ? DS.fieldFillHover : DS.fieldFill)
-                )
-                .overlay(RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous).strokeBorder(DS.fieldStroke, lineWidth: 0.5))
+                .foregroundStyle(isProminent ? Color.accentColor : .primary)
+                .frame(height: DS.fieldHeight)
+                .background(RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous).fill(fill))
+                .animation(.easeOut(duration: 0.12), value: hovering)
                 .scaleEffect(configuration.isPressed ? 0.985 : 1)
                 .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
                 .contentShape(Rectangle())
@@ -345,6 +358,8 @@ struct NumberField: View {
     var suffix = ""
     var range: ClosedRange<Double> = -1_000_000...1_000_000
     var step: Double = 1
+    /// Shown when there is no single value.
+    var empty = "Mixed"
     /// Width reserved for the label or icon.
     var labelWidth: CGFloat = 14
     var onChange: (Double) -> Void
@@ -354,7 +369,7 @@ struct NumberField: View {
     @State private var hovering = false
     @FocusState private var focused: Bool
 
-    private var display: String { value.map { formatNumber($0, decimals: decimals) + suffix } ?? "Mixed" }
+    private var display: String { value.map { formatNumber($0, decimals: decimals) + suffix } ?? empty }
 
     var body: some View {
         HStack(spacing: DS.sm) {
@@ -534,10 +549,10 @@ struct ColorField: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: DS.md) {
+        HStack(spacing: DS.sm) {
             ColorSwatch(color: color, onChange: onChange)
+                .padding(.trailing, DS.xxs)
             HexField(color: color, onChange: onChange)
-            Rectangle().fill(DS.hairline).frame(width: 0.5, height: 14)
             OpacityText(value: color?.a) { a in
                 guard var c = color else { return }
                 c.a = a

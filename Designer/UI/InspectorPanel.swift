@@ -25,7 +25,6 @@ struct InspectorPanel: View {
                     LocalVariablesSection(editor: editor)
                     LocalStylesSection(editor: editor)
                     if !editor.currentPage.rootIDs.isEmpty {
-                        GroupDivider()
                         PageExportSection(editor: editor)
                     }
                 } else {
@@ -35,17 +34,17 @@ struct InspectorPanel: View {
                     AlignSection(editor: editor, count: nodes.count)
                     SimilarSection(editor: editor)
                     OptionSection(editor: editor)
-                    ComponentSection(editor: editor, nodes: nodes)
+                    if editor.selectionIsComponent { ComponentSection(editor: editor, nodes: nodes) }
                     ComponentNotesSection(editor: editor)
                     LayoutSection(editor: editor, nodes: nodes)
                     if editor.selectionHasConstraints { ConstraintsSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .frame }) { AutoLayoutSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .frame }) { LayoutGridSection(editor: editor, nodes: nodes) }
+                    if !editor.selectionIsComponent { ComponentSection(editor: editor, nodes: nodes) }
                     if editor.isScalePanelOpen { ScaleSection(editor: editor, nodes: nodes) }
                     BooleanSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .polygon || $0.kind == .star }) { ShapeSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .ellipse }) { ArcSection(editor: editor, nodes: nodes) }
-                    GroupDivider()
                     AppearanceSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .text }) { TypographySection(editor: editor, nodes: nodes) }
                     VariableBindingsSection(editor: editor, nodes: nodes)
@@ -56,7 +55,6 @@ struct InspectorPanel: View {
                     }
                     if nodes.allSatisfy({ $0.isPathBased }) { MarkerSection(editor: editor, nodes: nodes) }
                     EffectsSection(editor: editor, nodes: nodes)
-                    GroupDivider()
                     ExportSection(editor: editor, nodes: nodes)
                 }
             }
@@ -86,12 +84,13 @@ private struct PageSection: View {
             Columns {
                 ColorField(color: shown) { c in
                     if c != shown { editor.setPageBackground(c) }
-                }.span(2)
-                CellButton(symbol: "arrow.counterclockwise", help: "Reset to default (follows light and dark mode)") {
-                    editor.setPageBackground(CanvasView.defaultPageBackground)
                 }
-                .disabled(isDefault)
-                .opacity(isDefault ? 0.45 : 1)
+                .span(isDefault ? 3 : 2)
+                if !isDefault {
+                    CellButton(symbol: "arrow.counterclockwise", help: "Reset to default (follows light and dark mode)") {
+                        editor.setPageBackground(CanvasView.defaultPageBackground)
+                    }
+                }
             }
         }
     }
@@ -212,23 +211,29 @@ private struct AlignSection: View {
     let count: Int
 
     var body: some View {
-        // Eight evenly spread icons across the full width, like Sketch: no trays, no boxes.
+        // Eight evenly spread icons, no trays, no boxes. The outer two sit on the fields' edges.
         HStack(spacing: 0) {
-            IconButton(symbol: "align.horizontal.left", help: "Align Left (⌥A)", stretch: true) { editor.align(.left) }
-            IconButton(symbol: "align.horizontal.center", help: "Align Horizontal Centers (⌥H)", stretch: true) { editor.align(.hCenter) }
-            IconButton(symbol: "align.horizontal.right", help: "Align Right (⌥D)", stretch: true) { editor.align(.right) }
-            IconButton(symbol: "align.vertical.top", help: "Align Top (⌥W)", stretch: true) { editor.align(.top) }
-            IconButton(symbol: "align.vertical.center", help: "Align Vertical Centers (⌥V)", stretch: true) { editor.align(.vCenter) }
-            IconButton(symbol: "align.vertical.bottom", help: "Align Bottom (⌥S)", stretch: true) { editor.align(.bottom) }
-            Group {
-                IconButton(symbol: "distribute.horizontal.center", help: "Distribute Horizontally (⌥⇧H)", stretch: true) { editor.distribute(.horizontal) }
-                IconButton(symbol: "distribute.vertical.center", help: "Distribute Vertically (⌥⇧V)", stretch: true) { editor.distribute(.vertical) }
-            }
-            .opacity(count > 2 ? 1 : 0.35)
-            .disabled(count <= 2)
+            IconButton(symbol: "align.horizontal.left", help: "Align Left (⌥A)") { editor.align(.left) }
+            Spacer(minLength: 0)
+            IconButton(symbol: "align.horizontal.center", help: "Align Horizontal Centers (⌥H)") { editor.align(.hCenter) }
+            Spacer(minLength: 0)
+            IconButton(symbol: "align.horizontal.right", help: "Align Right (⌥D)") { editor.align(.right) }
+            Spacer(minLength: 0)
+            IconButton(symbol: "align.vertical.top", help: "Align Top (⌥W)") { editor.align(.top) }
+            Spacer(minLength: 0)
+            IconButton(symbol: "align.vertical.center", help: "Align Vertical Centers (⌥V)") { editor.align(.vCenter) }
+            Spacer(minLength: 0)
+            IconButton(symbol: "align.vertical.bottom", help: "Align Bottom (⌥S)") { editor.align(.bottom) }
+            Spacer(minLength: 0)
+            IconButton(symbol: "distribute.horizontal.center", help: "Distribute Horizontally (⌥⇧H)") { editor.distribute(.horizontal) }
+                .opacity(count > 2 ? 1 : 0.35).disabled(count <= 2)
+            Spacer(minLength: 0)
+            IconButton(symbol: "distribute.vertical.center", help: "Distribute Vertically (⌥⇧V)") { editor.distribute(.vertical) }
+                .opacity(count > 2 ? 1 : 0.35).disabled(count <= 2)
         }
-        .padding(.horizontal, DS.gutter - DS.xs)
-        .padding(.top, DS.md)
+        .padding(.horizontal, DS.gutter - (DS.iconButton - 13) / 2)
+        .padding(.top, DS.sm)
+        .padding(.bottom, DS.xxs)
     }
 }
 
@@ -248,7 +253,7 @@ private struct LayoutSection: View {
         let locked = single?.lockAspect ?? false
 
         InspectorSection(single.map { $0.kind.displayName } ?? "\(nodes.count) Layers") {
-            HStack(spacing: DS.xs) {
+            HStack(spacing: DS.xxs) {
                 HeaderIconButton(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", help: "Flip Horizontal (⇧H)") { editor.flip(.horizontal) }
                 HeaderIconButton(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", help: "Flip Vertical (⇧V)") { editor.flip(.vertical) }
                 HeaderIconButton(symbol: "arrow.up.left.and.arrow.down.right", help: "Scale (K)", isOn: editor.isScalePanelOpen) {
@@ -272,8 +277,11 @@ private struct LayoutSection: View {
                         editor.updateSelection(key: "", name: "Constrain Proportions") { $0.lockAspect.toggle() }
                     }
                 }
-                LayoutSizingRow(editor: editor, nodes: nodes)
-                if nodes.allSatisfy({ $0.kind == .frame }) { FrameRow(editor: editor, nodes: nodes) }
+                let isFrame = nodes.allSatisfy { $0.kind == .frame }
+                // Hug and Fixed need a third cell beside them, which clipping takes.
+                let sizesItself = isFrame && nodes.allSatisfy { $0.autoLayout != nil } && !nodes.contains { LayoutSizingRow.hasLayoutParent($0, editor.document) }
+                LayoutSizingRow(editor: editor, nodes: nodes, sizesItself: sizesItself)
+                if isFrame { FrameRow(editor: editor, nodes: nodes, hasClip: !sizesItself) }
             }
         }
     }
@@ -383,25 +391,16 @@ private struct CloseButton: View {
     var body: some View { HeaderIconButton(symbol: "xmark", help: "Close Scale (K)", action: action) }
 }
 
-/// A small borderless icon button for a section header.
+/// An action in a section header.
 struct HeaderIconButton: View {
     let symbol: String
     let help: String
     var isOn = false
     let action: () -> Void
-    @State private var hovering = false
     var body: some View {
-        Button(action: action) {
-            Image(icon: symbol).font(.system(size: 11, weight: .medium))
-                .foregroundStyle(isOn ? Color.accentColor : hovering ? Color.primary : DS.secondary)
-                .frame(width: 22, height: 22)
-                .background(RoundedRectangle(cornerRadius: DS.radiusSM, style: .continuous)
-                    .fill(isOn ? Color.accentColor.opacity(0.13) : hovering ? DS.fieldFillHover : .clear))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(help)
+        Button(action: action) { HeaderIcon(symbol: symbol, isOn: isOn) }
+            .buttonStyle(.plain)
+            .help(help)
     }
 }
 
@@ -484,9 +483,11 @@ private struct PathPointSection: View {
 private struct FrameRow: View {
     @Bindable var editor: Editor
     let nodes: [Node]
+    var hasClip = true
 
     var body: some View {
-        let clips = common(nodes) { $0.clipsContent }
+        let size = common(nodes) { CGSize(width: $0.width, height: $0.height) }
+        let current = framePresets.flatMap(\.1).first { $0.size == size }
         Columns {
             Menu {
                 ForEach(framePresets, id: \.0) { group in
@@ -499,17 +500,28 @@ private struct FrameRow: View {
                     }
                 }
             } label: {
-                MenuFieldLabel(title: "Resize to preset", icon: "rectangle.dashed")
+                MenuFieldLabel(title: current?.name ?? "Custom size", icon: "rectangle.portrait")
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .span(2)
-            // Icon-only toggle in the grid's third column; the tooltip names it.
-            CellButton(symbol: "crop", help: clips == false ? "Clip Content: Off" : "Clip Content: On", isOn: clips ?? true) {
-                let v = !(clips ?? true)
-                editor.updateSelection(key: "", name: "Clip Content") { $0.clipsContent = v }
-            }
+            .help("Resize to a preset")
+            .span(hasClip ? 2 : 3)
+            if hasClip { ClipButton(editor: editor, nodes: nodes) }
+        }
+    }
+}
+
+/// Whether frames cut off what reaches past their edges.
+struct ClipButton: View {
+    @Bindable var editor: Editor
+    let nodes: [Node]
+
+    var body: some View {
+        let clips = common(nodes) { $0.clipsContent }
+        CellButton(symbol: "crop", help: clips == false ? "Clip Content: Off" : "Clip Content: On", isOn: clips ?? true) {
+            let v = !(clips ?? true)
+            editor.updateSelection(key: "", name: "Clip Content") { $0.clipsContent = v }
         }
     }
 }
@@ -591,7 +603,7 @@ private struct AppearanceSection: View {
         let visible = common(nodes) { $0.isVisible }
         let blend = common(nodes) { $0.blendMode }
         InspectorSection("Appearance") {
-            HStack(spacing: DS.xs) {
+            HStack(spacing: DS.xxs) {
                 HeaderIconButton(symbol: visible == false ? "eye.slash" : "eye", help: visible == false ? "Show (⇧⌘H)" : "Hide (⇧⌘H)") {
                     editor.toggleVisibility()
                 }
@@ -634,7 +646,6 @@ private struct AppearanceSection: View {
 private struct BlendModeMenu: View {
     let selection: BlendMode?
     let onSelect: (BlendMode) -> Void
-    @State private var hovering = false
 
     var body: some View {
         let changed = selection != nil && selection != .normal
@@ -643,18 +654,12 @@ private struct BlendModeMenu: View {
                 Toggle(mode.title, isOn: Binding(get: { selection == mode }, set: { _ in onSelect(mode) }))
             }
         } label: {
-            Image(icon: "circle.lefthalf.filled").font(.system(size: 11, weight: .medium))
-                .foregroundStyle(changed ? Color.accentColor : hovering ? Color.primary : DS.secondary)
-                .frame(width: 22, height: 22)
-                .background(RoundedRectangle(cornerRadius: DS.radiusSM, style: .continuous)
-                    .fill(changed ? Color.accentColor.opacity(0.13) : hovering ? DS.fieldFillHover : .clear))
-                .contentShape(Rectangle())
+            HeaderIcon(symbol: "circle.lefthalf.filled", isOn: changed)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .onHover { hovering = $0 }
         .help("Blend mode: \(selection?.title ?? "Mixed")")
     }
 }
@@ -863,7 +868,7 @@ private struct TypographySection: View {
                         }
                         .span(3)
                     }
-                    Columns { toggles; Color.clear.span(2) }
+                    Columns { toggles.span(3) }
                 } else {
                     Columns {
                         FontFamilyMenu(family: family) { f in editor.setTextProp(.family(f), name: "Font") }.span(3)
@@ -892,22 +897,19 @@ private struct TypographySection: View {
                     IconSegments(options: [(TextAlign.left, "text.alignleft", "Align Left"), (.center, "text.aligncenter", "Align Center"), (.right, "text.alignright", "Align Right")],
                                  selection: align) { a in update("Text Alignment") { $0.align = a } }
                         .span(2)
-                    HStack(spacing: DS.xs) {
-                        IconButton(symbol: "ellipsis", help: "Type details", isOn: showDetails) { showDetails.toggle() }
-                            .popover(isPresented: $showDetails, arrowEdge: .leading) {
-                                TextDetailsPopover(editor: editor, linked: linked != nil) {
-                                    showDetails = false
-                                    DispatchQueue.main.async { editor.onFocusText?() }
-                                }
+                    CellButton(symbol: "ellipsis", help: "Type details", isOn: showDetails) { showDetails.toggle() }
+                        .popover(isPresented: $showDetails, arrowEdge: .leading) {
+                            TextDetailsPopover(editor: editor, linked: linked != nil) {
+                                showDetails = false
+                                DispatchQueue.main.async { editor.onFocusText?() }
                             }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
                 }
                 Columns {
                     IconSegments(options: [(TextSizing.autoWidth, "arrow.left.and.right.text.vertical", "Auto Width"), (.fixedWidth, "text.justify.left", "Fixed Width"),
                                            (.fixedSize, "rectangle.dashed", "Fixed Size")],
                                  selection: sizing) { s in update("Text Sizing") { $0.sizing = s } }
-                        .span(2)
+                        .span(3)
                 }
             }
         }
@@ -944,7 +946,7 @@ private struct FillSection: View {
         if let override = editor.textColorOverride(for: nodes) {
             // A highlighted range, or text whose runs carry their own colours: one colour for
             // what's under the selection, "Mixed" when it varies.
-            InspectorSection("Text Color") {
+            InspectorSection("Text color") {
                 Columns {
                     ColorField(color: override) { c in editor.setTextProp(.color(c), name: "Text Color", key: "textcolor") }
                         .span(2)
@@ -957,7 +959,7 @@ private struct FillSection: View {
 
     @ViewBuilder private var layerFills: some View {
         let fills = common(nodes) { $0.fills.map { Paint.Key($0) } } != nil ? nodes.first?.fills ?? [] : nil
-        InspectorSection(nodes.allSatisfy({ $0.kind == .text }) ? "Text Color" : "Fill", isEmpty: fills?.isEmpty ?? false) {
+        InspectorSection(nodes.allSatisfy({ $0.kind == .text }) ? "Text color" : "Fill", isEmpty: fills?.isEmpty ?? false) {
             SectionAddButton(help: "Add Fill") {
                 editor.updateSelection(key: "", name: "Add Fill") { n in
                     let isText = n.kind == .text
@@ -1051,11 +1053,11 @@ private struct MixedRow: View {
 }
 
 /// Show/hide + remove, sharing one grid cell at the end of a fill, stroke or shadow row.
-private func rowActions(isEnabled: Bool, kind: String, toggle: @escaping () -> Void, remove: @escaping () -> Void) -> CellButtonGroup {
+private func rowActions(isEnabled: Bool, kind: String, leading: AnyView? = nil, toggle: @escaping () -> Void, remove: @escaping () -> Void) -> CellButtonGroup {
     CellButtonGroup(items: [
         (isEnabled ? "eye" : "eye.slash", isEnabled ? "Hide \(kind)" : "Show \(kind)", toggle),
         ("minus", "Remove \(kind)", remove),
-    ])
+    ], leading: leading)
 }
 
 private struct PaintRow: View {
@@ -1080,6 +1082,39 @@ private struct PaintRow: View {
         case .diamond: "diamond"
         case .image: "photo"
         }
+    }
+
+    private func typeMenu(_ label: AnyView) -> some View {
+        Menu {
+            ForEach(PaintKind.allCases.filter { $0 != .image || !editor.selectedNodes.contains { $0.kind == .text } }, id: \.self) { kind in
+                Button {
+                    // An image fill with no picture yet asks for one first.
+                    if kind == .image && paint.imageRef == nil { editor.chooseImageFill(index: index); return }
+                    update("Fill Type") { p in
+                        p.kind = kind
+                        p.handles = nil
+                        if kind != .solid { p.styleID = nil }
+                        if kind != .solid && kind != .image && p.stops.count < 2 {
+                            p.stops = [GradientStop(position: 0, color: p.color.withAlpha(1)), GradientStop(position: 1, color: p.color.withAlpha(0))]
+                        }
+                    }
+                } label: {
+                    if kind == paint.kind { Label(kind.title, icon: "checkmark") } else { Text(kind.title) }
+                }
+            }
+            Divider()
+            // How this fill composites over the fills beneath it.
+            Menu("Blend Mode") {
+                ForEach(BlendMode.allCases, id: \.self) { mode in
+                    Toggle(mode.title, isOn: Binding(get: { (paint.blendMode ?? .normal) == mode },
+                                                     set: { _ in update("Fill Blend Mode") { $0.blendMode = mode == .normal ? nil : mode } }))
+                }
+            }
+        } label: { label }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help(paint.blendMode.map { "Fill type · \($0.title)" } ?? "Fill type")
     }
 
     var body: some View {
@@ -1109,60 +1144,45 @@ private struct PaintRow: View {
                 .opacity(paint.isEnabled ? 1 : 0.5)
                 .span(2)
                 rowActions(isEnabled: paint.isEnabled, kind: "Fill",
+                           leading: paint.kind == .solid ? AnyView(typeMenu(AnyView(FillTypeIcon(changed: paint.blendMode != nil)))) : nil,
                            toggle: { update(paint.isEnabled ? "Hide Fill" : "Show Fill") { $0.isEnabled.toggle() } },
                            remove: {
                                let i = index
                                editor.updateSelection(key: "", name: "Remove Fill") { n in if i < n.fills.count { n.fills.remove(at: i) } }
                            })
             }
-            Columns {
-                Menu {
-                    ForEach(PaintKind.allCases.filter { $0 != .image || !editor.selectedNodes.contains { $0.kind == .text } }, id: \.self) { kind in
-                        Button {
-                            // An image fill with no picture yet asks for one first.
-                            if kind == .image && paint.imageRef == nil { editor.chooseImageFill(index: index); return }
-                            update("Fill Type") { p in
-                                p.kind = kind
-                                p.handles = nil
-                                if kind != .solid { p.styleID = nil }
-                                if kind != .solid && kind != .image && p.stops.count < 2 {
-                                    p.stops = [GradientStop(position: 0, color: p.color.withAlpha(1)), GradientStop(position: 1, color: p.color.withAlpha(0))]
-                                }
-                            }
-                        } label: {
-                            if kind == paint.kind { Label(kind.title, icon: "checkmark") } else { Text(kind.title) }
+            // A solid fill says all there is to say in one row.
+            if paint.kind != .solid {
+                Columns {
+                    typeMenu(AnyView(MenuFieldLabel(title: paint.blendMode.map { "\(paint.kind.title) · \($0.title)" } ?? paint.kind.title, icon: Self.icon(paint.kind))))
+                        .span(paint.kind == .linear ? 2 : 3)
+                    if paint.kind == .linear {
+                        NumberField(icon: "arrow.up.right", value: paint.angle, decimals: 0, suffix: "°", range: -360...360) { a in
+                            update("Gradient Angle", key: "a") { $0.angle = a; $0.handles = nil }
                         }
+                        .help("Angle")
                     }
-                    Divider()
-                    // How this fill composites over the fills beneath it.
-                    Menu("Blend Mode") {
-                        ForEach(BlendMode.allCases, id: \.self) { mode in
-                            Toggle(mode.title, isOn: Binding(get: { (paint.blendMode ?? .normal) == mode },
-                                                             set: { _ in update("Fill Blend Mode") { $0.blendMode = mode == .normal ? nil : mode } }))
-                        }
-                    }
-                } label: {
-                    MenuFieldLabel(title: paint.blendMode.map { "\(paint.kind.title) · \($0.title)" } ?? paint.kind.title, icon: Self.icon(paint.kind))
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .help("Fill type")
-                .span(2)
-
-                if paint.kind == .linear {
-                    NumberField(icon: "arrow.up.right", value: paint.angle, decimals: 0, suffix: "°", range: -360...360) { a in
-                        update("Gradient Angle", key: "a") { $0.angle = a; $0.handles = nil }
-                    }
-                    .help("Angle")
-                }
+                .opacity(paint.isEnabled ? 1 : 0.5)
             }
-            .opacity(paint.isEnabled ? 1 : 0.5)
             if paint.kind == .image {
                 ImageFillOptions(editor: editor, index: index, paint: paint)
                     .opacity(paint.isEnabled ? 1 : 0.5)
             }
         }
+    }
+}
+
+/// What kind of fill it is, as an icon in the row's last cell.
+private struct FillTypeIcon: View {
+    let changed: Bool
+    @State private var hovering = false
+    var body: some View {
+        Image(icon: "paintbrush").font(.system(size: 13))
+            .foregroundStyle(changed ? Color.accentColor : hovering ? Color.primary : DS.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
     }
 }
 
@@ -1183,9 +1203,11 @@ private struct StrokeSection: View {
             }
         } content: {
             if !strokes.isEmpty {
-                VStack(spacing: DS.lg) {
-                    ForEach(Array(strokes.enumerated()).reversed(), id: \.element.id) { i, stroke in
-                        StrokeRow(editor: editor, index: i, stroke: stroke, isPath: isPath)
+                VStack(spacing: DS.rowGap) {
+                    VStack(spacing: DS.lg) {
+                        ForEach(Array(strokes.enumerated()).reversed(), id: \.element.id) { i, stroke in
+                            StrokeRow(editor: editor, index: i, stroke: stroke, isPath: isPath)
+                        }
                     }
                     if nodes.allSatisfy({ $0.kind.supportsIndependentCorners }) { StrokeSidesRow(editor: editor, nodes: nodes) }
                 }
@@ -1311,7 +1333,7 @@ private struct StrokeSidesRow: View {
         let showFields = customOpen || preset == .custom || current == nil
         VStack(spacing: DS.rowGap) {
             Columns {
-                FieldMenu(title: customOpen ? "Custom" : preset?.title ?? "Mixed", icon: "rectangle.dashed",
+                FieldMenu(title: customOpen ? "Custom" : preset?.title ?? "Mixed", icon: "square",
                           options: StrokeSides.Preset.allCases.map { ($0, $0.title) }, selection: customOpen ? .custom : preset) { p in
                     customOpen = p == .custom
                     editor.updateSelection(key: "", name: "Stroke Sides") { n in
@@ -1321,7 +1343,7 @@ private struct StrokeSidesRow: View {
                     }
                 }
                 .help("Stroke sides")
-                .span(2)
+                .span(3)
             }
             if showFields {
                 Columns(count: 4) {
@@ -1409,7 +1431,7 @@ private struct EffectsSection: View {
                         Button("Texture") { editor.updateSelection(key: "", name: "Add Texture") { $0.surfaceEffects.edit { $0.texture = TextureEffect() } } }
                             .disabled(surface?.texture != nil)
                     } label: {
-                        CircleIcon()
+                        HeaderIcon()
                     }
                     .menuStyle(.button)
                     .buttonStyle(.plain)

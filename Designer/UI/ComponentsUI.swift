@@ -93,6 +93,11 @@ private struct ComponentRow: View {
     }
 }
 
+extension Editor {
+    /// The selection is a component, a variant or an instance, not a layer that could become one.
+    var selectionIsComponent: Bool { !selectedInstanceRoots.isEmpty || selectedVariantSet != nil || !selectedMainComponents.isEmpty }
+}
+
 /// Inspector sections for components: create, act on an instance, define variants and properties.
 struct ComponentSection: View {
     @Bindable var editor: Editor
@@ -291,7 +296,7 @@ private struct PropertiesSection: View {
                 ForEach(ComponentPropertyKind.allCases) { kind in
                     Button(kind.title) { editor.createComponentProperty(kind, owner: owner) }
                 }
-            } label: { CircleIcon() }
+            } label: { HeaderIcon() }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .help("Add Component Property")
         }, content: {

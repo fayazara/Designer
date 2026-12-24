@@ -75,7 +75,7 @@ struct VariableBindingsSection: View {
                                 Menu(p.title) { choices(numbers, p.slots) }
                             }
                         }
-                    } label: { CircleIcon() }
+                    } label: { HeaderIcon() }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                     .help("Have a number follow a variable")
                 }

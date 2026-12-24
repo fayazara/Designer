@@ -84,7 +84,7 @@ enum AgentGuide {
     correction to similar layers.
 
     Each call is one undo step; undo/redo reach only your own. Errors leave the document unchanged and say what to fix. versions {action:"save"} checkpoints big changes.
-    Files: designs live in ~/Documents/Designer (list_documents lists them); new documents are saved there automatically.
+    Files: designs live in ~/Documents/Designer, where each folder is a project (list_documents lists them); new documents are saved there automatically.
     File paths (export, images, open_document) work under ~/Documents/Designer and ~/Downloads.
     """
 

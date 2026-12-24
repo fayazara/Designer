@@ -480,7 +480,7 @@ struct OptionSection: View {
                 VStack(alignment: .leading, spacing: DS.rowGap) {
                     Text("An alternative to \(editor.document.nodes[o]?.name ?? "")").font(DS.bodyFont).foregroundStyle(DS.secondary).lineLimit(1)
                     Columns(count: 2) {
-                        Button("Keep") { editor.keepSelectedOption() }.buttonStyle(PanelButtonStyle()).help("Put it in the original’s place and remove the other options")
+                        Button("Keep") { editor.keepSelectedOption() }.buttonStyle(PanelButtonStyle(isProminent: true)).help("Put it in the original’s place and remove the other options")
                         Button("Discard") { editor.deleteSelection() }.buttonStyle(PanelButtonStyle())
                     }
                 }

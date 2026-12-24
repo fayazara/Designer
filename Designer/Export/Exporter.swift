@@ -13,6 +13,10 @@ nonisolated enum Exporter {
     }
 
     static func image(ids: [UUID], document doc: DesignDocument, scale: CGFloat, background: RGBA? = nil) -> CGImage? {
+        RenderStack.run { paint(ids: ids, document: doc, scale: scale, background: background) }
+    }
+
+    private static func paint(ids: [UUID], document doc: DesignDocument, scale: CGFloat, background: RGBA?) -> CGImage? {
         guard let b = bounds(ids, in: doc), b.width > 0, b.height > 0 else { return nil }
         let w = max(1, Int(ceil(b.width * scale))), h = max(1, Int(ceil(b.height * scale)))
         guard w * h < 400_000_000,
@@ -35,7 +39,7 @@ nonisolated enum Exporter {
 
     static func data(ids: [UUID], document doc: DesignDocument, format: ExportFormat, scale: CGFloat) -> Data? {
         // Drain temporary AppKit and encoder objects between files in a batch.
-        autoreleasepool { encode(ids: ids, document: doc, format: format, scale: scale) }
+        RenderStack.run { autoreleasepool { encode(ids: ids, document: doc, format: format, scale: scale) } }
     }
 
     private static func encode(ids: [UUID], document doc: DesignDocument, format: ExportFormat, scale: CGFloat) -> Data? {
