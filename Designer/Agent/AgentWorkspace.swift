@@ -31,7 +31,11 @@ final class AgentWorkspace {
         return entries.sorted { rank($0) < rank($1) }.compactMap(\.editor)
     }
 
-    func window(of editor: Editor) -> NSWindow? { entries.first { $0.editor === editor }?.window }
+    /// The copy a draft is made on stands for the window it belongs to.
+    func window(of editor: Editor) -> NSWindow? {
+        let editor = editor.draftHost ?? editor
+        return entries.first { $0.editor === editor }?.window
+    }
 
     func nsDocument(of editor: Editor) -> NSDocument? {
         window(of: editor)?.windowController?.document as? NSDocument

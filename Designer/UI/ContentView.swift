@@ -46,6 +46,7 @@ struct ContentView: View {
         .batchRenameSheet(editor)
         .versionHistorySupport(editor)
         .librarySupport(editor)
+        .agentWorkSupport(editor)
         .sheet(isPresented: $editor.isExportSheetPresented) {
             ExportSheet(editor: editor)
         }
@@ -98,7 +99,12 @@ private struct CanvasArea: View {
             .animation(.snappy(duration: 0.2), value: min(3, editor.penPointCount))
         }
         .findReplacePanel(editor)
-        .overlay(alignment: .top) { ImportNoticeView(editor: editor) }
+        .overlay(alignment: .top) {
+            VStack(spacing: 0) {
+                DraftBar(editor: editor)
+                ImportNoticeView(editor: editor)
+            }
+        }
     }
 }
 
@@ -220,6 +226,7 @@ private struct ToolDock: View {
                     tool(.pen)
                     tool(.pencil)
                     tool(.text)
+                    tool(.comment)
                     DockButton(symbol: "photo", isSelected: false, help: "Place Image (⇧⌘K)", namespace: selectionNS) {
                         editor.placeImageFromPanel()
                     }

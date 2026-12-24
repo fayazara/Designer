@@ -31,7 +31,7 @@ enum AgentProtocol {
     }
 
     /// The reply to one request, or nil for a notification. Tool calls are async.
-    static func handle(_ message: JSONValue) async -> JSONValue? {
+    static func handle(_ message: JSONValue, as agent: AgentParticipant = AgentParticipant()) async -> JSONValue? {
         guard let method = message["method"]?.stringValue else { return nil }
         let params = message["params"] ?? [:]
         guard let id = message["id"] else { return nil }
@@ -41,6 +41,8 @@ enum AgentProtocol {
             return error(id, code: -32022, message: "Unsupported protocol version",
                          data: ["supported": .array(supportedVersions.map { .string($0) }), "requested": .string(requested)])
         }
+
+        agent.introduce(params["clientInfo"] ?? params["_meta"]?["io.modelcontextprotocol/clientInfo"])
 
         switch method {
         case "server/discover":
@@ -82,7 +84,7 @@ enum AgentProtocol {
             guard AgentTools.names.contains(name) else {
                 return error(id, code: -32602, message: "Unknown tool: \(name)")
             }
-            return reply(id, await callTool(name, arguments: params["arguments"] ?? [:]))
+            return reply(id, await callTool(name, arguments: params["arguments"] ?? [:], as: agent))
         default:
             return error(id, code: -32601, message: "Method not found: \(method)")
         }
@@ -92,9 +94,9 @@ enum AgentProtocol {
         ["tools": ["listChanged": false], "resources": ["listChanged": false]]
     }
 
-    static func callTool(_ name: String, arguments: JSONValue) async -> JSONValue {
+    static func callTool(_ name: String, arguments: JSONValue, as agent: AgentParticipant = AgentParticipant()) async -> JSONValue {
         do {
-            let content = try await AgentTools.call(name, AgentArguments(arguments))
+            let content = try await AgentTools.call(name, AgentArguments(arguments), as: agent)
             return ["content": .array(content), "isError": false]
         } catch is CancellationError {
             return toolError("Cancelled.")
@@ -313,6 +315,7 @@ nonisolated final class AgentConnection: @unchecked Sendable {
 @MainActor
 final class AgentSession {
     private let connection: AgentConnection
+    private let agent = AgentParticipant()
     private var tasks: [JSONValue: Task<Void, Never>] = [:]
 
     init(connection: AgentConnection) {
@@ -322,6 +325,7 @@ final class AgentSession {
     func cancelAll() {
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
+        agent.leave()
     }
 
     func handle(_ message: JSONValue) {
@@ -333,7 +337,8 @@ final class AgentSession {
             return
         }
         tasks[id] = Task { [weak self] in
-            let response = await AgentProtocol.handle(message)
+            guard let agent = self?.agent else { return }
+            let response = await AgentProtocol.handle(message, as: agent)
             guard !Task.isCancelled, let self else { return }
             if let response { self.connection.send(response) }
             self.tasks.removeValue(forKey: id)

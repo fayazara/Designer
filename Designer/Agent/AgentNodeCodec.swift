@@ -22,6 +22,7 @@ struct AgentRefs {
     init(_ doc: DesignDocument) {
         var all: [UUID] = Array(doc.nodes.keys) + doc.pages.map(\.id) + Array(doc.assets.keys)
         all += doc.styles.colors.map(\.id) + doc.styles.texts.map(\.id) + doc.styles.effects.map(\.id)
+        all += doc.comments.map(\.id) + doc.variables.variables.map(\.id) + doc.variables.collections.map(\.id)
         for n in doc.nodes.values { all += (n.componentProps ?? []).map(\.id) }
         for id in all { byPrefix[Self.prefix(id), default: []].append(id) }
     }
@@ -46,7 +47,7 @@ struct AgentRefs {
 
 enum AgentNodeCodec {
     /// Node fields that name other things by id; shortened on the way out, expanded on the way in.
-    static let referenceKeys: Set<String> = ["target", "componentID", "swapID", "styleID", "textStyleID", "effectStyleID", "imageRef", "sourceID"]
+    static let referenceKeys: Set<String> = ["target", "componentID", "swapID", "styleID", "textStyleID", "effectStyleID", "imageRef", "sourceID", "variationOf"]
 
     /// Every property a node stores (its CodingKeys). Anything else in a patch is reported back.
     static let nodeKeys: Set<String> = [
@@ -56,7 +57,7 @@ enum AgentNodeCodec {
         "booleanOp", "path", "startMarker", "endMarker", "text", "textStyle", "textStyleID", "effectStyleID", "textRuns",
         "imageRef", "lockAspect", "isMask", "exports", "autoLayout", "layoutSizing", "layoutGrids", "constraints",
         "isComponent", "componentID", "sourceID", "overrides", "syncedMainSize", "isComponentSet", "variantProperties",
-        "variantValues", "componentProps", "boundProps", "swapID", "interactions", "flowStart", "overflowScroll",
+        "variantValues", "componentProps", "boundProps", "swapID", "interactions", "flowStart", "overflowScroll", "usageNote", "codeLink", "variationOf",
     ]
 
     /// Fields the app maintains itself; patches can't set them.
@@ -161,7 +162,7 @@ enum AgentNodeCodec {
             "width": .rounded(n.width, places: 100),
             "height": .rounded(n.height, places: 100),
         ]
-        let skip: Set<String> = ["id", "kind", "name", "x", "y", "width", "height", "parentID", "childIDs", "syncedMainSize", "overrides"]
+        let skip: Set<String> = ["id", "kind", "name", "x", "y", "width", "height", "parentID", "childIDs", "syncedMainSize", "overrides", "variableBindings", "variableModes"]
         for (k, v) in raw where !skip.contains(k) {
             if template[k] == v { continue }
             out[k] = present(v, key: k, refs: refs)
@@ -173,6 +174,11 @@ enum AgentNodeCodec {
         if let main = n.componentID, n.isInstance {
             out["componentName"] = .string(Components.displayName(ofMain: main, in: doc))
         }
+        if let bound = n.variableBindings {
+            let names = bound.compactMapValues { doc.variables.variable($0).map { JSONValue.string("$" + $0.name) } }
+            if !names.isEmpty { out["variables"] = .object(names) }
+        }
+        if let modes = modeNames(n.variableModes, in: doc) { out["modes"] = modes }
         if !n.childIDs.isEmpty {
             if depth > 0 {
                 out["children"] = .array(n.childIDs.compactMap { describe($0, in: doc, refs: refs, depth: depth - 1) })
@@ -210,6 +216,103 @@ enum AgentNodeCodec {
         }
     }
 
+    /// Modes as {collection name: mode name}.
+    static func modeNames(_ modes: [String: UUID]?, in doc: DesignDocument) -> JSONValue? {
+        guard let modes else { return nil }
+        var out: [String: JSONValue] = [:]
+        for c in doc.variables.collections {
+            if let id = modes[c.id.uuidString], let m = c.modes.first(where: { $0.id == id }) { out[c.name] = .string(m.name) }
+        }
+        return out.isEmpty ? nil : .object(out)
+    }
+
+    // MARK: Variables
+
+    static func variable(_ name: String, in doc: DesignDocument) throws -> DesignVariable {
+        let plain = name.hasPrefix("$") ? String(name.dropFirst()) : name
+        if let v = doc.variables.named(plain) { return v }
+        if let v = doc.variables.variables.first(where: { $0.id.uuidString.hasPrefix(plain.uppercased()) }), plain.count >= 6 { return v }
+        let known = doc.variables.variables.prefix(40).map(\.name).joined(separator: ", ")
+        throw AgentError("No variable \"\(plain)\"\(known.isEmpty ? "; this document has none yet (see the variables tool)." : ". Variables: \(known).")")
+    }
+
+    /// Merges {collection: mode name | null} into stored modes.
+    static func modes(_ patch: JSONValue, over old: [String: UUID]?, in doc: DesignDocument) throws -> [String: UUID]? {
+        guard let patch = patch.objectValue else { return nil }
+        var out = old ?? [:]
+        for (name, value) in patch {
+            guard let c = doc.variables.collections.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame || $0.id.uuidString.hasPrefix(name.uppercased()) }) else {
+                throw AgentError("No variable collection \"\(name)\". Collections: \(doc.variables.collections.map(\.name).joined(separator: ", ")).")
+            }
+            guard let mode = value.stringValue else { out[c.id.uuidString] = nil; continue }
+            guard let m = c.modes.first(where: { $0.name.caseInsensitiveCompare(mode) == .orderedSame }) else {
+                throw AgentError("\"\(c.name)\" has no mode \"\(mode)\". Modes: \(c.modes.map(\.name).joined(separator: ", ")).")
+            }
+            out[c.id.uuidString] = m.id
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    /// Replaces every "$Name" in a patch with that variable's value for the layer, and returns
+    /// which properties should follow it. Applies `modes` right away.
+    private static func takeVariables(_ patch: inout [String: JSONValue], for id: UUID, in doc: inout DesignDocument) throws -> [(VariableSlot, UUID?)] {
+        var links: [(VariableSlot, UUID?)] = []
+        if let modes = patch.removeValue(forKey: "modes") {
+            let merged = try Self.modes(modes, over: doc.nodes[id]?.variableModes, in: doc)
+            doc.nodes[id]?.variableModes = merged
+        }
+        if let own = patch.removeValue(forKey: "variables")?.objectValue {
+            for (key, value) in own {
+                guard let slot = VariableSlot(key) else { throw AgentError("\"\(key)\" can't follow a variable. Use fill.0, stroke.0, strokeWidth.0, gap, paddingTop/Right/Bottom/Left, cornerRadius, fontSize or opacity.") }
+                guard let name = value.stringValue else { links.append((slot, nil)); continue }
+                let v = try variable(name, in: doc)
+                guard v.kind == slot.kind else { throw AgentError("\(key) needs a \(slot.kind.rawValue) variable; \"\(v.name)\" is a \(v.kind.rawValue).") }
+                links.append((slot, v.id))
+            }
+        }
+        let source = doc
+        func link(_ value: JSONValue?, _ slots: [VariableSlot]) throws -> JSONValue? {
+            guard let name = value?.stringValue, name.hasPrefix("$"), let kind = slots.first?.kind else { return value }
+            let v = try variable(name, in: source)
+            guard v.kind == kind else { throw AgentError("\"\(v.name)\" is a \(v.kind.rawValue) variable, which doesn't fit \(slots[0].key).") }
+            links += slots.map { ($0, v.id) }
+            var resolver = VariableResolver(source.variables)
+            switch resolver.value(v.id, for: id, slot: slots[0], in: source) {
+            case .color(let c)?: return .string(c.css)
+            case .number(let n)?: return .number(n)
+            case nil: throw AgentError("\"\(v.name)\" has no value.")
+            }
+        }
+        func paint(_ value: JSONValue, _ slot: VariableSlot) throws -> JSONValue {
+            guard var o = value.objectValue else { return try link(value, [slot]) ?? value }
+            if let c = o["color"] { o["color"] = try link(c, [slot]) }
+            if case .stroke(let i) = slot, let w = o["width"] { o["width"] = try link(w, [.strokeWidth(i)]) }
+            return .object(o)
+        }
+        for key in ["fill", "color"] { if let v = patch[key] { patch[key] = try paint(v, .fill(0)) } }
+        if let v = patch["stroke"] { patch["stroke"] = try paint(v, .stroke(0)) }
+        if let list = patch["fills"]?.arrayValue { patch["fills"] = .array(try list.enumerated().map { try paint($1, .fill($0)) }) }
+        if let list = patch["strokes"]?.arrayValue { patch["strokes"] = .array(try list.enumerated().map { try paint($1, .stroke($0)) }) }
+        for (key, slot) in [("cornerRadius", VariableSlot.cornerRadius), ("fontSize", .fontSize), ("opacity", .opacity)] {
+            if let v = patch[key] { patch[key] = try link(v, [slot]) }
+        }
+        if var o = patch["autoLayout"]?.objectValue {
+            for key in ["gap", "spacing", "itemSpacing"] { if let v = o[key] { o[key] = try link(v, [.gap]) } }
+            for (key, slots) in [("paddingX", [VariableSlot.paddingLeft, .paddingRight]), ("paddingHorizontal", [.paddingLeft, .paddingRight]),
+                                 ("paddingY", [.paddingTop, .paddingBottom]), ("paddingVertical", [.paddingTop, .paddingBottom]),
+                                 ("paddingTop", [.paddingTop]), ("paddingRight", [.paddingRight]), ("paddingBottom", [.paddingBottom]), ("paddingLeft", [.paddingLeft])] {
+                if let v = o[key] { o[key] = try link(v, slots) }
+            }
+            if let list = o["padding"]?.arrayValue {
+                let sides: [[VariableSlot]] = list.count == 2 ? [[.paddingTop, .paddingBottom], [.paddingRight, .paddingLeft]]
+                    : list.count == 4 ? [[.paddingTop], [.paddingRight], [.paddingBottom], [.paddingLeft]] : []
+                if !sides.isEmpty { o["padding"] = .array(try zip(list, sides).map { try link($0, $1) ?? $0 }) }
+            } else if let v = o["padding"] { o["padding"] = try link(v, [.paddingTop, .paddingRight, .paddingBottom, .paddingLeft]) }
+            patch["autoLayout"] = .object(o)
+        }
+        return links
+    }
+
     // MARK: Writing
 
     /// What a patch asks of a node's geometry, handled apart from the property merge.
@@ -232,6 +335,9 @@ enum AgentNodeCodec {
     static func apply(_ patch: [String: JSONValue], to id: UUID, in doc: inout DesignDocument, refs: AgentRefs, creating: Bool = false) throws -> [String] {
         guard let original = doc.nodes[id] else { throw AgentError("No layer \(refs.short(id)).") }
         var notes: [String] = []
+        var patch = patch
+        let links = try takeVariables(&patch, for: id, in: &doc)
+        defer { for (slot, variable) in links { doc.nodes[id]?.bind(slot, to: variable) } }
         var (props, geometry) = try normalize(patch, node: original, notes: &notes)
 
         // Auto layout switched on. A new frame starts from zero gap and padding, like CSS flex;

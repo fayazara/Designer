@@ -21,6 +21,8 @@ struct InspectorPanel: View {
                         FramePresetsSection(editor: editor)
                     }
                     PageSection(editor: editor)
+                    BriefSection(editor: editor)
+                    LocalVariablesSection(editor: editor)
                     LocalStylesSection(editor: editor)
                     if !editor.currentPage.rootIDs.isEmpty {
                         GroupDivider()
@@ -31,7 +33,10 @@ struct InspectorPanel: View {
                         PathPointSection(editor: editor)
                     }
                     AlignSection(editor: editor, count: nodes.count)
+                    SimilarSection(editor: editor)
+                    OptionSection(editor: editor)
                     ComponentSection(editor: editor, nodes: nodes)
+                    ComponentNotesSection(editor: editor)
                     LayoutSection(editor: editor, nodes: nodes)
                     if editor.selectionHasConstraints { ConstraintsSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .frame }) { AutoLayoutSection(editor: editor, nodes: nodes) }
@@ -43,6 +48,7 @@ struct InspectorPanel: View {
                     GroupDivider()
                     AppearanceSection(editor: editor, nodes: nodes)
                     if nodes.allSatisfy({ $0.kind == .text }) { TypographySection(editor: editor, nodes: nodes) }
+                    VariableBindingsSection(editor: editor, nodes: nodes)
                     // Plain groups have no paint of their own; a boolean owns its fills and strokes.
                     if !nodes.contains(where: { $0.kind == .group && !$0.isBoolean }) {
                         FillSection(editor: editor, nodes: nodes)
@@ -1082,7 +1088,11 @@ private struct PaintRow: View {
             Columns {
                 Group {
                     if paint.kind == .solid {
-                        if let style = editor.styles.color(paint.styleID) {
+                        if let v = editor.boundVariable(.fill(index), in: editor.selectedNodes) {
+                            LinkedStyleField(name: v.name, preview: .color(paint.color), config: editor.fillStylePicker(index, selected: v.id)) {
+                                editor.bindSelection([.fill(index)], to: nil)
+                            }
+                        } else if let style = editor.styles.color(paint.styleID) {
                             LinkedStyleField(name: style.name, preview: .color(style.color), config: editor.fillStylePicker(index, selected: style.id)) {
                                 editor.detachFillStyle(index)
                             }
@@ -1205,6 +1215,10 @@ private struct StrokeRow: View {
                 Group {
                     if let paint = stroke.paint, paint.kind.isGradient {
                         GradientFieldRow(editor: editor, index: index, paint: paint, stroke: true)
+                    } else if let v = editor.boundVariable(.stroke(index), in: editor.selectedNodes) {
+                        LinkedStyleField(name: v.name, preview: .color(stroke.color), config: editor.strokeStylePicker(index, selected: v.id)) {
+                            editor.bindSelection([.stroke(index)], to: nil)
+                        }
                     } else if let style = editor.styles.color(stroke.styleID) {
                         LinkedStyleField(name: style.name, preview: .color(style.color), config: editor.strokeStylePicker(index, selected: style.id)) {
                             editor.detachStrokeStyle(index)

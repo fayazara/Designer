@@ -45,6 +45,7 @@ extension CanvasView {
         drawOverlays(ctx)
         drawPrototypeOverlay(ctx)
         drawMeasurement(ctx)
+        drawCommentPins(ctx)
         drawRulers(ctx)
     }
 

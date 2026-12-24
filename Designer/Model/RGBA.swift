@@ -36,6 +36,9 @@ nonisolated struct RGBA: Codable, Hashable, Sendable {
         return h(r) + h(g) + h(b)
     }
 
+    /// "#RRGGBB", or "#RRGGBBAA" when it isn't opaque.
+    var css: String { "#" + hex + (a < 0.999 ? String(format: "%02X", Int((clamp(a, 0, 1) * 255).rounded())) : "") }
+
     var cgColor: CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: a) }
     var nsColor: NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: a) }
 

@@ -11,12 +11,20 @@ enum AgentGuide {
     static let instructions = """
     Designer is a native macOS design tool (frames, auto layout, components and variants, styles, \
     prototyping). These tools work on the documents open in the app, live: the user sees every change \
-    on their canvas, and each tool call is one step on the document's undo stack (named "Agent: …").
+    on their canvas, and each tool call is one step on the document's undo stack (named "Agent: …"). You work \
+    beside them: your edits don't move their selection or page, undo reverses only your own steps, and \
+    get_changes shows what they edited since you last looked.
 
     Workflow: get_document (pages, frames, selection) → get_tree for structure and ids → change with \
-    create_nodes / update_nodes / run_command → get_screenshot to check the result visually. Tools act on \
-    the current selection when ids are omitted, so "this", "the selected frame" means the selection. \
-    Reuse what the document has: get_styles and apply_style, get_components and {type:"instance"}.
+    create_nodes / update_nodes / run_command → fix what the reply says is worth checking → get_screenshot \
+    to see the result. Tools act on what the user has selected when ids are omitted, so "this", "the selected \
+    frame" means their selection; pass ids for layers you made. \
+    Reuse what the document has: variables ("$Name" as a value), get_styles and apply_style, get_components \
+    and {type:"instance"}. Follow the brief get_document returns.
+
+    With the user: propose what they should decide on as a draft (drafts start, edit, submit); treat their open \
+    comments as tasks; offer directions with explore; repeat an edit with apply_to_similar; try a finished screen \
+    with stress_test. get_guide("teamwork"), ("variables") and ("code") say how.
 
     Layers: ids are short strings like "1A2B3C4D". x/y are relative to the parent frame (top-level \
     layers: page coordinates); width/height are the layer's size. Colours are "#RRGGBB" or "#RRGGBBAA". \
@@ -30,7 +38,7 @@ enum AgentGuide {
     the same tools for loops and bulk edits.
     """
 
-    static let topics = ["workflow", "properties", "layout", "components", "prototyping", "scripting"]
+    static let topics = ["workflow", "properties", "layout", "components", "prototyping", "scripting", "teamwork", "variables", "code"]
 
     static var resources: [JSONValue] {
         topics.map { ["uri": .string("designer://guide/\($0)"), "name": .string("guide-\($0)"), "title": .string("Designer guide: \($0)"), "mimeType": "text/markdown"] }
@@ -49,6 +57,9 @@ enum AgentGuide {
         case "components": components
         case "prototyping": prototyping
         case "scripting": scripting
+        case "teamwork": teamwork
+        case "variables": variables
+        case "code": code
         default: workflow
         }
     }
@@ -62,11 +73,17 @@ enum AgentGuide {
     (e.g. 390×844 for a phone, 1440×900 for desktop). Prefer auto layout for anything that stacks.
     3. Adjust with update_nodes (batch many layers in one call) and run_command (group, booleans, \
     create_component, align, …).
-    4. Look: get_screenshot of the frame you changed. Fix what looks wrong; check text isn't clipped.
+    4. Check: editing tools end with "Worth checking" when the edit brought in cut-off text, low contrast, \
+    overlaps, near-misses in alignment or off-style colours. Fix those (some may be intended), then \
+    get_screenshot of the frame you changed for what only an eye can judge. check_design covers a whole screen.
     5. Reuse: get_styles/apply_style for colours and type; get_components and instances instead of copies.
 
-    Each call is one undo step; undo/redo work too. Errors leave the document unchanged and say what to fix.
-    select_nodes {zoom:true} shows the user what you mean. versions {action:"save"} checkpoints big changes.
+    You share the document with the user. Their selection, page and view stay where they are while you work; \
+    select_nodes {zoom:true} or manage_pages select shows them something. When a reply says they changed the \
+    document, read get_changes: keep their edits, and where they corrected your work, apply the same \
+    correction to similar layers.
+
+    Each call is one undo step; undo/redo reach only your own. Errors leave the document unchanged and say what to fix. versions {action:"save"} checkpoints big changes.
     Files: designs live in ~/Documents/Designer (list_documents lists them); new documents are saved there automatically.
     File paths (export, images, open_document) work under ~/Documents/Designer and ~/Downloads.
     """
@@ -200,17 +217,83 @@ enum AgentGuide {
         """
     }
 
+    static let teamwork = """
+    # Working with the user
+
+    **Direct or draft?** Do what you were plainly asked to do directly: each step can be undone. Use a draft when the \
+    user should decide: a redesign, an answer to a comment, a change that reaches many screens. drafts {action:"start", \
+    name:"Calmer header"}, then edit as usual (get_screenshot shows the draft), then drafts {action:"submit", note:"…"}. \
+    The draft follows the document while you work; where you both changed something, the draft proposes yours. \
+    Asked for changes, you are back in the draft: edit and submit again. Drafts last until the window closes.
+
+    **Comments** are the user's to-do list. comments {action:"list"} → look at the layer (get_screenshot ids) → \
+    drafts {action:"start", comment:"<id>"} → fix → submit. Accepting resolves the comment. If it isn't clear \
+    what they want, reply with one question instead of guessing.
+
+    **Staying around.** When asked to keep an eye on comments, loop: comments list, deal with them, wait_for_user. \
+    What the user says also comes at the end of any reply, so read replies to the end.
+
+    **Directions.** For an open question ("make this better"), explore {action:"start", id, options:["Calm", "Dense"]}. \
+    Make them differ in idea (hierarchy, layout, tone), not only in colour, and keep the content the same. Tell the user \
+    what each is for. They can mix: explore take puts the header of one into another. Then explore keep.
+
+    **Repeating an edit.** After changing one card or screen, or after the user corrected one, apply_to_similar carries the \
+    change to the others and leaves alone what was different on purpose. dryRun first when it might reach far.
+
+    **Before you say it's done:** check_design, stress_test, and a look at the screenshot.
+    """
+
+    static let variables = """
+    # Variables
+
+    A variable is a named colour or number with one value per mode of its collection. variables {action:"set", \
+    collection:"Theme", variables:[{name:"Surface", values:{Light:"#FFFFFF", Dark:"#111113"}, note:"Cards and sheets"}, \
+    {name:"Text/Primary", values:{Light:"#111113", Dark:"#F5F5F7"}}]} makes the collection and its modes as needed. \
+    Name by purpose (Surface, Text/Secondary, Space/M), not by look (Gray 100).
+
+    Use one by giving its name with $: fill:"$Surface", color:"$Text/Primary", stroke:"$Border", strokeWidth, cornerRadius:"$Radius/M", \
+    fontSize, opacity, autoLayout:{gap:"$Space/M", padding:"$Space/L"}. Or variables:{"fill.0":"$Surface", gap:"$Space/M"}, \
+    where null lets go and keeps the value. Setting a plain value also lets go. get_nodes lists what a layer follows under variables.
+
+    Modes: modes:{Theme:"Dark"} on a frame applies to everything in it, and null follows what is around it again; \
+    variables {action:"set_page_mode"} sets a page's. To show a screen in dark, duplicate it and set the copy's mode. \
+    If anything stays light, it isn't using variables.
+
+    Old files: variables {action:"from_styles"} turns colour styles into variables without changing how anything looks. \
+    From code: import {css}. To code: export {format}.
+    """
+
+    static let code = """
+    # Design and code
+
+    You can see both sides: the document here, and the project through your own tools.
+
+    **Designing with real components.** Read the project's components and tokens first. Bring tokens in with variables import (CSS) \
+    or set. For each component you need, make a main component that looks like the real one, with a variant property per \
+    enum prop and component properties for text and booleans, named as in the code; then edit_component {action:"describe", \
+    component, usage:"…", code:{path:"src/components/Button.tsx", symbol:"Button"}}. Design screens with instances of those.
+
+    **Writing code.** get_code gives the structure and exact values, with linked components as uses of the real ones. Treat it as \
+    a draft: match the project's own conventions, use its spacing scale, and replace fixed sizes that should flow.
+
+    **Checking the result.** Run the app, take a screenshot at the frame's size with the same content, and compare_with_screenshot. \
+    Fix what differs, then compare again. Small text differences between browsers and Designer are normal.
+
+    **Staying in sync.** code_sync mark when both agree (note the commit). Later, code_sync changes lists what the design \
+    changed since, by source file; carry it over, then mark again. If the code changed instead, update the components here.
+    """
+
     static let scripting = """
     # Scripting (run_script)
 
     JavaScript (no DOM, no network, no modules). `designer.<tool>(args)` calls any tool except undo, redo, \
-    versions and document management, in camelCase or snake_case: designer.getTree({}), \
+    versions, drafts, comments, code_sync and document management, in camelCase or snake_case: designer.getTree({}), \
     designer.getNodes({ids:[…]}), designer.createNodes({nodes:[…]}), designer.updateNodes({updates:[…]}), \
     designer.findNodes({query:"Button"}), designer.runCommand({command:"group", ids:[…]}). Each returns the \
     tool's JSON (get_tree returns its text). A failing call throws; catch it or let the script fail. \
     `return` a value or console.log(…) to report back.
 
-    The whole script is one undo step, and if it throws, nothing it did is kept. It's stopped after 60 seconds.
+    The whole script lands as one undo step when it finishes, and if it throws, nothing it did is kept. It's stopped after 60 seconds.
 
     Example: a 4×3 grid of cards.
     const ids = [];

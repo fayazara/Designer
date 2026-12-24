@@ -215,8 +215,8 @@ nonisolated enum Components {
         for (id, old) in before {
             guard !cached.contains(id), var n = doc.nodes[id], n.sourceID != nil || n.componentID != nil else { continue }
             var keys = Set(n.overrides ?? [])
-            if n.fills != old.fills { keys.insert(.fills) }
-            if n.strokes != old.strokes || n.strokeSides != old.strokeSides { keys.insert(.strokes) }
+            if n.fills != old.fills || n.bindings(coveredBy: .fills) != old.bindings(coveredBy: .fills) { keys.insert(.fills) }
+            if n.strokes != old.strokes || n.strokeSides != old.strokeSides || n.bindings(coveredBy: .strokes) != old.bindings(coveredBy: .strokes) { keys.insert(.strokes) }
             if n.shadows != old.shadows || n.layerBlur != old.layerBlur || n.backgroundBlur != old.backgroundBlur || n.surfaceEffects != old.surfaceEffects || n.effectStyleID != old.effectStyleID { keys.insert(.effects) }
             if n.sourceID != nil {
                 // Changing a value back to the main's is no override at all.
@@ -289,6 +289,8 @@ nonisolated enum Components {
             if r.changed { result.touched.append(id) }
             if r.structural { result.structural = true }
         }
+        // Instances took the main's values; where they use other modes theirs differ.
+        if !doc.variables.isEmpty { doc.applyVariables(result.touched.flatMap { [$0] + doc.descendants(of: $0) }) }
         return result
     }
 
@@ -340,6 +342,8 @@ nonisolated enum Components {
         r.componentID = mainID
         r.sourceID = nil
         r.overrides = root.overrides
+        r.variationOf = root.variationOf
+        r.variableModes = root.variableModes ?? main.variableModes
         apply(overrides: root.overrides, from: root, to: &r)
         // An instance that was never resized follows its main's size.
         let mainSize = CGSize(width: main.width, height: main.height)
@@ -458,9 +462,9 @@ nonisolated enum Components {
     private static func apply(overrides: [OverrideKey]?, from old: Node, to n: inout Node) {
         for key in overrides ?? [] {
             switch key {
-            case .fills: n.fills = old.fills
-            case .strokes: n.strokes = old.strokes; n.strokeSides = old.strokeSides
-            case .text: n.text = old.text; n.textStyle = old.textStyle; n.textRuns = old.textRuns; n.textStyleID = old.textStyleID
+            case .fills: n.fills = old.fills; n.takeBindings(coveredBy: key, from: old)
+            case .strokes: n.strokes = old.strokes; n.strokeSides = old.strokeSides; n.takeBindings(coveredBy: key, from: old)
+            case .text: n.text = old.text; n.textStyle = old.textStyle; n.textRuns = old.textRuns; n.textStyleID = old.textStyleID; n.takeBindings(coveredBy: key, from: old)
             case .visible: n.isVisible = old.isVisible
             case .effects: n.shadows = old.shadows; n.layerBlur = old.layerBlur; n.backgroundBlur = old.backgroundBlur; n.surfaceEffects = old.surfaceEffects; n.effectStyleID = old.effectStyleID
             case .component: n.swapID = old.swapID

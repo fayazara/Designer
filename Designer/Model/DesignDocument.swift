@@ -10,6 +10,8 @@ nonisolated struct Page: Codable, Identifiable, Equatable, Sendable {
     var guides: [Guide]?
     /// Background of the Present window; nil uses the default. Optional so older documents decode.
     var presentationBackground: RGBA?
+    /// Variable modes for everything on the page (collection id → mode id).
+    var variableModes: [String: UUID]?
 }
 
 /// The whole file: pages, a flat node table and shared image assets.
@@ -27,12 +29,20 @@ nonisolated struct DesignDocument: Codable, Sendable {
     var libraryUse = LibraryUsage()
     /// Set once the document has published itself as a library.
     var libraryPublish: LibraryPublishInfo?
+    /// Named values with modes, e.g. light and dark (see Variables.swift).
+    var variables = VariableLibrary()
+    /// Comments pinned to the canvas (see Collaboration.swift).
+    var comments: [DesignComment] = []
+    /// What is being made, for whom and how it should feel: read by whoever designs here next.
+    var brief: String?
+    /// When design and code last agreed.
+    var codeSync: CodeSyncPoint?
 
     init() {
         pages = [Page(name: "Page 1")]
     }
 
-    private enum CodingKeys: String, CodingKey { case version, pages, nodes, assets, styles, id, libraryUse, libraryPublish }
+    private enum CodingKeys: String, CodingKey { case version, pages, nodes, assets, styles, id, libraryUse, libraryPublish, variables, comments, brief, codeSync }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -51,6 +61,10 @@ nonisolated struct DesignDocument: Codable, Sendable {
         documentID = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         libraryUse = try c.decodeIfPresent(LibraryUsage.self, forKey: .libraryUse) ?? LibraryUsage()
         libraryPublish = try c.decodeIfPresent(LibraryPublishInfo.self, forKey: .libraryPublish)
+        variables = try c.decodeIfPresent(VariableLibrary.self, forKey: .variables) ?? VariableLibrary()
+        comments = try c.decodeIfPresent([DesignComment].self, forKey: .comments) ?? []
+        brief = try c.decodeIfPresent(String.self, forKey: .brief)
+        codeSync = try c.decodeIfPresent(CodeSyncPoint.self, forKey: .codeSync)
         if pages.isEmpty { pages = [Page(name: "Page 1")] }
     }
 
@@ -103,6 +117,10 @@ nonisolated struct DesignDocument: Codable, Sendable {
             try c.encode(document.documentID, forKey: .id)
             if !usage.isEmpty { try c.encode(usage, forKey: .libraryUse) }
             try c.encodeIfPresent(document.libraryPublish, forKey: .libraryPublish)
+            if !document.variables.isEmpty { try c.encode(document.variables, forKey: .variables) }
+            if !document.comments.isEmpty { try c.encode(document.comments, forKey: .comments) }
+            try c.encodeIfPresent(document.brief, forKey: .brief)
+            try c.encodeIfPresent(document.codeSync, forKey: .codeSync)
         }
     }
 

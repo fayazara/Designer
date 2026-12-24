@@ -24,7 +24,15 @@ extension CanvasView {
         if beginGuideInteraction(screen: screen) { return }
         if editor.isPrototyping, editor.tool == .move, prototypeMouseDown(event, screen: screen, page: page) { return }
 
+        if editor.tool == .move || editor.tool == .comment, let pin = commentPin(at: screen) {
+            editor.tool = .move
+            editor.openCommentID = editor.openCommentID == pin ? nil : pin
+            return
+        }
+
         switch editor.tool {
+        case .comment:
+            editor.beginComment(at: page, on: editor.hitChain(at: page, tolerance: 4 / zoom)?.last)
         case .move:
             selectDown(event, screen: screen, page: page, flags: flags)
         case .pen:
@@ -738,6 +746,7 @@ extension CanvasView {
             guard let e = lastMouseEvent ?? NSApp.currentEvent, window != nil else { NSCursor.arrow.set(); return }
             if let cursor = guideHoverCursor { cursor.set(); return }
             let screen = convert(e.locationInWindow, from: nil)
+            if commentPin(at: screen) != nil { NSCursor.pointingHand.set(); return }
             if let cursor = pathEditCursor(screen: screen) { cursor.set(); return }
             if arcHandleHit(screen) != nil || gradientHandleHover(screen) { NSCursor.pointingHand.set(); return }
             if let handle = handleHit(screen), let frame = selectionFrame() {
@@ -893,6 +902,7 @@ extension CanvasView {
         case "l": editor.tool = .line
         case "p": editor.tool = .pen
         case "t": editor.tool = .text
+        case "c": editor.tool = .comment
         case "k": if !editor.selection.isEmpty { editor.isScalePanelOpen.toggle() }
         case "n" where flags.isDisjoint(with: [.option, .control]): editor.stepFrame(forward: true)
         case "=", "+": editor.zoomIn()
@@ -1012,6 +1022,20 @@ extension CanvasView {
         if editor.selectedNodes.contains(where: { $0.kind.isContainer }) {
             add("Ungroup", "g", [.command, .shift]) { [weak self] in self?.editor.ungroupSelection() }
         }
+        menu.addItem(.separator())
+        if editor.canDuplicateAsOption { add("Duplicate as Option") { [weak self] in self?.editor.duplicateAsOption() } }
+        if editor.selectedOption != nil { add("Keep This Option") { [weak self] in self?.editor.keepSelectedOption() } }
+        let targets = editor.optionTargets
+        if !targets.isEmpty {
+            let item = NSMenuItem(title: "Use in", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for t in targets { sub.addItem(ClosureMenuItem(title: t.name, keyEquivalent: "") { [weak self] in self?.editor.useSelection(in: t.id) }) }
+            item.submenu = sub
+            menu.addItem(item)
+        }
+        add("Apply Last Change to Similar") { [weak self] in self?.editor.applyLastChangeToSimilar() }
+        if editor.canStressTest { add("Stress Test…") { [weak self] in self?.editor.beginStressTest() } }
+        add("Add Comment", "c", []) { [weak self] in self?.editor.commentOnSelection() }
         if editor.canCreateBoolean || editor.selectionIsBoolean {
             menu.addItem(.separator())
             for (op, key) in [(BooleanOp.union, "u"), (.subtract, "s"), (.intersect, "i"), (.exclude, "x")] {

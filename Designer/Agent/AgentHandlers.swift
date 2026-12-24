@@ -1,11 +1,20 @@
 import AppKit
 import Foundation
 
-/// Tool implementations for one document. Every change is made on a copy of the document and
-/// committed with `Editor.perform` only when the whole call succeeded, so a tool call is one
-/// undo step and a failure leaves the document untouched.
+/// Tool implementations for one document. Editing tools run on a private copy of the editor
+/// (`editor`), which `AgentParticipant` commits to the one in the window (`host`) only when the
+/// whole call succeeded, so a tool call is one undo step, a failure leaves the document
+/// untouched, and the user's selection and page stay theirs.
 struct AgentHandlers {
     let editor: Editor
+    let host: Editor
+    let reveal = AgentReveal()
+
+    init(editor: Editor, host: Editor? = nil) {
+        self.editor = editor
+        self.host = host ?? editor
+    }
+
     var doc: DesignDocument { editor.document }
 
     // MARK: Helpers
@@ -140,8 +149,9 @@ struct AgentHandlers {
         let view = editor.visiblePageRect
         return [.json(JSONValue.compact([
             "id": .string(ws.id(of: editor)),
-            "title": .string(ws.title(of: editor)),
-            "path": .optional(ws.nsDocument(of: editor)?.fileURL?.path),
+            "title": .string(ws.title(of: host)),
+            "path": .optional(ws.nsDocument(of: host)?.fileURL?.path),
+            "brief": .optional(doc.brief),
             "currentPage": ["id": .string(r.short(editor.currentPageID)), "name": .string(editor.currentPage.name)],
             "pages": .array(pages),
             "selection": .array(doc.sortedByZ(Array(editor.selection)).map { brief($0, refs: r) }),
@@ -152,6 +162,11 @@ struct AgentHandlers {
             "styles": ["colors": .number(Double(doc.styles.colors.count)), "texts": .number(Double(doc.styles.texts.count)),
                        "effects": .number(Double(doc.styles.effects.count))],
             "components": .number(Double(Components.mainComponents(in: doc).count)),
+            "variables": doc.variables.isEmpty ? .null : .array(doc.variables.collections.map { c in
+                .string("\(c.name) (\(c.modes.map(\.name).joined(separator: ", "))): \(doc.variables.variables.filter { $0.collectionID == c.id }.count)")
+            }),
+            "openComments": .number(Double(doc.comments.filter(\.isOpen).count)),
+            "draft": .optional(editor.draftHost?.drafts.first { $0.editor === editor }.map { "You are in your draft \"\($0.name)\": this is the document with its edits." }),
             "layers": .number(Double(doc.nodes.count)),
         ]))]
     }
@@ -364,13 +379,14 @@ struct AgentHandlers {
             guard !defs.isEmpty else { return .null }
             return .array(defs.map { ["id": .string(r.short($0.id)), "name": .string($0.name), "kind": .string($0.kind.rawValue), "default": .string($0.defaultValue)] })
         }
+        func code(_ n: Node) -> JSONValue { n.codeLink.map { JSONValue.compact(["path": .string($0.path), "symbol": .optional($0.symbol)]) } ?? .null }
         func pageName(_ id: UUID) -> JSONValue { .optional(doc.pageIndex(containing: id).map { doc.pages[$0].name }) }
         let sets: [JSONValue] = Components.componentSets(in: doc).compactMap { set in
             guard let n = doc.nodes[set] else { return nil }
             let variants = Components.variants(of: set, in: doc)
             let names = Components.variantPropertyNames(of: set, in: doc)
             return JSONValue.compact([
-                "id": .string(r.short(set)), "name": .string(n.name), "page": pageName(set),
+                "id": .string(r.short(set)), "name": .string(n.name), "page": pageName(set), "usage": .optional(n.usageNote), "code": code(n),
                 "variantProperties": .object(Dictionary(uniqueKeysWithValues: names.map { ($0, JSONValue.array(Components.values(of: $0, in: set, doc: doc).map { .string($0) })) })),
                 "variants": .array(variants.compactMap { v in
                     guard let vn = doc.nodes[v] else { return nil }
@@ -382,7 +398,7 @@ struct AgentHandlers {
         let mains: [JSONValue] = Components.mainComponents(in: doc).filter { Components.setContaining($0, in: doc) == nil }.compactMap { id in
             guard let n = doc.nodes[id] else { return nil }
             return JSONValue.compact([
-                "id": .string(r.short(id)), "name": .string(n.name), "page": pageName(id),
+                "id": .string(r.short(id)), "name": .string(n.name), "page": pageName(id), "usage": .optional(n.usageNote), "code": code(n),
                 "size": .string("\(Int(n.width))×\(Int(n.height))"),
                 "properties": props(id),
                 "instances": .number(Double(Components.instances(of: id, in: doc).count)),
@@ -402,19 +418,20 @@ struct AgentHandlers {
         // White, not the app's appearance-based default: an agent can't see whether the Mac is in
         // dark mode, so the same spec must give the same design.
         var builder = AgentBuilder(doc: doc, pageIndex: pi, frameFill: .white)
+        builder.catalog = editor.libraryCatalog
         for (i, spec) in specs.enumerated() {
             do { try builder.build(spec, parent: parent, index: index.map { $0 + i }) } catch let e as AgentError {
                 throw AgentError(specs.count > 1 ? "nodes[\(i)]: \(e.message) Nothing was created." : "\(e.message) Nothing was created.")
             }
         }
-        let built = builder.doc
+        let built = builder.doc, page = doc.pages[pi]
         let roots = parent.map { p in built.nodes[p]?.childIDs.filter { builder.doc.nodes[$0] != nil && doc.nodes[$0] == nil } ?? [] } ?? builder.created
         editor.commitTextEditing()
         editor.perform(specs.count == 1 ? "Agent: Create Layer" : "Agent: Create Layers") { $0 = built }
-        if pi != editor.pageIndex, parent == nil { editor.selectPage(doc.pages[pi].id) }
-        if args.bool("select", default: true) { editor.selection = Set(roots.filter { doc.nodes[$0] != nil }) }
+        if args.bool("select", default: false) { show(roots) }
         let after = refs()
         var reply: [String: JSONValue] = ["created": .array(roots.map { outline($0, refs: after) })]
+        if page.id != host.currentPageID { reply["page"] = .string("\(page.name) (the user is on \(host.currentPage.name))") }
         if !builder.notes.isEmpty { reply["notes"] = .array(Array(Set(builder.notes)).sorted().map { .string($0) }) }
         return [.json(.object(reply))]
     }
@@ -507,6 +524,8 @@ struct AgentHandlers {
         let before = editor.contentVersion
         try AgentCommands.run(command, on: editor)
         let changed = editor.contentVersion != before
+        // Run on what the user had selected, it leaves them with the result, as the menu would.
+        if changed, args.strings("ids")?.isEmpty ?? true { reveal.selection = editor.selection }
         return selectionReply(changed ? "Ran \(command)." : "Ran \(command); the document didn't change (it may not apply to these layers).")
     }
 
@@ -515,21 +534,43 @@ struct AgentHandlers {
         let ids = try nodes(args, refs: r, defaultToSelection: false)
         if let pi = doc.pageIndex(containing: ids[0]), pi != editor.pageIndex { editor.selectPage(doc.pages[pi].id) }
         editor.selection = Set(ids.filter { doc.pageIndex(containing: $0) == editor.pageIndex })
-        if args.bool("zoom", default: false) { editor.zoomToSelection() }
+        let zooms = args.bool("zoom", default: false)
+        if editor !== host { reveal.selection = editor.selection; reveal.zooms = zooms } else if zooms { editor.zoomToSelection() }
         return selectionReply("Selected.")
     }
 
-    func undo(_ args: AgentArguments, redo: Bool) -> [JSONValue] {
-        editor.commitTextEditing()
-        guard let um = editor.undoManager else { return [.text("This document has no undo history yet.")] }
-        var done: [String] = []
-        for _ in 0..<max(1, args.int("steps", default: 1)) {
-            guard redo ? um.canRedo : um.canUndo else { break }
-            done.append(redo ? um.redoActionName : um.undoActionName)
-            if redo { um.redo() } else { um.undo() }
+    /// Has the user end up looking at `ids` once the call's work is in the document.
+    private func show(_ ids: [UUID]) {
+        reveal.selection = Set(ids)
+        if editor === host { reveal.apply(to: host) }
+    }
+
+    /// Everything others changed since the agent last asked, then forgotten.
+    func getChanges(_ state: AgentParticipant.State) -> [JSONValue] {
+        let log = state.others
+        state.others.clear()
+        guard !log.isEmpty else { return [.text("Nobody else has changed this document since you last looked.")] }
+        let r = refs()
+        let list = log.ordered.map { Self.describe($0, refs: r) }
+        return [.json(JSONValue.compact(["changes": .array(list), "alsoChanged": log.omitted > 0 ? .string("\(log.omitted) more layers, not listed") : .null]))]
+    }
+
+    /// Checks layers and everything in them, or a page. Reads only a snapshot, so it can run in the background.
+    func checkDesign(_ args: AgentArguments) throws -> Drawing {
+        let r = refs()
+        let roots: [UUID]
+        if let list = args.strings("ids"), !list.isEmpty { roots = try list.map { try node($0, refs: r) } }
+        else if let p = try page(args.optionalString("page"), refs: r) { roots = doc.pages[p].rootIDs }
+        else { roots = editor.selection.isEmpty ? editor.currentPage.rootIDs : doc.sortedByZ(Array(editor.selection)) }
+        let limit = args.int("limit", default: 40)
+        let doc = doc
+        return {
+            var seen = Set<UUID>()
+            let ids = roots.flatMap { [$0] + doc.descendants(of: $0) }.filter { seen.insert($0).inserted }
+            let issues = AgentChecks.run(ids, in: doc)
+            guard !issues.isEmpty else { return [.text("Checked \(ids.count) layers: nothing found. This covers text, contrast, overlaps, alignment, spacing and styles; look at a screenshot for the rest.")] }
+            return [.text("Checked \(ids.count) layers, \(issues.count) thing\(issues.count == 1 ? "" : "s") to look at. Some may be intended.\n" + AgentChecks.report(issues, in: doc, refs: r, limit: limit))]
         }
-        guard !done.isEmpty else { return [.text("Nothing to \(redo ? "redo" : "undo").")] }
-        return [.text("\(redo ? "Redid" : "Undid"): \(done.map { $0.isEmpty ? "edit" : $0 }.joined(separator: ", ")).")]
     }
 
     func managePages(_ args: AgentArguments) throws -> [JSONValue] {
@@ -541,9 +582,11 @@ struct AgentHandlers {
             return pi
         }
         editor.commitTextEditing()
+        var touched: UUID?
         switch action {
         case "create":
             editor.addPage()
+            touched = editor.currentPageID
             if let name = args.optionalString("name") { editor.renamePage(editor.currentPageID, to: name) }
         case "rename": editor.renamePage(doc.pages[try target()].id, to: try args.string("name"))
         case "delete":
@@ -551,8 +594,12 @@ struct AgentHandlers {
             editor.deletePage(doc.pages[try target()].id)
         case "duplicate":
             editor.duplicatePage(doc.pages[try target()].id)
+            touched = editor.currentPageID
             if let name = args.optionalString("name") { editor.renamePage(editor.currentPageID, to: name) }
-        case "select": editor.selectPage(doc.pages[try target()].id)
+        case "select":
+            let id = doc.pages[try target()].id
+            editor.selectPage(id)
+            if editor !== host { reveal.page = id }
         case "set_background":
             let i = pi ?? editor.pageIndex
             guard let c = RGBA(hex: try args.string("color")) else { throw AgentError("color must be #RRGGBB.") }
@@ -560,8 +607,10 @@ struct AgentHandlers {
         default: throw AgentError("Unknown action \(action).")
         }
         let after = refs()
-        return [.json(["currentPage": .string(editor.currentPage.name),
-                       "pages": .array(doc.pages.map { ["id": .string(after.short($0.id)), "name": .string($0.name)] })])]
+        // Pages made here stay in the background; "select" is what turns the user's page.
+        let shown = reveal.page.flatMap { id in doc.pages.first { $0.id == id } } ?? host.currentPage
+        return [.json(JSONValue.compact(["page": touched.map { .string(after.short($0)) } ?? .null, "userIsOn": .string(shown.name),
+                       "pages": .array(doc.pages.map { ["id": .string(after.short($0.id)), "name": .string($0.name)] })]))]
     }
 
     // MARK: Styles
@@ -690,6 +739,19 @@ struct AgentHandlers {
         let pi = editor.pageIndex
         var made: UUID?
         switch action {
+        case "describe":
+            // The set speaks for its variants.
+            let c = try id("component")
+            guard doc.nodes[c]?.isVariantSet == true || doc.nodes[c]?.isComponent == true else { throw AgentError("\"component\" must be a main component or component set.") }
+            try transact("Agent: Describe Component") { d, _ in
+                if let usage = args.raw["usage"] { d.nodes[c]?.usageNote = usage.stringValue.flatMap { $0.isEmpty ? nil : $0 } }
+                if let link = args.raw["code"] {
+                    if link.isNull { d.nodes[c]?.codeLink = nil } else {
+                        guard let path = link["path"]?.stringValue ?? link.stringValue, !path.isEmpty else { throw AgentError("code needs a \"path\", e.g. {path:\"src/Button.tsx\", symbol:\"Button\"}.") }
+                        d.nodes[c]?.codeLink = CodeLink(path: path, symbol: link["symbol"]?.stringValue)
+                    }
+                }
+            }
         case "add_variant_property":
             let s = try set()
             try transact("Agent: Add Variant Property") { d, _ in

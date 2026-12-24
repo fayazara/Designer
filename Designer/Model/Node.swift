@@ -575,6 +575,17 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
     var flowStart: String?
     var overflowScroll: OverflowScrolling?
 
+    /// Which variable each property follows (`VariableSlot.key` → variable id), and the variable
+    /// modes this layer and everything in it use (collection id → mode id). See Variables.swift.
+    var variableBindings: [String: UUID]?
+    var variableModes: [String: UUID]?
+    /// When to use this component and when not, for people and agents.
+    var usageNote: String?
+    /// Where this component lives in code.
+    var codeLink: CodeLink?
+    /// The top-level frame this one is an alternative to (see Exploration.swift).
+    var variationOf: UUID?
+
     init(kind: NodeKind, name: String, rect: CGRect) {
         self.kind = kind
         self.name = name

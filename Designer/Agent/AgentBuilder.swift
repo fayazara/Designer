@@ -18,6 +18,8 @@ struct AgentBuilder {
     private var nameCounts: [NodeKind: Int] = [:]
     /// Assets an image or SVG brought in, to add to the document.
     let frameFill: RGBA
+    /// Where instances of library components that aren't in the document yet come from.
+    var catalog: LibraryCatalog?
 
     init(doc: DesignDocument, pageIndex: Int, frameFill: RGBA) {
         self.doc = doc
@@ -139,7 +141,7 @@ struct AgentBuilder {
         guard let ref = o.removeValue(forKey: "component")?.stringValue else {
             throw AgentError("An instance needs \"component\": the id of a main component (see get_components).")
         }
-        guard var mainID = refs.resolve(ref) ?? componentNamed(ref) else { throw AgentError("No component \"\(ref)\". Call get_components.") }
+        guard var mainID = try refs.resolve(ref).flatMap({ doc.nodes.contains($0) ? $0 : nil }) ?? componentNamed(ref) ?? libraryComponent(ref) else { throw AgentError("No component \"\(ref)\". Call get_components.") }
         // A component set stands for its default (first) variant.
         if doc.nodes[mainID]?.isVariantSet == true, let first = Components.variants(of: mainID, in: doc).first { mainID = first }
         guard doc.nodes[mainID]?.isComponent == true else { throw AgentError("\"\(doc.nodes[mainID]?.name ?? ref)\" is not a main component.") }
@@ -160,6 +162,22 @@ struct AgentBuilder {
             try AgentBuilder.setInstanceProperties(made.root, props, in: &doc, refs: refs)
         }
         return made.root
+    }
+
+    /// Brings a component of an enabled library into the document. Returns its main.
+    private mutating func libraryComponent(_ ref: String) throws -> UUID? {
+        guard let catalog else { return nil }
+        for library in catalog.libraries {
+            let list = library.manifest.listedComponents
+            guard let c = list.first(where: { $0.id.uuidString.hasPrefix(ref.uppercased()) && ref.count >= 8 }) ?? list.first(where: { $0.name.caseInsensitiveCompare(ref) == .orderedSame }) else { continue }
+            guard doc.libraryUse.enabled.contains(where: { $0.id == library.manifest.id }) else {
+                throw AgentError("\"\(c.name)\" is in the library \"\(library.manifest.name)\", which is off in this document. Turn it on with libraries {action:\"enable\"}.")
+            }
+            guard let snapshot = catalog.snapshot(for: library.manifest.id), LibraryCache.cache(c.id, from: snapshot, in: &doc) else { throw AgentError("Couldn't read \"\(c.name)\" from its library.") }
+            refs = AgentRefs(doc)
+            return doc.libraryUse.item(c.id)?.mains.first
+        }
+        return nil
     }
 
     private func componentNamed(_ name: String) -> UUID? {

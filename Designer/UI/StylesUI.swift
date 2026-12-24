@@ -35,17 +35,28 @@ extension Editor {
     var typeStyleEntries: [StyleEntry] { styleEntries(styles.texts, library: \.libraryID) { StyleEntry(id: $0.id, name: $0.name, preview: .text($0)) } }
     var effectStyleEntries: [StyleEntry] { styleEntries(styles.effects, library: \.libraryID) { StyleEntry(id: $0.id, name: $0.name, preview: .effect($0)) } }
 
+    /// Colour variables as the first selected layer would get them, then the colour styles.
+    var colorEntries: [StyleEntry] {
+        var resolver = VariableResolver(variables)
+        let layer = selection.first
+        return variables.variables.filter { $0.kind == .color }.map { v in
+            let c = variables.collection(v.collectionID)
+            let value = layer.flatMap { resolver.value(v.id, for: $0, slot: .fill(0), in: document) } ?? c.flatMap { c in c.modes.first.flatMap { v.value(in: $0.id, of: c) } }
+            return StyleEntry(id: v.id, name: v.name, preview: .color(value?.color ?? .black), section: c?.name)
+        } + colorStyleEntries
+    }
+
     func fillStylePicker(_ index: Int, selected: UUID?) -> StylePickerConfig {
-        StylePickerConfig(title: "Color styles", entries: colorStyleEntries, selected: selected,
+        StylePickerConfig(title: "Color styles", entries: colorEntries, selected: selected,
                           createName: StyleName.unique("Color", among: styles.colors.map(\.name)),
-                          onPick: { [self] in applyColorStyle($0, toFill: index) },
+                          onPick: { [self] in if variables.variable($0) != nil { bindSelection([.fill(index)], to: $0) } else { applyColorStyle($0, toFill: index) } },
                           onCreate: { [self] in createColorStyleFromFill(index, name: $0) })
     }
 
     func strokeStylePicker(_ index: Int, selected: UUID?) -> StylePickerConfig {
-        StylePickerConfig(title: "Color styles", entries: colorStyleEntries, selected: selected,
+        StylePickerConfig(title: "Color styles", entries: colorEntries, selected: selected,
                           createName: StyleName.unique("Color", among: styles.colors.map(\.name)),
-                          onPick: { [self] in applyColorStyle($0, toStroke: index) },
+                          onPick: { [self] in if variables.variable($0) != nil { bindSelection([.stroke(index)], to: $0) } else { applyColorStyle($0, toStroke: index) } },
                           onCreate: { [self] in createColorStyleFromStroke(index, name: $0) })
     }
 

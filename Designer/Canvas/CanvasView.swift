@@ -162,6 +162,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var rotationLabel: String?
     var lastMouseEvent: NSEvent?
     var rulers = RulerState()
+    var commentPopover: NSPopover?
+    var commentPopoverID: UUID?
+    let commentPopoverDelegate = CommentPopoverDelegate()
     /// An interaction arrow being dragged in Prototype mode (CanvasView+Prototype).
     var protoDrag: PrototypeDrag?
 
@@ -210,6 +213,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             guard let self, self.textView == nil else { return }
             self.window?.makeFirstResponder(self)
         }
+        editor.onOpenComment = { [weak self] in self?.syncCommentPopover() }
         editor.onPenAction = { [weak self] action in
             guard let self, self.editor.tool == .pen else { return }
             switch action {

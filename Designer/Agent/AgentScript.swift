@@ -4,18 +4,21 @@ import JavaScriptCore
 /// `run_script`: JavaScript with a `designer` object whose methods are the tools.
 ///
 /// The script runs on its own thread, so a long or runaway loop never freezes the window; each
-/// `designer.*` call hops to the main actor and runs the tool there. Undo registration is off
-/// while it runs and one undo step is registered at the end, or, if the script throws or times
-/// out, the document goes back to how it was.
+/// `designer.*` call hops to the main actor and runs the tool there. It works on a copy of the
+/// document, which arrives as one undo step at the end; if the script throws or times out the
+/// copy is dropped. The user can keep working meanwhile: their edits are merged with the script's.
 enum AgentScript {
     static let timeLimit: TimeInterval = 60
 
     /// Tools a script can't call: they'd fight the batch (undo), wait on the user, or nest.
-    static let unavailable: Set<String> = ["undo", "redo", "versions", "run_script", "create_document", "open_document", "save_document", "list_documents"]
+    static let unavailable: Set<String> = ["undo", "redo", "versions", "get_changes", "run_script", "create_document", "open_document", "save_document", "list_documents",
+                                            "drafts", "comments", "wait_for_user", "code_sync"]
 
-    static func run(_ code: String, editor: Editor) async throws -> [JSONValue] {
-        let state = ScriptState(editor: editor, toolNames: AgentTools.names.subtracting(unavailable).sorted())
-        let batch = editor.beginAgentBatch()
+    static func run(_ code: String, editor host: Editor, as agent: AgentParticipant = AgentParticipant()) async throws -> [JSONValue] {
+        try await AgentParticipant.waitForUser(host)
+        let h = AgentHandlers(editor: Editor(copying: host), host: host)
+        let base = h.editor.document
+        let state = ScriptState(handlers: h, toolNames: AgentTools.names.subtracting(unavailable).sorted())
         // Cancelled when the script ends, so a closed document isn't kept for the rest of the limit.
         let timer = Task { @MainActor in
             guard (try? await Task.sleep(for: .seconds(timeLimit))) != nil else { return }
@@ -33,12 +36,13 @@ enum AgentScript {
         var reply: [JSONValue] = []
         switch outcome {
         case .success(let value):
-            editor.endAgentBatch(batch, name: "Agent: Script", commit: true)
+            try await AgentParticipant.waitForUser(host)
+            let notes = try agent.commit(h, base: base, name: "Agent: Script")
             var text = state.logs.joined(separator: "\n")
             if let value, value != "undefined" { text += (text.isEmpty ? "" : "\n") + value }
             reply.append(.text(text.isEmpty ? "Done." : text))
+            reply += notes
         case .failure(let message):
-            editor.endAgentBatch(batch, name: "Agent: Script", commit: false)
             let logs = state.logs.isEmpty ? "" : "\nLogged before the error:\n" + state.logs.joined(separator: "\n")
             throw AgentError(message + logs)
         }
@@ -52,7 +56,7 @@ enum AgentScript {
 
     /// Shared between the script thread and the main actor.
     nonisolated final class ScriptState: @unchecked Sendable {
-        let editor: Editor
+        let handlers: AgentHandlers
         let toolNames: [String]
         private let lock = NSLock()
         private var _logs: [String] = []
@@ -63,7 +67,7 @@ enum AgentScript {
             set { lock.withLock { done = newValue } }
         }
 
-        init(editor: Editor, toolNames: [String]) { self.editor = editor; self.toolNames = toolNames }
+        init(handlers: AgentHandlers, toolNames: [String]) { self.handlers = handlers; self.toolNames = toolNames }
 
         var logs: [String] { lock.withLock { _logs } }
         func log(_ s: String) { lock.withLock { if _logs.count < 500 { _logs.append(String(s.prefix(4000))) } } }
@@ -141,7 +145,7 @@ enum AgentScript {
                 do {
                     guard !unavailable.contains(name) else { throw AgentError("\(name) isn't available inside scripts.") }
                     let args = try JSONValue.decoder.decode(JSONValue.self, from: Data(json.utf8))
-                    guard let content = try AgentTools.dispatch(name, AgentArguments(args), AgentHandlers(editor: state.editor)) else {
+                    guard let content = try AgentTools.dispatch(name, AgentArguments(args), state.handlers) else {
                         throw AgentError("Unknown tool \(name).")
                     }
                     response = ["value": value(of: content)]

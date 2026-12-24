@@ -175,7 +175,7 @@ struct AgentTests {
         #expect(abs(image.width - (320 - 48)) < 0.5)
         #expect(abs(card.height - (24 + title.height + 12 + 120 + 24)) < 0.5)
         // One undo step takes the whole thing away.
-        #expect(e.selection == [card.id])
+        #expect(e.selection.isEmpty, "the user's selection is theirs")
         e.undoManager?.undo()
         #expect(e.document.nodes.isEmpty)
     }

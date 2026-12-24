@@ -35,7 +35,7 @@ struct DesignerApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified(showsTitle: true))
-        .commands { DesignerCommands(); SearchCommands(); VersionHistoryCommands(); LibraryCommands() }
+        .commands { DesignerCommands(); SearchCommands(); VersionHistoryCommands(); LibraryCommands(); AgentWorkCommands() }
 
         Settings {
             TabView {

@@ -70,6 +70,12 @@ enum AgentCommands {
 
     static let all: [String] = table.map(\.0)
 
+    /// Commands about what the user sees, which run in their window rather than on a copy.
+    static let viewing: Set<String> = [
+        "zoom_to_fit", "zoom_to_selection", "zoom_to_100", "toggle_outlines", "toggle_rulers",
+        "toggle_layout_grids", "next_frame", "previous_frame", "present", "go_to_main_component",
+    ]
+
     /// Commands that act on a selection and do nothing without one.
     private static let needsSelection: Set<String> = Set(all).subtracting([
         "select_all", "select_none", "zoom_to_fit", "zoom_to_100", "toggle_outlines", "toggle_rulers",

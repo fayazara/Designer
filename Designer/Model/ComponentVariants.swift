@@ -69,6 +69,9 @@ extension Node {
         componentProps = nil
         boundProps = nil
         swapID = nil
+        usageNote = nil
+        codeLink = nil
+        variationOf = nil
     }
 }
 

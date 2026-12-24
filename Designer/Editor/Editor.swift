@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 
 enum Tool: String, CaseIterable, Identifiable {
-    case move, hand, frame, rectangle, ellipse, polygon, star, line, arrow, pen, pencil, text
+    case move, hand, frame, rectangle, ellipse, polygon, star, line, arrow, pen, pencil, text, comment
 
     var id: String { rawValue }
 
@@ -21,6 +21,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .pen: "Pen"
         case .pencil: "Pencil"
         case .text: "Text"
+        case .comment: "Comment"
         }
     }
 
@@ -38,6 +39,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .pen: "pencil.tip"
         case .pencil: "scribble"
         case .text: "textformat"
+        case .comment: "text.bubble"
         }
     }
 
@@ -53,6 +55,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .pen: "P"
         case .pencil: "⇧P"
         case .text: "T"
+        case .comment: "C"
         default: nil
         }
     }
@@ -195,6 +198,33 @@ final class Editor {
         didSet { if zoomLevel != camera.zoom { zoomLevel = camera.zoom }; invalidateCanvas() }
     }
     @ObservationIgnored weak var undoManager: UndoManager?
+    /// Changes with every step registered, undone or redone, so an agent can tell whether its own
+    /// step is still the latest one.
+    @ObservationIgnored private(set) var undoMark = 0
+    @ObservationIgnored private(set) var lastActionName: String?
+    /// What each connected agent knows and did here (see AgentParticipant).
+    @ObservationIgnored var agentStates: [UUID: AgentParticipant.State] = [:]
+    /// Agents' proposals the user hasn't decided on (see AgentDraft).
+    var drafts: [AgentDraft] = []
+    /// The draft open in the review sheet.
+    var reviewingDraft: AgentDraft?
+    /// How the last drafts ended, for agents that come back later.
+    @ObservationIgnored var draftOutcomes: [String] = []
+    /// For the copy a draft is made on: the window's editor.
+    @ObservationIgnored weak var draftHost: Editor?
+    /// The comment whose thread is open, and one being written that isn't in the document yet.
+    var openCommentID: UUID? { didSet { if oldValue != openCommentID { invalidateCanvas(); onOpenComment?() } } }
+    var commentDraft: DesignComment?
+    /// Replies typed but not sent, kept while the thread is closed.
+    @ObservationIgnored var unsentReplies: [UUID: String] = [:]
+    @ObservationIgnored var onOpenComment: (() -> Void)?
+    var isVariablesPresented = false
+    /// The layer whose stress test is showing.
+    var stressTestID: UUID?
+    /// Agents waiting for the user to say something.
+    var listeningAgents = 0
+    /// The documents before the last edits, newest last, to tell what someone just did to a layer.
+    @ObservationIgnored private(set) var recentDocuments: [DesignDocument] = []
     @ObservationIgnored var hoveredID: UUID? { didSet { if oldValue != hoveredID { invalidateCanvas() } } }
     @ObservationIgnored var viewportSize: CGSize = .zero
 
@@ -234,8 +264,30 @@ final class Editor {
         // Bring instances in line with their mains (and detach orphans) once, on open.
         var opened = document
         Components.sync(&opened)
+        opened.applyVariables()
         self.document = opened
         currentPageID = document.pages[0].id
+    }
+
+    /// A private copy for an agent to work on: the same document, selection and view, with no
+    /// window and no undo history.
+    init(copying other: Editor) {
+        document = other.document
+        currentPageID = other.currentPageID
+        selection = other.selection
+        camera = other.camera
+        viewportSize = other.viewportSize
+        snapToPixels = other.snapToPixels
+        recentDocuments = other.recentDocuments
+        didInitialFit = true
+        sharedLibraries.catalog = other.sharedLibraries.catalog
+    }
+
+    /// Lets go of a page or layers that an edit from elsewhere removed.
+    func dropMissingFocus() {
+        if document.pageIndex(of: currentPageID) == nil { selectPage(document.pages[0].id) }
+        if selection.contains(where: { !document.nodes.contains($0) }) { selection = selection.filter { document.nodes.contains($0) } }
+        if let id = editingPathID, !document.nodes.contains(id) { editingPathID = nil }
     }
 
     // MARK: Pages
@@ -374,10 +426,13 @@ final class Editor {
     private func snapshot() -> Snapshot { Snapshot(document: document, selection: selection, pageID: currentPageID) }
 
     /// One undoable step.
-    func perform(_ name: String, structure: Bool = true, _ body: (inout DesignDocument) -> Void) {
+    ///
+    /// `landing` brings in work that was done and settled on a copy (an agent's, a draft's): what it
+    /// says about overrides and variables stands, rather than being worked out again from the values.
+    func perform(_ name: String, structure: Bool = true, landing: Bool = false, _ body: (inout DesignDocument) -> Void) {
         let before = snapshot()
         body(&document)
-        let edit = settle(from: before.document, discrete: true)
+        let edit = settle(from: before.document, discrete: true, landing: landing)
         discardUnusedAssets(since: before.document, edited: edit.ids)
         coalesce = nil
         registerUndo(before, name: name)
@@ -408,10 +463,12 @@ final class Editor {
     /// touched, then the auto layouts around it (and around `extra`, whether or not they
     /// changed). Returns every layer that changed, and whether syncing instances changed the
     /// layer tree.
-    private func settle(from before: DesignDocument, discrete: Bool, extra: [UUID] = []) -> (ids: [UUID], structural: Bool) {
+    private func settle(from before: DesignDocument, discrete: Bool, landing: Bool = false, extra: [UUID] = []) -> (ids: [UUID], structural: Bool) {
         let edited = document.nodes
         var ids = edited.changes(since: before.nodes)
-        let comp = componentPass(ids, before: before, discrete: discrete)
+        if !landing { document.releaseEditedVariables(ids, before: before) }
+        let comp = componentPass(ids, before: before, discrete: discrete, recording: !landing)
+        document.applyVariables(after: ids, before: before)
         if !suspendsAutoLayout {
             AutoLayoutEngine.solve(&document, ids: ids + extra + comp.touched.flatMap { [$0] + document.descendants(of: $0) })
         }
@@ -426,8 +483,8 @@ final class Editor {
 
     /// Notes what an instance's layers now override, then rewrites the instances that follow
     /// from the edited layers.
-    private func componentPass(_ ids: [UUID], before: DesignDocument, discrete: Bool) -> Components.SyncResult {
-        let mirrored = Components.mirroredLayers(ids, in: before)
+    private func componentPass(_ ids: [UUID], before: DesignDocument, discrete: Bool, recording: Bool) -> Components.SyncResult {
+        let mirrored = recording ? Components.mirroredLayers(ids, in: before) : [:]
         if !mirrored.isEmpty { Components.recordOverrides(in: &document, before: mirrored) }
         switch componentScope(ids, before: before, discrete: discrete) {
         case .none: return Components.SyncResult()
@@ -520,6 +577,10 @@ final class Editor {
     }
 
     private func registerUndo(_ snap: Snapshot, name: String) {
+        undoMark += 1
+        lastActionName = name
+        recentDocuments.append(snap.document)
+        if recentDocuments.count > 30 { recentDocuments.removeFirst() }
         guard let um = undoManager else { return }
         um.registerUndo(withTarget: self) { editor in
             MainActor.assumeIsolated { editor.restore(snap, name: name) }
@@ -541,18 +602,7 @@ final class Editor {
         if samePage { changed(from: current.document, structure: true) } else { changed(structure: true) }
     }
 
-    // MARK: Agent batches
-
-    /// Several edits by an agent script that undo as one step. Edits inside the batch register no
-    /// undo of their own; ending it registers one, or puts the document back as it was.
-    struct AgentBatch { fileprivate let before: Snapshot }
-
-    func beginAgentBatch() -> AgentBatch {
-        commitTextEditing()
-        coalesce = nil
-        undoManager?.disableUndoRegistration()
-        return AgentBatch(before: snapshot())
-    }
+    // MARK: Agent edits
 
     /// Runs an edit that doesn't come from an event (an agent call) in an undo group of its own.
     /// AppKit closes event-grouped undo only after the next user event, so without this the
@@ -566,18 +616,6 @@ final class Editor {
             um.groupsByEvent = true
         }
         return try body()
-    }
-
-    func endAgentBatch(_ batch: AgentBatch, name: String, commit: Bool) {
-        undoManager?.enableUndoRegistration()
-        if commit {
-            inOwnUndoGroup { registerUndo(batch.before, name: name) }
-        } else {
-            let failed = document
-            document = batch.before.document
-            selection = batch.before.selection.filter { document.nodes[$0] != nil }
-            changed(from: failed, structure: true)
-        }
     }
 
     // MARK: Camera
