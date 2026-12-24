@@ -122,49 +122,51 @@ struct VariablesSheet: View {
     var body: some View {
         let _ = editor.contentVersion
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: DS.md) {
-                Text("Variables").font(.headline)
-                Spacer()
+            SheetHeader("Variables", subtitle: "Values with a name. Layers that use one follow it, in every mode.") {} trailing: {
                 if let c = collection {
-                    Menu(c.name) {
+                    Menu {
                         ForEach(editor.variables.collections) { o in Button(o.name) { chosen = o.id } }
                         Divider()
                         Button("New Collection") { chosen = editor.addVariableCollection() }
                         Button("Rename “\(c.name)”…") { ask("Rename Collection", c.name) { n in editor.updateCollection(c.id, "Rename Collection") { $0.name = n } } }
                         Button("Delete “\(c.name)”", role: .destructive) { editor.deleteCollection(c.id) }
-                    }
-                    .fixedSize()
+                    } label: { MenuFieldLabel(title: c.name) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(width: 170)
                 }
             }
-            .padding(DS.xl)
-            Divider()
-            if let c = collection { table(c) } else {
-                VStack(spacing: DS.lg) {
-                    Text("Colours and numbers with a name and a value per mode, such as Light and Dark. Layers that use one follow it.")
-                        .font(DS.bodyFont).foregroundStyle(DS.secondary).multilineTextAlignment(.center).frame(maxWidth: 340)
-                    if !editor.styles.local.colors.isEmpty { Button("Turn Color Styles into Variables") { editor.convertColorStylesToVariables() } }
-                    Button("Add a Color") { editor.addVariable(.color) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            Divider()
-            HStack(spacing: DS.md) {
+            if let c = collection { table(c) } else { empty }
+            HStack(spacing: 10) {
                 if let c = collection {
-                    Button("Add Color") { editor.addVariable(.color, to: c.id) }
-                    Button("Add Number") { editor.addVariable(.number, to: c.id) }
-                    Button("Add Mode") { editor.addMode(to: c.id) }
+                    Button("Add Color") { editor.addVariable(.color, to: c.id) }.controlSize(.large)
+                    Button("Add Number") { editor.addVariable(.number, to: c.id) }.controlSize(.large)
                 }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.glassProminent).controlSize(.large)
             }
-            .padding(DS.lg)
+            .padding(20)
         }
         .frame(width: 760, height: 520)
+        // Otherwise the first name opens selected, and typing would rename it.
+        .onAppear { DispatchQueue.main.async { NSApp.keyWindow?.makeFirstResponder(nil) } }
         .alert(renaming?.title ?? "", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Rename") { if !newName.isEmpty { renaming?.apply(newName) }; renaming = nil }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
+    }
+
+    private var empty: some View {
+        VStack(spacing: DS.xl) {
+            Image(icon: "circle.lefthalf.filled").font(.system(size: 26, weight: .light)).foregroundStyle(DS.tertiary)
+            Text("Give a color or number a name, and a value for each mode, such as Light and Dark.")
+                .font(DS.bodyFont).foregroundStyle(DS.secondary).multilineTextAlignment(.center).frame(maxWidth: 280)
+            VStack(spacing: DS.md) {
+                Button("Add a Color") { editor.addVariable(.color) }.buttonStyle(PanelButtonStyle())
+                if !editor.styles.local.colors.isEmpty { Button("Turn Color Styles into Variables") { editor.convertColorStylesToVariables() }.buttonStyle(PanelButtonStyle()) }
+            }
+            .frame(width: 240)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func ask(_ title: String, _ name: String, _ apply: @escaping (String) -> Void) {
@@ -174,6 +176,8 @@ struct VariablesSheet: View {
 
     private func table(_ c: VariableCollection) -> some View {
         let list = editor.variables.variables.filter { $0.collectionID == c.id }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // Few modes share the sheet's width; many scroll.
+        let modes = CGFloat(c.modes.count), width = max(150, (720 - 190 - DS.iconButton - DS.lg * (modes + 1)) / modes)
         return ScrollView([.vertical, .horizontal]) {
             Grid(alignment: .leading, horizontalSpacing: DS.lg, verticalSpacing: DS.md) {
                 GridRow {
@@ -185,18 +189,19 @@ struct VariablesSheet: View {
                         }
                         .menuStyle(.button).buttonStyle(.plain).font(DS.labelFont).foregroundStyle(DS.secondary)
                     }
-                    Color.clear.frame(width: 1, height: 1)
+                    SectionAddButton(help: "Add Mode") { editor.addMode(to: c.id) }.gridColumnAlignment(.center)
                 }
                 ForEach(list) { v in
                     GridRow {
                         VariableNameField(name: v.name) { n in editor.updateVariable(v.id) { $0.name = n } }.frame(width: 190)
-                        ForEach(c.modes) { m in cell(v, m, c).frame(width: 170) }
+                        ForEach(c.modes) { m in cell(v, m, c).frame(width: width) }
                         IconButton(symbol: "minus", help: "Delete Variable") { editor.deleteVariable(v.id) }
                     }
                 }
             }
-            .padding(DS.xl)
+            .padding(.horizontal, 20).padding(.vertical, DS.xs)
         }
+        .scrollIndicators(.never)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 

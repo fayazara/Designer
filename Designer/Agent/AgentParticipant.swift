@@ -10,7 +10,9 @@ final class AgentParticipant {
     nonisolated let id = UUID()
 
     /// What the client calls itself, e.g. "Claude Code".
-    var name = "Agent"
+    var name = AgentParticipant.unnamed
+    nonisolated static let unnamed = "Agent"
+    private var isKnown: Bool { name != Self.unnamed }
 
     nonisolated init() {}
 
@@ -45,6 +47,8 @@ final class AgentParticipant {
             messages.removeAll { $0 == message }
             throw AgentError("\(message) Nothing was changed. Further edits go straight to the document unless you start a new draft.")
         }
+
+        fileprivate var isWorthKeeping: Bool { !done.isEmpty || !undone.isEmpty || !messages.isEmpty || draft != nil }
 
         func takeMessages() -> [String] {
             defer { messages = [] }
@@ -84,18 +88,52 @@ final class AgentParticipant {
 
     func state(for editor: Editor) -> State {
         if let known = editor.agentStates[id] { return known }
-        let new = State(editor)
+        let new = returned(to: editor) ?? State(editor)
         editor.agentStates[id] = new
         return new
     }
 
+    /// What an agent that disconnected left in a document. Clients drop and reopen connections as
+    /// they like; to the agent it is the same conversation, and its steps are still its own.
+    struct Departed {
+        var id: UUID
+        var name: String
+        var state: State
+        var date: Date
+    }
+    /// After this, a connection of the same name is taken for a new conversation.
+    static let returnLimit = Duration.seconds(30 * 60)
+    private static let departedLimit = 4
+
+    private func returned(to editor: Editor) -> State? {
+        let limit = Date(timeIntervalSinceNow: -Double(Self.returnLimit.components.seconds))
+        editor.departedAgents.removeAll { $0.date < limit }
+        guard isKnown, let i = editor.departedAgents.lastIndex(where: { $0.name == name }) else { return nil }
+        let before = editor.departedAgents.remove(at: i)
+        before.state.absorb(editor)
+        for d in editor.drafts where d.agentID == before.id { d.agentID = id }
+        if let d = before.state.draft { before.state.messages.append("You reconnected. Your draft \"\(d.name)\" is still open, and your edits go to it.") }
+        return before.state
+    }
+
     /// The connection closed.
-    func leave() {
-        for editor in AgentWorkspace.shared.editors {
-            if editor.agentStates.removeValue(forKey: id) == nil { continue }
+    func leave(_ editors: [Editor]? = nil) {
+        for editor in editors ?? AgentWorkspace.shared.editors {
+            editor.presence.left(id)
+            depart(from: editor)
             // A draft nobody finished and that holds nothing isn't worth keeping.
-            editor.drafts.removeAll { $0.agentID == id && $0.status == .working && $0.isEmpty }
+            for d in editor.drafts where d.agentID == id && d.status == .working && d.isEmpty {
+                editor.agentState(id)?.lostDraft(d, "Your draft \"\(d.name)\" was empty and closed when you disconnected.")
+                editor.drafts.removeAll { $0 === d }
+            }
+            for d in editor.drafts { depart(from: d.editor) }
         }
+    }
+
+    private func depart(from editor: Editor) {
+        guard let state = editor.agentStates.removeValue(forKey: id), isKnown, state.isWorthKeeping else { return }
+        editor.departedAgents.append(Departed(id: id, name: name, state: state, date: Date()))
+        if editor.departedAgents.count > Self.departedLimit { editor.departedAgents.removeFirst() }
     }
 
     // MARK: Calls
@@ -159,6 +197,7 @@ final class AgentParticipant {
         mine.done.append(Step(name: name, from: from, to: editor.document, before: before, mark: editor.undoMark))
         if mine.done.count > Self.stepLimit { mine.done.removeFirst() }
         mine.undone.removeAll()
+        editor.presence.changed(from: from, to: editor.document)
         return true
     }
 
@@ -176,7 +215,7 @@ final class AgentParticipant {
             guard var step = redo ? s.undone.last : s.done.last else { break }
             let others = editor.agentStates.filter { $0.key != id }.map(\.value)
             for o in others { o.catchUp(editor) }
-            let mark = editor.undoMark
+            let mark = editor.undoMark, start = editor.document
             var note = ""
             let isLast = step.mark == mark && (redo ? editor.undoManager?.canRedo : editor.undoManager?.canUndo) == true
             if isLast {
@@ -208,6 +247,7 @@ final class AgentParticipant {
             if redo { s.done.append(step) } else { s.undone.append(step) }
             s.absorb(editor)
             for o in others { o.catchUp(editor, by: .agent) }
+            editor.presence.changed(from: start, to: editor.document)
             done.append(step.name + note)
         }
         guard !done.isEmpty else {

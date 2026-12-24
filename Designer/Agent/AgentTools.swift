@@ -313,6 +313,9 @@ enum AgentTools {
     static func call(_ name: String, _ args: AgentArguments, on editor: Editor, as agent: AgentParticipant) async throws -> [JSONValue] {
         agent.catchUp(editor)
         let state = agent.state(for: editor)
+        // Waiting for the user isn't work.
+        if name == "wait_for_user" { editor.presence.left(agent.id) } else { editor.presence.began(agent) }
+        defer { editor.presence.ended(agent.id) }
         var reply = try await run(name, args, editor, agent)
         if let news = state.others.notice() { reply.append(.text(news)) }
         return reply + state.takeMessages().map { .text($0) }

@@ -106,7 +106,7 @@ extension Editor {
     func rejectDraft(_ draft: AgentDraft, reason: String = "") {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         let message = "The user discarded your draft \"\(draft.name)\"\(why.isEmpty ? "." : ": \(why)")"
-        agentStates[draft.agentID]?.lostDraft(draft, message)
+        agentState(draft.agentID)?.lostDraft(draft, message)
         close(draft, message)
     }
 
@@ -115,7 +115,7 @@ extension Editor {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.status = .working
         draft.feedback = text
-        if let s = agentStates[draft.agentID] { s.reopen(draft) }
+        if let s = agentState(draft.agentID) { s.reopen(draft) }
         tell(draft.agentID, "The user looked at your draft \"\(draft.name)\" and asks for changes: \(text.isEmpty ? "(no details)" : text) Your edits go to that draft again; submit it when done.")
     }
 
@@ -127,8 +127,11 @@ extension Editor {
 
     // MARK: Telling agents
 
+    /// What an agent knows here, also while it is briefly disconnected.
+    func agentState(_ id: UUID) -> AgentParticipant.State? { agentStates[id] ?? departedAgents.last { $0.id == id }?.state }
+
     /// A message for one agent, handed over with its next call or while it waits.
-    func tell(_ agent: UUID, _ message: String) { agentStates[agent]?.messages.append(message) }
+    func tell(_ agent: UUID, _ message: String) { agentState(agent)?.messages.append(message) }
     /// A message for every agent that works here.
     func tellAgents(_ message: String, except: UUID? = nil) {
         for (id, s) in agentStates where id != except { s.messages.append(message) }

@@ -44,138 +44,223 @@ private struct AgentWorkModifier: ViewModifier {
 
 // MARK: - Drafts
 
-/// Says at the top of the canvas that a proposal is waiting.
-struct DraftBar: View {
-    let editor: Editor
-
-    var body: some View {
-        ZStack {
-            if let draft = editor.readyDrafts.first, !editor.chrome.isUIHidden {
-                let more = editor.readyDrafts.count - 1
-                HStack(spacing: DS.lg) {
-                    HStack(spacing: DS.md) {
-                        AgentLogo(agent: draft.agentName)
-                        Text("\(draft.agentName) proposes “\(draft.name)”\(more > 0 ? " and \(more) more" : "")").font(DS.bodyFont.weight(.medium)).lineLimit(1)
-                    }
-                    Button("Review") { editor.reviewingDraft = draft }.controlSize(.small)
-                }
-                .padding(.leading, DS.xl).padding(.trailing, DS.md).padding(.vertical, DS.sm)
-                .glassEffect(.regular, in: .capsule)
-                .frame(maxWidth: 480)
-                .padding(.top, DS.lg)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(.snappy(duration: 0.22), value: editor.readyDrafts.map(\.id))
-    }
-}
-
+/// A draft beside the design it would change. Pointing at a change shows where it is.
 struct DraftReviewSheet: View {
     let editor: Editor
     let draft: AgentDraft
     @Environment(\.dismiss) private var dismiss
-    @State private var roots: [UUID] = []
+    @AppStorage("draft.compare") private var compare = Compare.sides
+    @State private var groups: [Group] = []
     @State private var index = 0
-    @State private var before: CGImage?
-    @State private var after: CGImage?
+    @State private var before: LayerShot?
+    @State private var after: LayerShot?
     @State private var isDrawing = true
-    @State private var changes: [AgentChange] = []
+    @State private var pointed: UUID?
     @State private var said = ""
     @State private var problem: String?
 
+    enum Compare: String { case sides, wipe }
+
+    /// What changed in one top-level layer; without one, in the document's styles and pages.
+    private struct Group: Identifiable {
+        struct Item: Identifiable {
+            var change: AgentChange
+            var symbol: String
+            var lines: [ChangeLine]
+            var id: UUID { change.id }
+        }
+        var root: UUID?
+        var name: String
+        var items: [Item] = []
+        var id: UUID? { root }
+        /// The layer itself is new or gone; its row says so and there is nothing more to list.
+        var whole: AgentChange.Kind? { items.count == 1 && items[0].id == root && items[0].change.kind != .changed ? items[0].change.kind : nil }
+    }
+
+    private var root: UUID? { groups[safe: index]?.root }
+    private var size: CGSize {
+        CGSize(width: max(before?.bounds.width ?? 0, after?.bounds.width ?? 0), height: max(before?.bounds.height ?? 0, after?.bounds.height ?? 0))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: DS.xs) {
-                    HStack(spacing: DS.md) {
-                        AgentLogo(agent: draft.agentName).help("Proposed by \(draft.agentName)")
-                        Text(draft.name).font(.headline)
-                    }
-                    Text(draft.note ?? "Proposed by \(draft.agentName)").font(DS.bodyFont).foregroundStyle(DS.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                if roots.count > 1 {
-                    HStack(spacing: DS.xs) {
-                        IconButton(symbol: "chevron.left", help: "Previous") { index = max(0, index - 1) }.disabled(index == 0)
-                        Text("\(index + 1) of \(roots.count)").font(DS.captionFont.monospacedDigit()).foregroundStyle(DS.secondary)
-                        IconButton(symbol: "chevron.right", help: "Next") { index = min(roots.count - 1, index + 1) }.disabled(index == roots.count - 1)
-                    }
+            SheetHeader(draft.name, subtitle: draft.note ?? "Proposed by \(draft.agentName)") {
+                Avatar(agent: draft.agentName, size: 34).help("Proposed by \(draft.agentName)")
+            } trailing: {
+                if before != nil, after != nil {
+                    TextSegments(options: [(Compare.sides, "Side by Side"), (.wipe, "Slider")], selection: compare) { compare = $0 }.frame(width: 190)
                 }
             }
-            .padding(DS.xl)
-            Divider()
-            HStack(spacing: DS.xl) {
-                side("Before", before, missing: "Not there yet")
-                side("After", after, missing: "Removed")
+            HStack(alignment: .top, spacing: DS.xl) {
+                stages
+                changeList.frame(width: 248)
             }
-            .padding(DS.xl)
-            .frame(maxHeight: .infinity)
-            .background(DS.fieldFill)
-            Divider()
-            changeList
-            Divider()
-            HStack(spacing: DS.md) {
-                TextField("What should be different?", text: $said).textFieldStyle(.roundedBorder).onSubmit(ask)
-                Button("Ask for Changes", action: ask).disabled(said.trimmingCharacters(in: .whitespaces).isEmpty)
-                Spacer(minLength: DS.xl)
-                Button("Discard") { editor.rejectDraft(draft, reason: said); dismiss() }
-                Button("Accept", action: accept).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+            .frame(height: 500)
+            .padding(.horizontal, 20)
+            HStack(alignment: .bottom, spacing: 10) {
+                Composer(prompt: "Ask \(draft.agentName) for something different", text: $said, help: "Ask for Changes", send: ask)
+                    .padding(.trailing, DS.lg)
+                Button("Discard") { editor.rejectDraft(draft, reason: said); dismiss() }.controlSize(.large).padding(.bottom, 2)
+                // Return belongs to the message once there is one.
+                Button("Accept", action: accept).keyboardShortcut(said.isEmpty ? .defaultAction : nil).buttonStyle(.glassProminent).controlSize(.large).padding(.bottom, 2)
             }
-            .padding(DS.lg)
+            .padding(20)
         }
-        .frame(width: 960, height: 660)
+        .frame(width: 980)
         .onExitCommand { dismiss() }
         .alert("Couldn’t accept the draft", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {} message: { Text(problem ?? "") }
         .onAppear {
             draft.follow(editor)
-            roots = draft.changedRoots
-            changes = draft.changes
+            groups = Self.groups(draft)
         }
-        .task(id: [index, roots.count]) { await draw() }
+        .task(id: root) { await draw() }
     }
 
-    private func side(_ title: String, _ image: CGImage?, missing: String) -> some View {
-        VStack(spacing: DS.md) {
-            Text(title).font(DS.labelFont).foregroundStyle(DS.secondary)
-            ZStack {
-                if let image {
-                    Image(decorative: image, scale: 2).resizable().scaledToFit()
-                        .frame(maxWidth: CGFloat(image.width) / 2, maxHeight: CGFloat(image.height) / 2)
-                } else if isDrawing { ProgressView().controlSize(.small) } else {
-                    Text(roots.isEmpty ? "Nothing on the canvas changes" : missing).font(DS.bodyFont).foregroundStyle(DS.tertiary)
-                }
+    // MARK: Pictures
+
+    @ViewBuilder private var stages: some View {
+        let marks = (before: mark(in: draft.base), after: mark(in: draft.document))
+        if let before, let after, compare == .wipe {
+            VStack(spacing: 10) {
+                WipeStage(before: before, after: after, size: size, marks: marks)
+                HStack { caption("Before"); caption("After") }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let shot = before ?? after, before == nil || after == nil {
+            VStack(spacing: 10) {
+                LayerStage(shot: shot, mark: before == nil ? marks.after : marks.before)
+                caption(before == nil ? "New" : "Removed")
+            }
+        } else if before == nil {
+            LayerStage(isDrawing: isDrawing, missing: "Nothing on the canvas changes")
+        } else {
+            // Wide designs go above each other, so both get the whole width.
+            let layout = size.width > size.height * 1.3 ? AnyLayout(VStackLayout(spacing: DS.lg)) : AnyLayout(HStackLayout(spacing: DS.lg))
+            layout {
+                VStack(spacing: 10) { LayerStage(shot: before, size: size, mark: marks.before); caption("Before") }
+                VStack(spacing: 10) { LayerStage(shot: after, size: size, mark: marks.after); caption("After") }
+            }
         }
     }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(DS.secondary).frame(maxWidth: .infinity)
+    }
+
+    private func mark(in doc: DesignDocument) -> CGRect? { pointed.flatMap { $0 == root ? nil : doc.nodes[$0]?.aabb } }
+
+    private func draw() async {
+        guard let id = root else { before = nil; after = nil; isDrawing = false; return }
+        isDrawing = true
+        let old = draft.base, new = draft.document
+        async let a = LayerPicture.draw(id, old, max: 1400)
+        async let b = LayerPicture.draw(id, new, max: 1400)
+        let (x, y) = await (a, b)
+        guard !Task.isCancelled else { return }
+        before = x; after = y; isDrawing = false
+    }
+
+    // MARK: Changes
 
     private var changeList: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: DS.xs) {
-                ForEach(changes.prefix(100), id: \.id) { c in
-                    HStack(alignment: .firstTextBaseline, spacing: DS.md) {
-                        Text(c.name).font(DS.bodyFont).lineLimit(1)
-                        Text(c.kind == .changed ? Self.words(c.properties.keys) : c.kind.rawValue)
-                            .font(DS.captionFont).foregroundStyle(DS.secondary).lineLimit(1)
-                        Spacer(minLength: 0)
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(groups.enumerated()), id: \.element.id) { i, g in
+                    if groups.count > 1 {
+                        GroupRow(name: g.name, detail: g.whole.map(Self.word) ?? "\(g.items.count)", isSelected: i == index) { index = i }
+                            .padding(.top, i == 0 ? 0 : DS.sm)
+                    }
+                    ForEach(groups.count > 1 && g.whole != nil ? [] : g.items) { item in
+                        ItemRow(item: item, isPointed: pointed == item.id) { inside in
+                            if inside { pointed = item.id } else if pointed == item.id { pointed = nil }
+                        } action: { index = i }
                     }
                 }
-                if changes.count > 100 { Text("and \(changes.count - 100) more").font(DS.captionFont).foregroundStyle(DS.tertiary) }
             }
-            .padding(.horizontal, DS.xl).padding(.vertical, DS.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(DS.xs)
         }
-        .frame(height: 96)
+        .scrollIndicators(.never)
+        .frame(maxHeight: .infinity)
+        .sheetTray()
     }
 
-    /// "textStyle" → "text style"
-    private static func words(_ keys: Dictionary<String, (from: JSONValue, to: JSONValue)>.Keys) -> String {
-        keys.sorted().map { $0.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression).lowercased() }.joined(separator: ", ")
+    private static func word(_ kind: AgentChange.Kind) -> String {
+        switch kind {
+        case .added: "New"
+        case .removed: "Removed"
+        case .changed: "Changed"
+        }
     }
+
+    private struct GroupRow: View {
+        let name: String, detail: String, isSelected: Bool
+        let action: () -> Void
+        @State private var hovering = false
+        var body: some View {
+            Button(action: action) {
+                HStack(spacing: DS.sm) {
+                    Text(name).font(DS.sectionFont).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(detail).font(DS.captionFont.monospacedDigit()).foregroundStyle(DS.secondary)
+                }
+                .padding(.horizontal, DS.md).frame(height: 30)
+                .rowFill(selected: isSelected, hovering: hovering).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).onHover { hovering = $0 }
+        }
+    }
+
+    private struct ItemRow: View {
+        let item: Group.Item
+        let isPointed: Bool
+        let onHover: (Bool) -> Void
+        let action: () -> Void
+        var body: some View {
+            Button(action: action) {
+                VStack(alignment: .leading, spacing: DS.sm) {
+                    HStack(spacing: DS.sm) {
+                        Image(icon: item.symbol).font(.system(size: 12)).foregroundStyle(DS.secondary).frame(width: 16)
+                        Text(item.change.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if item.change.kind != .changed {
+                            Text(DraftReviewSheet.word(item.change.kind)).font(DS.captionFont).foregroundStyle(DS.secondary)
+                        }
+                    }
+                    if !item.lines.isEmpty {
+                        VStack(alignment: .leading, spacing: DS.sm) {
+                            ForEach(Array(item.lines.prefix(6).enumerated()), id: \.offset) { _, l in ChangeLineView(line: l) }
+                            if item.lines.count > 6 { Text("and \(item.lines.count - 6) more").font(DS.captionFont).foregroundStyle(DS.tertiary) }
+                        }
+                        .padding(.leading, 22)
+                    }
+                }
+                .padding(DS.md)
+                .rowFill(hovering: isPointed).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).onHover(perform: onHover)
+        }
+    }
+
+    private static func groups(_ draft: AgentDraft) -> [Group] {
+        let old = draft.base, new = draft.document
+        var out = draft.changedRoots.map { id in Group(root: id, name: (new.nodes[id] ?? old.nodes[id])?.name ?? "") }
+        let place = Dictionary(uniqueKeysWithValues: out.enumerated().map { ($1.root!, $0) })
+        var rest = Group(root: nil, name: "Document")
+        for c in draft.changes {
+            let doc = new.nodes.contains(c.id) ? new : old
+            guard let n = doc.nodes[c.id] else {
+                rest.items.append(.init(change: c, symbol: "swatchpalette", lines: ChangeLine.lines(c)))
+                continue
+            }
+            let item = Group.Item(change: c, symbol: n.booleanOp?.symbol ?? n.kind.symbol, lines: ChangeLine.lines(c))
+            if let i = ([c.id] + doc.ancestors(of: c.id)).compactMap({ place[$0] }).first { out[i].items.append(item) } else { rest.items.append(item) }
+        }
+        return rest.items.isEmpty ? out : out + [rest]
+    }
+
+    // MARK: Deciding
 
     private func ask() {
-        guard !said.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard !said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         editor.requestChanges(draft, said)
         dismiss()
     }
@@ -187,98 +272,125 @@ struct DraftReviewSheet: View {
             if !kept.isEmpty { editor.showNotice("Accepted, except where you changed the same thing", detail: kept.prefix(4).joined(separator: "; ")) }
         } catch { problem = error.localizedDescription }
     }
-
-    private func draw() async {
-        before = nil; after = nil; isDrawing = true
-        guard roots.indices.contains(index) else { isDrawing = false; return }
-        let id = roots[index], old = draft.base, new = draft.document
-        async let a = LayerPicture.draw(id, old, max: 1200)
-        async let b = LayerPicture.draw(id, new, max: 1200)
-        let (x, y) = await (a, b)
-        guard !Task.isCancelled else { return }
-        before = x; after = y; isDrawing = false
-    }
-}
-
-/// Pictures of layers for sheets, drawn away from the main thread.
-nonisolated enum LayerPicture {
-    static func draw(_ id: UUID, _ doc: DesignDocument, max side: Double) async -> CGImage? {
-        await Task.detached(priority: .userInitiated) {
-            guard doc.nodes.contains(id), let b = Exporter.bounds([id], in: doc), b.width > 0, b.height > 0 else { return nil }
-            let page = doc.pageIndex(containing: id).map { doc.pages[$0].background }
-            return Exporter.image(ids: [id], document: doc, scale: Swift.min(2, side / Swift.max(b.width, b.height)), background: page)
-        }.value
-    }
 }
 
 // MARK: - Stress test
 
+/// A screen under each kind of stress, and what breaks. Pointing at a problem shows where it is.
 struct StressTestSheet: View {
     let editor: Editor
     let id: UUID
     @Environment(\.dismiss) private var dismiss
-    @State private var broken: [(result: StressTest.Result, picture: CGImage?)] = []
-    @State private var fine: [String] = []
-    @State private var skipped: [StressTest.Result] = []
-    @State private var isRunning = true
+    @State private var results: [StressTest.Result] = []
+    @State private var chosen: StressTest.Case?
+    @State private var shots: [StressTest.Case: LayerShot] = [:]
+    @State private var pointed: UUID?
+
+    private var result: StressTest.Result? { results.first { $0.test == chosen } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: DS.xs) {
-                Text("Stress Test").font(.headline)
-                Text(editor.document.nodes[id]?.name ?? "").font(DS.bodyFont).foregroundStyle(DS.secondary)
-            }
-            .padding(DS.xl)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: DS.xxl) {
-                    ForEach(broken, id: \.result.id) { item in
-                        HStack(alignment: .top, spacing: DS.xl) {
-                            Group {
-                                if let p = item.picture { Image(decorative: p, scale: 2).resizable().scaledToFit() } else { Color.clear }
-                            }
-                            .padding(DS.md)
-                            .frame(width: 240, height: 240)
-                            .background(RoundedRectangle(cornerRadius: DS.radiusMD, style: .continuous).fill(DS.fieldFill))
-                            VStack(alignment: .leading, spacing: DS.sm) {
-                                Text(item.result.test.title).font(DS.sectionFont)
-                                Text(item.result.test.detail).font(DS.captionFont).foregroundStyle(DS.secondary)
-                                ForEach(Array(item.result.issues.prefix(8).enumerated()), id: \.offset) { _, issue in
-                                    Button { dismiss(); editor.reveal(issue.id) } label: {
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(item.result.document.nodes[issue.id]?.name ?? "").font(DS.bodyFont).lineLimit(1)
-                                            Text(issue.message.prefix(1).uppercased() + issue.message.dropFirst()).font(DS.captionFont).foregroundStyle(DS.secondary).multilineTextAlignment(.leading)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                if item.result.issues.count > 8 { Text("and \(item.result.issues.count - 8) more").font(DS.captionFont).foregroundStyle(DS.tertiary) }
-                            }
-                        }
-                    }
-                    if !isRunning {
-                        VStack(alignment: .leading, spacing: DS.xs) {
-                            if !fine.isEmpty { Text("Holds up: \(fine.joined(separator: ", "))").font(DS.bodyFont) }
-                            ForEach(skipped) { Text("\($0.test.title): \($0.skipped ?? "")").font(DS.captionFont).foregroundStyle(DS.secondary) }
-                        }
-                    }
+            SheetHeader("Stress Test", subtitle: subtitle)
+            HStack(alignment: .top, spacing: DS.xl) {
+                VStack(spacing: 10) {
+                    LayerStage(shot: chosen.flatMap { shots[$0] }, mark: pointed.flatMap { result?.document.nodes[$0]?.aabb },
+                               isDrawing: results.isEmpty || result?.skipped == nil, missing: result?.skipped ?? "")
+                    Text(chosen?.detail ?? " ").font(.system(size: 12)).foregroundStyle(DS.secondary).lineLimit(1)
                 }
-                .padding(DS.xl)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                list.frame(width: 264)
             }
-            .overlay { if isRunning { ProgressView().controlSize(.small) } }
-            Divider()
-            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }.padding(DS.lg)
+            .frame(height: 480)
+            .padding(.horizontal, 20)
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.glassProminent).controlSize(.large)
+            }
+            .padding(20)
         }
-        .frame(width: 640, height: 600)
+        .frame(width: 820)
         .task {
             let doc = editor.document, id = id
-            let results = await Task.detached(priority: .userInitiated) { StressTest.run(id, in: doc) }.value
-            for r in results where !r.issues.isEmpty { broken.append((r, await LayerPicture.draw(id, r.document, max: 960))) }
-            fine = results.filter { $0.issues.isEmpty && $0.skipped == nil }.map(\.test.title)
-            skipped = results.filter { $0.skipped != nil }
-            isRunning = false
+            let found = await Task.detached(priority: .userInitiated) { StressTest.run(id, in: doc) }.value
+            results = found
+            chosen = (found.first { !$0.issues.isEmpty } ?? found.first { $0.skipped == nil } ?? found.first)?.test
+        }
+        .task(id: chosen) {
+            guard let r = result, r.skipped == nil, shots[r.test] == nil else { return }
+            let shot = await LayerPicture.draw(id, r.document, max: 1200)
+            if !Task.isCancelled { shots[r.test] = shot }
+        }
+    }
+
+    private var subtitle: String {
+        let name = editor.document.nodes[id]?.name ?? "", broken = results.count { !$0.issues.isEmpty }
+        return results.isEmpty ? name : name + (broken == 0 ? " holds up" : " breaks in \(broken) of \(results.count { $0.skipped == nil })")
+    }
+
+    private var list: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(results) { r in
+                    TestRow(result: r, isSelected: r.test == chosen) { chosen = r.test; pointed = nil }
+                    if r.test == chosen {
+                        ForEach(Array(r.issues.prefix(30).enumerated()), id: \.offset) { _, issue in
+                            IssueRow(name: r.document.nodes[issue.id]?.name ?? "", message: Self.plain(issue.message)) { inside in
+                                if inside { pointed = issue.id } else if pointed == issue.id { pointed = nil }
+                            } action: { dismiss(); editor.reveal(issue.id) }
+                        }
+                        if r.issues.count > 30 { Text("and \(r.issues.count - 30) more").font(DS.captionFont).foregroundStyle(DS.tertiary).padding(.leading, 30) }
+                    }
+                }
+            }
+            .padding(DS.xs)
+        }
+        .scrollIndicators(.never)
+        .frame(maxHeight: .infinity)
+        .sheetTray()
+    }
+
+    /// Without the advice after the semicolon, which is for agents.
+    private static func plain(_ message: String) -> String {
+        let said = message.prefix { $0 != ";" }
+        return said.prefix(1).uppercased() + said.dropFirst()
+    }
+
+    private struct TestRow: View {
+        let result: StressTest.Result, isSelected: Bool
+        let action: () -> Void
+        @State private var hovering = false
+        var body: some View {
+            Button(action: action) {
+                HStack(spacing: DS.md) {
+                    Image(icon: result.skipped != nil ? "minus" : result.issues.isEmpty ? "checkmark" : "exclamationmark")
+                        .font(.system(size: 10, weight: .bold)).foregroundStyle(result.issues.isEmpty ? DS.tertiary : Color.primary).frame(width: 14)
+                    Text(result.test.title).font(.system(size: 12, weight: .medium)).foregroundStyle(result.skipped == nil ? Color.primary : DS.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(result.skipped != nil ? "Skipped" : result.issues.isEmpty ? "Holds up" : "\(result.issues.count)")
+                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(DS.secondary)
+                }
+                .padding(.horizontal, DS.md).frame(height: 32)
+                .rowFill(selected: isSelected, hovering: hovering).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).onHover { hovering = $0 }
+        }
+    }
+
+    private struct IssueRow: View {
+        let name: String, message: String
+        let onHover: (Bool) -> Void
+        let action: () -> Void
+        @State private var hovering = false
+        var body: some View {
+            Button(action: action) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                    Text(message).font(.system(size: 11)).foregroundStyle(DS.secondary).multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, DS.sm).padding(.trailing, DS.md).padding(.leading, 30)
+                .rowFill(hovering: hovering).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).onHover { hovering = $0; onHover($0) }.help("Show on the canvas")
         }
     }
 }

@@ -10,6 +10,7 @@
 //    clients still send. Nothing here depends on that handshake having happened, so both work on
 //    one connection.
 
+import AppKit
 import Darwin
 import Foundation
 import OSLog
@@ -135,7 +136,22 @@ final class AgentServer {
     private var acceptSource: DispatchSourceRead?
     private var connections: [ObjectIdentifier: AgentConnection] = [:]
 
-    private init() {}
+    /// The socket file this copy of the app made. All copies share one path, and the last one
+    /// started has it.
+    private struct FileID: Equatable { var device: dev_t, inode: ino_t }
+    private var ownFile: FileID?
+    private var folderWatch: DispatchSourceFileSystemObject?
+    private var activation: NSObjectProtocol?
+    private let url: URL
+
+    init(url: URL = AgentSocket.url) { self.url = url }
+
+    private var currentFile: FileID? {
+        var info = stat()
+        return lstat(url.path, &info) == 0 ? FileID(device: info.st_dev, inode: info.st_ino) : nil
+    }
+    /// Agents that connect now reach this copy.
+    var isReachable: Bool { listenFD >= 0 && ownFile != nil && ownFile == currentFile }
 
     var isRunning: Bool { listenFD >= 0 }
     /// Agents connected right now, for Settings.
@@ -148,16 +164,19 @@ final class AgentServer {
 
     func start() {
         guard listenFD < 0 else { return }
-        let url = AgentSocket.url
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // A socket file left by a crash refuses the bind; nobody is behind it.
         unlink(url.path)
+        listenForAgents()
+        watchFile()
+    }
 
+    private func listenForAgents() {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return }
         // Created owner-only, so no other account on this Mac can connect.
         let previousMask = umask(0o077)
-        let bound = AgentSocket.withAddress { bind(fd, $0, $1) }
+        let bound = AgentSocket.withAddress(of: url) { bind(fd, $0, $1) }
         umask(previousMask)
         guard bound == 0, listen(fd, 8) == 0 else {
             Self.logger.error("Agent socket bind failed errno=\(errno)")
@@ -166,7 +185,10 @@ final class AgentServer {
         }
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
 
+        // A listener whose file is gone hears nobody any more. Its connections go on.
+        acceptSource?.cancel()
         listenFD = fd
+        ownFile = currentFile
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source.setEventHandler { [weak self] in
             MainActor.assumeIsolated { self?.acceptPending() }
@@ -177,12 +199,45 @@ final class AgentServer {
         Self.logger.info("Agent server listening")
     }
 
+    /// Another copy of Designer that started later takes the socket over, and leaves none behind
+    /// when it quits. Then this one steps in, so agents always reach a copy that is running.
+    private func watchFile() {
+        let folder = open(url.deletingLastPathComponent().path, O_EVTONLY)
+        if folder >= 0 {
+            let watch = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .main)
+            watch.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.takeOver() } }
+            watch.setCancelHandler { close(folder) }
+            watch.resume()
+            folderWatch = watch
+        }
+        // One that crashed leaves its file.
+        activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.takeOver(checkingForLife: true) }
+        }
+    }
+
+    func takeOver(checkingForLife: Bool = false) {
+        guard listenFD >= 0, !isReachable else { return }
+        if checkingForLife, currentFile != nil {
+            if let other = AgentSocket.connect(to: url) { close(other); return }
+            unlink(url.path)
+        }
+        // With several copies left, the first to bind wins.
+        if currentFile == nil { listenForAgents() }
+    }
+
     func stop() {
         guard listenFD >= 0 else { return }
+        folderWatch?.cancel()
+        folderWatch = nil
+        activation.map(NotificationCenter.default.removeObserver)
+        activation = nil
+        // Another copy's agents still need its file.
+        if isReachable { unlink(url.path) }
+        ownFile = nil
         acceptSource?.cancel()
         acceptSource = nil
         listenFD = -1
-        unlink(AgentSocket.url.path)
         for connection in connections.values { connection.close() }
         connections.removeAll()
         connectionCount = 0
@@ -209,10 +264,10 @@ final class AgentServer {
             connection.onMessage = { message in
                 Task { @MainActor in session.handle(message) }
             }
-            connection.onClose = {
+            connection.onClose = { [weak self] in
                 Task { @MainActor in
                     session.cancelAll()
-                    let server = AgentServer.shared
+                    guard let server = self else { return }
                     server.connections.removeValue(forKey: key)
                     server.connectionCount = server.connections.count
                 }
@@ -331,6 +386,7 @@ final class AgentSession {
     func handle(_ message: JSONValue) {
         guard message["method"] != nil else { return }   // a response to nothing we sent
         guard let id = message["id"] else {
+            if message["method"]?.stringValue == AgentSocket.introduction { agent.introduce(message["params"]?["clientInfo"]) }
             if message["method"]?.stringValue == "notifications/cancelled", let requestID = message["params"]?["requestId"] {
                 tasks.removeValue(forKey: requestID)?.cancel()
             }

@@ -13,6 +13,8 @@ import Foundation
 
 nonisolated enum AgentSocket {
     static let relayArgument = "--mcp"
+    /// What the relay sends on a new connection to say who has been there all along.
+    static let introduction = "notifications/designer/introduce"
     /// Passed when the relay opens the app, so it doesn't come to the front over the user's work.
     static let launchedByAgentArgument = "--launched-by-agent"
 
@@ -26,7 +28,7 @@ nonisolated enum AgentSocket {
     /// Runs `body` with an address for the socket. A sandbox container's path is often longer
     /// than a socket address holds (104 bytes), so then the address is the bare file name,
     /// relative to its folder for the duration of the call.
-    static func withAddress<T>(_ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T? {
+    static func withAddress<T>(of url: URL = AgentSocket.url, _ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T? {
         let path = url.path
         if let result = withAddress(path: path, body) { return result }
         let directory = url.deletingLastPathComponent().path
@@ -61,12 +63,12 @@ nonisolated enum AgentSocket {
     }
 
     /// A connected socket, or nil when nothing is listening.
-    static func connect() -> Int32? {
+    static func connect(to url: URL = AgentSocket.url) -> Int32? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        let result = withAddress { Darwin.connect(fd, $0, $1) }
+        let result = withAddress(of: url) { Darwin.connect(fd, $0, $1) }
         guard result == 0 else {
             close(fd)
             return nil
@@ -140,21 +142,35 @@ nonisolated enum AgentRelay {
         private let lock = NSLock()
         private var fd: Int32 = -1
         private(set) var unavailableReason = "Designer is not running."
+        /// Who the agent said it is. It says so once, so a new connection has to be told again.
+        private var client: JSONValue?
 
         func forward(_ line: String) -> Bool {
             var data = Data(line.utf8)
             data.append(0x0A)
+            let introduces = line.contains("\"initialize\"") && learnClient(from: line)
             for _ in 0..<2 {
-                guard let fd = currentOrNewSocket() else { return false }
+                guard let fd = currentOrNewSocket(introducing: !introduces) else { return false }
                 if AgentSocket.writeAll(data, to: fd) { return true }
                 drop(fd)
             }
             return false
         }
 
-        private func currentOrNewSocket() -> Int32? {
+        private func learnClient(from line: String) -> Bool {
+            guard let message = try? JSONValue.decoder.decode(JSONValue.self, from: Data(line.utf8)),
+                  message["method"]?.stringValue == "initialize" else { return false }
+            client = message["params"]?["clientInfo"]
+            return true
+        }
+
+        private func currentOrNewSocket(introducing: Bool) -> Int32? {
             if let fd = lock.withLock({ fd >= 0 ? fd : nil }) { return fd }
             guard let fd = openSocket() else { return nil }
+            if introducing, let client {
+                let hello: JSONValue = ["jsonrpc": "2.0", "method": .string(AgentSocket.introduction), "params": ["clientInfo": client]]
+                if let data = try? hello.encodedLine() { AgentSocket.writeAll(data, to: fd) }
+            }
             lock.withLock { self.fd = fd }
             let reader = Thread { [weak self] in self?.pump(from: fd) }
             reader.name = "Designer MCP relay"

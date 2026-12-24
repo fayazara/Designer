@@ -101,7 +101,7 @@ private struct CanvasArea: View {
         .findReplacePanel(editor)
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
-                DraftBar(editor: editor)
+                AgentPill(editor: editor)
                 ImportNoticeView(editor: editor)
             }
         }

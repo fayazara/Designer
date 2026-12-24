@@ -106,3 +106,11 @@ object.flatten	pathfinder-merge
 object.outlineStroke	pathfinder-outline
 viewfinder	full-screen
 slider.vertical.3	filter-vertical
+
+# Agents
+arrow.up	arrow-up-02
+arrow.right	arrow-right-02
+person.fill	user	fill
+sparkle	sparkles
+exclamationmark	exclamation-mark
+chevron.left.chevron.right	arrow-left-right

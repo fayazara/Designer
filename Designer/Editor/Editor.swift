@@ -204,6 +204,9 @@ final class Editor {
     @ObservationIgnored private(set) var lastActionName: String?
     /// What each connected agent knows and did here (see AgentParticipant).
     @ObservationIgnored var agentStates: [UUID: AgentParticipant.State] = [:]
+    @ObservationIgnored var departedAgents: [AgentParticipant.Departed] = []
+    /// Who is at work here right now, for the pill over the canvas.
+    @ObservationIgnored let presence = AgentPresence()
     /// Agents' proposals the user hasn't decided on (see AgentDraft).
     var drafts: [AgentDraft] = []
     /// The draft open in the review sheet.

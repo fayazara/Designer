@@ -540,6 +540,20 @@ struct AgentFirstTests {
         #expect(view.commentPin(at: CGPoint(x: p.x + 12, y: p.y - 12)) == nil)
     }
 
+    @Test func changesReadAsSomeoneWouldSayThem() async throws {
+        let d = Desk()
+        try await d.build(Self.card)
+        try await d.call("drafts", ["action": "start", "name": "Louder"])
+        try await d.call("update_nodes", ["updates": [["id": d.id("Title"), "text": "Good evening, everyone", "fontSize": 30], ["id": d.id("Card"), "fill": "#FF0000"]]])
+        let changes = d.editor.drafts[0].changes
+        let title = ChangeLine.lines(try #require(changes.first { $0.name == "Title" }))
+        #expect(title.contains(ChangeLine(label: "Text", from: .text("Hello"), to: .text("Good evening, everyone"))))
+        #expect(title.first { $0.label == "Font size" }?.to == .text("30"))
+        #expect(title.first { $0.label == "Text" }?.isLong == true && title.first { $0.label == "Font size" }?.isLong == false)
+        let card = ChangeLine.lines(try #require(changes.first { $0.name == "Card" }))
+        #expect(card == [ChangeLine(label: "Fill", from: .color(.white), to: .color(RGBA(hex: "FF0000")!))])
+    }
+
     // MARK: Libraries and code
 
     @Test func aLibraryComponentIsFoundTurnedOnAndUsed() async throws {

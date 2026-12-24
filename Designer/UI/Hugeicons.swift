@@ -106,5 +106,11 @@ enum Hugeicons {
         "object.outlineStroke": "huge.pathfinder-outline",
         "viewfinder": "huge.full-screen",
         "slider.vertical.3": "huge.filter-vertical",
+        "arrow.up": "huge.arrow-up-02",
+        "arrow.right": "huge.arrow-right-02",
+        "person.fill": "huge.user-fill",
+        "sparkle": "huge.sparkles",
+        "exclamationmark": "huge.exclamation-mark",
+        "chevron.left.chevron.right": "huge.arrow-left-right",
     ]
 }

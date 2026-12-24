@@ -5,7 +5,6 @@ struct CommentThreadView: View {
     let editor: Editor
     let id: UUID
     @State private var text = ""
-    @FocusState private var focused: Bool
 
     var body: some View {
         let _ = editor.contentVersion
@@ -35,20 +34,15 @@ struct CommentThreadView: View {
                     }
                 }
             }
-            TextField(isNew ? "Say what should be different" : "Reply", text: $text, axis: .vertical)
-                .textFieldStyle(.plain).font(DS.bodyFont).lineLimit(1...6)
-                .focused($focused)
-                .onSubmit(send)
-                .onExitCommand { if isNew { text = ""; editor.unsentReplies[id] = nil }; editor.closeComment() }
-                .padding(.horizontal, DS.md).padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: DS.fieldRadius, style: .continuous).fill(DS.fieldFill))
+            Composer(prompt: isNew ? "Say what should be different" : "Reply", text: $text, help: isNew ? "Add Comment" : "Reply", focusesOnAppear: isNew,
+                     onExit: { if isNew { text = ""; editor.unsentReplies[id] = nil }; editor.closeComment() }, send: send)
             Text(editor.listeningAgents > 0 ? "An agent is listening." : "Agents working here see this with their next step.")
                 .font(DS.captionFont).foregroundStyle(DS.tertiary)
         }
         .padding(DS.lg)
-        .frame(width: 280)
+        .frame(width: 300)
         .background(DS.panel.ignoresSafeArea())
-        .onAppear { text = editor.unsentReplies[id] ?? ""; focused = isNew }
+        .onAppear { text = editor.unsentReplies[id] ?? "" }
         .onChange(of: text) { _, t in editor.unsentReplies[id] = t.isEmpty ? nil : t }
     }
 
@@ -61,13 +55,16 @@ struct CommentThreadView: View {
     }
 
     private func message(_ agent: String?, _ date: Date, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: DS.xxs) {
-            HStack(spacing: DS.sm) {
-                AgentLogo(agent: agent, size: 13)
-                Text(agent ?? "You").font(DS.labelFont)
-                Text(date, format: .relative(presentation: .named)).font(DS.captionFont).foregroundStyle(DS.tertiary)
+        HStack(alignment: .top, spacing: DS.md) {
+            Avatar(agent: agent)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: DS.sm) {
+                    Text(agent ?? "You").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Text(date, format: .relative(presentation: .named)).font(DS.captionFont).foregroundStyle(DS.tertiary).lineLimit(1)
+                }
+                Text(text).font(DS.bodyFont).lineSpacing(1.5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            Text(text).font(DS.bodyFont).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 3)
         }
     }
 }
