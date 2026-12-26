@@ -298,7 +298,7 @@ nonisolated struct Renderer {
         if let cull {
             let isOpenContainer = (n.kind == .group && !n.isBoolean) || (n.kind == .frame && !n.clipsContent)
             if !isOpenContainer {
-                let o = n.visualOutset + 1
+                let o = n.visualOutset + n.glyphOutset + 1
                 if !n.aabb.insetBy(dx: -o, dy: -o).intersects(cull) { return }
             }
         }
@@ -320,7 +320,8 @@ nonisolated struct Renderer {
         let noise = n.activeNoise
         let noiseAlpha: CGFloat = needsLayer ? 1 : CGFloat(n.opacity)
         if needsLayer {
-            ctx.beginTransparencyLayer(in: doc.visualBounds(id).insetBy(dx: -2, dy: -2), auxiliaryInfo: nil)
+            let o = n.glyphOutset + 2
+            ctx.beginTransparencyLayer(in: doc.visualBounds(id).insetBy(dx: -o, dy: -o), auxiliaryInfo: nil)
             ctx.setAlpha(1)
             ctx.setBlendMode(.normal)
         }

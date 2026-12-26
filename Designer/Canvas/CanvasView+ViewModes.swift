@@ -29,7 +29,7 @@ extension CanvasView {
         outline.paths = editor.previewPaths
         outline.cull = editor.visiblePageRect
         outline.zoom = zoom
-        if let t = textEditingID { outline.hidden = [t] }
+        if let t = hiddenTextID { outline.hidden = [t] }
         let color = isDarkAppearance ? CGColor(gray: 1, alpha: 0.78) : CGColor(gray: 0, alpha: 0.72)
         outline.draw(page: editor.pageIndex, color: color, lineWidth: 1 / zoom, in: ctx)
     }
@@ -37,10 +37,10 @@ extension CanvasView {
     private func drawPixelPreview(scale: CGFloat, backing: CGFloat, in ctx: CGContext) {
         let bg = RGBA(nsColor: NSColor(cgColor: canvasBackground) ?? .white)
         let key = PixelPreviewCache.Key(contentVersion: editor.contentVersion, page: editor.currentPageID,
-                                        background: bg, scale: scale, hidden: textEditingID)
+                                        background: bg, scale: scale, hidden: hiddenTextID)
         editor.pixelPreviewCache.draw(document: editor.document, page: editor.pageIndex, camera: editor.camera,
                                       viewport: bounds.size, backing: backing, key: key, background: bg, scale: scale,
-                                      hidden: textEditingID.map { [$0] } ?? [], index: editor.sceneIndex,
+                                      hidden: hiddenTextID.map { [$0] } ?? [], index: editor.sceneIndex,
                                       paths: editor.previewPaths, in: ctx)
     }
 }

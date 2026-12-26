@@ -681,6 +681,13 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
         CGSize(width: shadow.x, height: shadow.y).applying(transform)
     }
 
+    /// How far the glyphs of a line set tighter than its font can reach past the text layer's
+    /// box. Only for deciding what to draw: the layer's bounds, as exported, stay its box.
+    var glyphOutset: CGFloat {
+        guard kind == .text, let lineHeight = textStyle?.lineHeight, lineHeight > 0, lineHeight < 1.4 else { return 0 }
+        return CGFloat((1.4 - lineHeight) / 2 * maxFontSize)
+    }
+
     /// How far strokes, drop shadows and layer blur reach past the geometric bounds.
     var visualOutset: CGFloat {
         var outset: CGFloat = 0

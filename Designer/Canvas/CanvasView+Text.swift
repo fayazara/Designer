@@ -1,8 +1,18 @@
 import AppKit
 
 /// Inline text editing: a borderless NSTextView laid over the text node, using the same
-/// document coordinates as the renderer.
+/// document coordinates as the renderer. The canvas keeps drawing the text, with its effects,
+/// order and clipping; the view only adds the highlight and caret.
 extension CanvasView {
+    /// The text layer the canvas leaves out while it is edited, because the view has to draw it:
+    /// an ellipsis would hide what is typed, outline mode only shows boxes, and a view can't be
+    /// mirrored or skewed.
+    var hiddenTextID: UUID? {
+        guard let id = textEditingID, let n = editor.document.nodes[id] else { return nil }
+        let shown = n.isVisible && n.textStyle?.truncates != true && !n.flipX && !n.flipY && n.axisTilt == nil && !editor.viewMode.outline
+        return shown ? nil : id
+    }
+
     func beginTextEditing(_ id: UUID, isNew: Bool) {
         if textEditingID == id { return }
         endTextEditing()
@@ -26,10 +36,10 @@ extension CanvasView {
         tv.isContinuousSpellCheckingEnabled = false
         tv.textContainerInset = .zero
         tv.textContainer?.lineFragmentPadding = 0
+        tv.layoutManager?.delegate = TextLayout.TightLines.shared
         tv.isVerticallyResizable = false
         tv.isHorizontallyResizable = false
         tv.focusRingType = .none
-        tv.insertionPointColor = .controlAccentColor
         tv.delegate = self
         tv.onCommit = { [weak self] in self?.endTextEditing() }
         tv.onToggle = { [weak self] in self?.toggleTextStyle($0) }
@@ -78,6 +88,7 @@ extension CanvasView {
         tv.defaultParagraphStyle = base[.paragraphStyle] as? NSParagraphStyle
         tv.needsDisplay = true  // list markers are drawn by the view
         textEdit.signature = TextEditState.Signature(style: n.textStyle, runs: n.textRuns, color: n.baseTextColor, emptyList: editor.emptyParagraphList)
+        textEdit.isSpaced = false
         updateTypingAttributes()
     }
 
@@ -139,16 +150,24 @@ extension CanvasView {
         // optical sizing, glyph advances and baseline rounding as editing begins.
         let box = inlineTextBox(n)
         let width = TextLayout.layoutWidth(box)
-        let padding = 4 / zoom
-        let size = CGSize(width: box.width + 2 * padding, height: box.height + 2 * padding)
-        let center = editor.camera.toScreen(box.center)
-        tv.frameCenterRotation = 0
-        tv.frame = CGRect(x: center.x - size.width * zoom / 2, y: center.y - size.height * zoom / 2,
-                          width: size.width * zoom, height: size.height * zoom)
-        tv.bounds = CGRect(origin: .zero, size: size)
         tv.textContainer?.widthTracksTextView = false
         tv.textContainer?.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
-        tv.textContainerInset = NSSize(width: padding, height: padding + TextLayout.verticalOffset(n))
+        if !textEdit.isSpaced {
+            textEdit.isSpaced = true
+            if let saved = n.importedGlyphs, saved.matches(n) { tv.matchSpacing(of: saved) }
+        }
+        tv.drawsGlyphs = hiddenTextID != nil
+        // Tight lines and full fixed-size boxes let text spill out of the layer: cover it all.
+        let offset = TextLayout.verticalOffset(n)
+        let area = CGRect(origin: .zero, size: box.rect.size)
+            .union(tv.lineArea.offsetBy(dx: 0, dy: offset))
+            .insetBy(dx: -4 / zoom, dy: -4 / zoom)
+        let center = editor.camera.toScreen(area.center.applying(box.transform))
+        tv.frameCenterRotation = 0
+        tv.frame = CGRect(x: center.x - area.width * zoom / 2, y: center.y - area.height * zoom / 2,
+                          width: area.width * zoom, height: area.height * zoom)
+        tv.bounds = CGRect(origin: .zero, size: area.size)
+        tv.textContainerInset = NSSize(width: -area.minX, height: offset - area.minY)
         tv.emptyLineAttributes = nil
         if (n.text ?? "").isEmpty || n.text?.hasSuffix("\n") == true, let tail = n.textSegments().last?.style {
             var trailing = tail.textStyle(like: n.textStyle ?? TextStyle())
@@ -158,6 +177,7 @@ extension CanvasView {
             }
         }
         if n.rotation != 0 { tv.frameCenterRotation = CGFloat(-n.rotation) }
+        tv.updateCaret()
     }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
@@ -176,6 +196,7 @@ extension CanvasView {
         editor.editingTextRange = tv.selectedRange()
         if textEdit.pending == nil { textEdit.typing = nil }
         updateTypingAttributes()
+        tv.updateCaret()
     }
 
     func textDidChange(_ notification: Notification) {
@@ -250,6 +271,8 @@ struct TextEditState {
         var emptyList: TextListKind?
     }
     var signature: Signature?
+    /// The overlay has been checked against the outlines saved with an imported layer.
+    var isSpaced = false
     /// A style toggled at the caret, applied to the next characters typed.
     var typing: TextRunStyle?
     /// The change the text view announced and has not yet reported as done.

@@ -101,6 +101,12 @@ nonisolated extension TextLayout {
         return max(0, CGFloat(n.height) - size.height) * align.factor
     }
 
+    /// How much taller the text is than its fixed-size box, which doesn't clip it.
+    static func overflow(_ n: Node) -> CGFloat {
+        guard n.kind == .text, let s = n.textStyle, s.sizing == .fixedSize, !s.truncates else { return 0 }
+        return max(0, measure(n.text ?? "", style: s, runs: n.textRuns, width: CGFloat(n.width)).height - CGFloat(n.height))
+    }
+
     // MARK: OpenType
 
     /// The features a font can switch on, in the order the inspector lists them.

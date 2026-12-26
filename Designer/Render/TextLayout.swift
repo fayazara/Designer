@@ -164,6 +164,23 @@ nonisolated enum TextLayout {
         n.width + (n.textStyle?.sizing.wraps == true ? 0 : 2)
     }
 
+    /// TextKit drops a negative baseline offset, so lines tighter than the font sit too high.
+    /// Puts their baseline where the offset asks. Every layout manager that lays out a text
+    /// layer needs this delegate, or its glyphs won't line up with the canvas.
+    final class TightLines: NSObject, NSLayoutManagerDelegate, Sendable {
+        static let shared = TightLines()
+
+        func layoutManager(_ manager: NSLayoutManager, shouldSetLineFragmentRect rect: UnsafeMutablePointer<NSRect>,
+                           lineFragmentUsedRect used: UnsafeMutablePointer<NSRect>, baselineOffset: UnsafeMutablePointer<CGFloat>,
+                           in container: NSTextContainer, forGlyphRange glyphs: NSRange) -> Bool {
+            let index = manager.characterIndexForGlyph(at: glyphs.location)
+            guard let storage = manager.textStorage, index < storage.length,
+                  let offset = storage.attribute(.baselineOffset, at: index, effectiveRange: nil) as? CGFloat, offset < 0 else { return false }
+            baselineOffset.pointee -= offset
+            return true
+        }
+    }
+
     // Keep TextKit's storage, manager and container alive together.
     final class LineLayout {
         let storage: NSTextStorage
@@ -187,6 +204,7 @@ nonisolated enum TextLayout {
                 container.maximumNumberOfLines = max(0, maxLines)
             }
             manager.backgroundLayoutEnabled = false
+            manager.delegate = TightLines.shared
             manager.addTextContainer(container)
             storage.addLayoutManager(manager)
             manager.ensureLayout(for: container)

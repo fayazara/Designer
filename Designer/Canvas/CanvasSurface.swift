@@ -219,7 +219,7 @@ final class CanvasSurface {
         let size = CGSize(width: ceil(canvas.bounds.width * backing), height: ceil(canvas.bounds.height * backing))
         let bg = RGBA(nsColor: NSColor(cgColor: canvas.canvasBackground) ?? .white)
         var state = State(camera: canvas.editor.camera, size: size, backing: backing, background: bg,
-                          hidden: canvas.textEditingID, lifted: [], liftedArea: nil, page: canvas.editor.currentPageID,
+                          hidden: canvas.hiddenTextID, lifted: [], liftedArea: nil, page: canvas.editor.currentPageID,
                           dragged: canvas.editedLayers.ids, edit: canvas.editedLayers.edit, dragOffset: canvas.dragOffset)
         // The GPU stacks what is dragged between its neighbours. Where it can't, the overlay
         // shows the layers of a large document, on top of everything.

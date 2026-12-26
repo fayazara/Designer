@@ -31,7 +31,7 @@ extension CanvasView {
         renderer.cull = editor.visiblePageRect
         renderer.blur.base = RGBA(nsColor: NSColor(cgColor: canvasBackground) ?? .white)
         if let preview = dragPreview, preview.image != nil { renderer.hidden = preview.ids }
-        if let t = textEditingID { renderer.hidden.insert(t) }
+        if let t = hiddenTextID { renderer.hidden.insert(t) }
         renderer.drawPage(editor.pageIndex, in: ctx)
         ctx.restoreGState()
     }
