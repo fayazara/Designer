@@ -75,7 +75,7 @@ nonisolated extension Renderer {
     /// Renders the layer on its own, blurs it, then composites it with the layer's opacity and
     /// blend mode. Blur comes first, as in Figma, so a blurred layer fades and blends as a whole.
     func drawLayerBlurred(_ n: Node, _ b: Blur, in ctx: CGContext) {
-        var region = doc.visualBounds(n.id)
+        var region = doc.paintBounds(n.id)
         // A tile needs only the layer's reach beyond itself, not the whole of a huge frame.
         if let cull { region = region.intersection(cull.insetBy(dx: -b.reach, dy: -b.reach)) }
         guard !region.isNull, region.width > 0, region.height > 0,
@@ -118,8 +118,8 @@ nonisolated extension Renderer {
         for s in n.shadows where s.isEnabled && s.isInner == inner && s.color.a > 0 {
             let soft = Blur(radius: s.blur), offset = n.pageOffset(for: s)
             let isGroup = n.kind == .group && !n.isBoolean
-            var region = isGroup ? .null : n.aabb.insetBy(dx: -plain.visualOutset, dy: -plain.visualOutset)
-            if isGroup || (n.kind == .frame && !n.clipsContent) { region = n.childIDs.reduce(region) { $0.union(doc.visualBounds($1)) } }
+            var region = isGroup ? .null : n.aabb.insetBy(dx: -plain.paintOutset, dy: -plain.paintOutset)
+            if isGroup || (n.kind == .frame && !n.clipsContent) { region = n.childIDs.reduce(region) { $0.union(doc.paintBounds($1)) } }
             if let cull {
                 let reach = n.reach(of: s) + 1
                 region = region.intersection(cull.insetBy(dx: -reach, dy: -reach))

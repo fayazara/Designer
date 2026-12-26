@@ -419,7 +419,7 @@ fileprivate nonisolated extension LiveScene {
             var candidates: [(id: UUID, count: Int, cost: CGFloat)] = []
             for id in changing {
                 guard let n = doc.nodes[id], n.isVisible, !hidden.contains(id), let count = Self.softParts(n, scale) else { continue }
-                let r = doc.visualBounds(id).intersection(area)
+                let r = doc.paintBounds(id).intersection(area)
                 if !r.isNull, r.width * r.height * scale * scale > 10_000 { candidates.append((id, count, r.width * r.height * CGFloat(count))) }
             }
             var left = Self.maxSoft
@@ -492,7 +492,7 @@ fileprivate nonisolated extension LiveScene {
         mutating func together(_ ids: [UUID], _ role: Role) {
             if role != .still { finishBeneath(at: ids[0]) }
             let doc = doc
-            emit(Key(ids: ids), role, Sources(whole: ids), bounds: ids.reduce(.null) { $0.union(doc.visualBounds($1)) }) { r, ctx in
+            emit(Key(ids: ids), role, Sources(whole: ids), bounds: ids.reduce(.null) { $0.union(doc.paintBounds($1)) }) { r, ctx in
                 for id in ids { r.draw(id, in: ctx) }
             }
         }
@@ -530,7 +530,7 @@ fileprivate nonisolated extension LiveScene {
                     whole.strokes = whole.strokes.map { var s = $0; s.paint?.blendMode = nil; return s }
                 }
                 let alone = whole
-                emit(Key(ids: [n.id], part: 1), role, Sources(look: alone, inside: n.id), bounds: doc.visualBounds(n.id), alpha: n.opacity, blend: blend) { r, ctx in
+                emit(Key(ids: [n.id], part: 1), role, Sources(look: alone, inside: n.id), bounds: doc.paintBounds(n.id), alpha: n.opacity, blend: blend) { r, ctx in
                     r.draw(alone, in: ctx)
                 }
                 return
@@ -597,7 +597,7 @@ fileprivate nonisolated extension LiveScene {
                         continue
                     }
                     me.emit(Key(ids: [n.id], part: 100 + i), role, sources(caster),
-                            bounds: n.aabb.insetBy(dx: -caster.visualOutset, dy: -caster.visualOutset),
+                            bounds: n.aabb.insetBy(dx: -caster.paintOutset, dy: -caster.paintOutset),
                             alpha: alpha, blend: s.blendMode ?? blend) { r, ctx in
                         if casts { r.drawContentShadows(caster, inner: inner, in: ctx); return }
                         let path = caster.isBoolean ? BooleanGeometry.localPath(for: caster, in: r.doc) : ShapeGeometry.path(for: caster)
@@ -618,7 +618,7 @@ fileprivate nonisolated extension LiveScene {
                 if !only.isBoolean { only.childIDs = [] }
                 edit(&only)
                 let shown = only
-                me.emit(Key(ids: [n.id], part: part), role, sources(shown), bounds: n.aabb.insetBy(dx: -shown.visualOutset, dy: -shown.visualOutset),
+                me.emit(Key(ids: [n.id], part: part), role, sources(shown), bounds: n.aabb.insetBy(dx: -shown.paintOutset, dy: -shown.paintOutset),
                         alpha: alpha, blend: own.flatMap { $0 == .normal ? nil : $0 } ?? blend) { r, ctx in r.draw(shown, in: ctx) }
             }
 
@@ -865,7 +865,7 @@ fileprivate nonisolated extension LiveScene {
         }
 
         private mutating func softMask(_ id: UUID, luminance: Bool, _ role: Role) -> Picture {
-            picture(Key(ids: [id], part: 7), role, Sources(whole: [id]), bounds: doc.visualBounds(id)) { r, ctx in
+            picture(Key(ids: [id], part: 7), role, Sources(whole: [id]), bounds: doc.paintBounds(id)) { r, ctx in
                 r.draw(id, in: ctx)
                 guard luminance, let data = ctx.data else { return }
                 // Only opacity masks on the GPU, so brightness has to become that. Colours are

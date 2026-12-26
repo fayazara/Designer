@@ -200,7 +200,7 @@ nonisolated enum SVGExporter {
             let reach = shadows.reduce(n.visualOutset) { current, shadow in
                 max(current, max(abs(shadow.x), abs(shadow.y)) + 1.5 * shadow.blur + abs(shadow.spread ?? 0))
             }
-            let bounds = (onPage ? doc.visualBounds(n.id) : n.localRect).insetBy(dx: -reach - 2, dy: -reach - 2)
+            let bounds = (onPage ? doc.paintBounds(n.id) : n.localRect).insetBy(dx: -reach - n.paintOutset + n.visualOutset - 2, dy: -reach - n.paintOutset + n.visualOutset - 2)
             var s = "    <filter id=\"\(id)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\">\n"
             var drops: [String] = [], inners: [String] = []
             // A translucent fill still casts a full shadow, cut out beneath it unless set to show.
@@ -246,7 +246,7 @@ nonisolated enum SVGExporter {
             if let blur = n.activeLayerBlur, blur.isProgressive { progressiveBlurImage(n, blur, indent: indent); return }
             guard let blur = n.activeLayerBlur else { textured(n, indent: indent); return }
             let filter = uid("lb")
-            let bounds = doc.visualBounds(id).insetBy(dx: -2, dy: -2)
+            let bounds = doc.paintBounds(id).insetBy(dx: -2, dy: -2)
             defs += "    <filter id=\"\(filter)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\"><feGaussianBlur stdDeviation=\"\(f(blur.sigma))\"/></filter>\n"
             let blend = n.blendMode != .normal ? " style=\"mix-blend-mode:\(n.blendMode.css)\"" : ""
             body += "\(pad(indent))<g filter=\"url(#\(filter))\"\(blend)>\n"
@@ -262,7 +262,7 @@ nonisolated enum SVGExporter {
             guard let t = n.activeTexture else { content(n.id, indent: indent); return }
             let filter = uid("tx")
             let r = CGFloat(t.radius) + 2
-            let bounds = doc.visualBounds(n.id).insetBy(dx: -r, dy: -r)
+            let bounds = doc.paintBounds(n.id).insetBy(dx: -r, dy: -r)
             defs += "    <filter id=\"\(filter)\" filterUnits=\"userSpaceOnUse\" x=\"\(f(bounds.minX))\" y=\"\(f(bounds.minY))\" width=\"\(f(bounds.width))\" height=\"\(f(bounds.height))\" color-interpolation-filters=\"sRGB\">"
             defs += "<feTurbulence type=\"fractalNoise\" baseFrequency=\"\(f(1 / max(t.size, 0.05)))\" numOctaves=\"1\" seed=\"\(abs(t.seed) % 100_000)\" result=\"grain\"/>"
             defs += "<feDisplacementMap in=\"SourceGraphic\" in2=\"grain\" scale=\"\(f(t.radius * 2))\" xChannelSelector=\"R\" yChannelSelector=\"G\"/></filter>\n"
@@ -285,7 +285,7 @@ nonisolated enum SVGExporter {
         mutating func progressiveBlurImage(_ n: Node, _ b: Blur, indent: Int) {
             var renderer = Renderer(document: doc, shadowScale: 2)
             renderer.blur = BlurOptions(base: nil, resolution: 2, vector: false, roots: roots)
-            let region = doc.visualBounds(n.id).insetBy(dx: -2, dy: -2)
+            let region = doc.paintBounds(n.id).insetBy(dx: -2, dy: -2)
             guard let bitmap = renderer.effectBitmap(covering: region, in: nil, scale: 2) else { return }
             var flat = n
             flat.blendMode = .normal

@@ -252,7 +252,7 @@ nonisolated struct Renderer {
         guard let n = doc.nodes[id], let type = n.maskType, type != .outline else {
             return .path(Masks.path(for: id, in: doc))
         }
-        let region = doc.visualBounds(id).intersection(ctx.boundingBoxOfClipPath).integral
+        let region = doc.paintBounds(id).intersection(ctx.boundingBoxOfClipPath).integral
         guard !region.isNull, region.width > 0, region.height > 0 else { return .empty }
         let k = min(Self.scale(of: ctx), 4096 / max(region.width, region.height))
         let w = max(Int(ceil(region.width * k)), 1), h = max(Int(ceil(region.height * k)), 1)
@@ -298,7 +298,7 @@ nonisolated struct Renderer {
         if let cull {
             let isOpenContainer = (n.kind == .group && !n.isBoolean) || (n.kind == .frame && !n.clipsContent)
             if !isOpenContainer {
-                let o = n.visualOutset + n.glyphOutset + 1
+                let o = n.paintOutset + 1
                 if !n.aabb.insetBy(dx: -o, dy: -o).intersects(cull) { return }
             }
         }
@@ -320,8 +320,7 @@ nonisolated struct Renderer {
         let noise = n.activeNoise
         let noiseAlpha: CGFloat = needsLayer ? 1 : CGFloat(n.opacity)
         if needsLayer {
-            let o = n.glyphOutset + 2
-            ctx.beginTransparencyLayer(in: doc.visualBounds(id).insetBy(dx: -o, dy: -o), auxiliaryInfo: nil)
+            ctx.beginTransparencyLayer(in: doc.paintBounds(id).insetBy(dx: -2, dy: -2), auxiliaryInfo: nil)
             ctx.setAlpha(1)
             ctx.setBlendMode(.normal)
         }

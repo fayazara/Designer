@@ -139,7 +139,7 @@ nonisolated final class SceneIndex {
 
 extension Node {
     nonisolated var previewBounds: CGRect {
-        let pad = visualOutset + glyphOutset + 1
+        let pad = paintOutset + 1
         return aabb.insetBy(dx: -pad, dy: -pad)
     }
 }

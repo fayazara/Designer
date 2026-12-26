@@ -690,7 +690,7 @@ final class MetalPreview {
         guard overviewOutdated else { return }
         overviewOutdated = false
         let roots = frame.document.pages[frame.page].rootIDs
-        overviewArea = roots.reduce(CGRect.null) { $0.union(frame.document.visualBounds($1)) }
+        overviewArea = roots.reduce(CGRect.null) { $0.union(frame.document.paintBounds($1)) }
         guard !overviewArea.isNull, overviewArea.width > 0 || overviewArea.height > 0 else { overview = nil; return }
         // A small page needs no more than its own size.
         overview = min(exp2(floor(log2(Self.overviewPixels / max(overviewArea.width, overviewArea.height, 1)))), 2)
@@ -725,7 +725,7 @@ final class MetalPreview {
         if hidden != frame.hidden {
             // The text being edited is drawn by the field over it instead.
             let reach = frame.index.blurReach
-            let areas = [hidden, frame.hidden].compactMap { $0 }.map { frame.document.visualBounds($0) }
+            let areas = [hidden, frame.hidden].compactMap { $0 }.map { frame.document.paintBounds($0) }
                 .filter { !$0.isNull }.map { $0.insetBy(dx: -reach - 1, dy: -reach - 1) }
             hidden = frame.hidden
             invalidate(areas)

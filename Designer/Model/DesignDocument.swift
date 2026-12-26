@@ -191,17 +191,25 @@ nonisolated struct DesignDocument: Codable, Sendable {
         return n.isLocked || ancestors(of: id).contains { nodes[$0]?.isLocked ?? false }
     }
 
-    /// Bounds including everything a node paints (children of unclipped containers, strokes, shadows).
-    func visualBounds(_ id: UUID) -> CGRect {
+    /// Bounds including the strokes, shadows and blur of a node and of what an unclipped container
+    /// holds. Text counts as its box: use it for placing and exporting, `paintBounds` for drawing.
+    func visualBounds(_ id: UUID) -> CGRect { reach(of: id, glyphs: false) }
+
+    /// Everything a node can paint, with the glyphs that reach past a text layer's box. Pictures
+    /// and redrawn areas have to cover this, or they cut the text.
+    func paintBounds(_ id: UUID) -> CGRect { reach(of: id, glyphs: true) }
+
+    private func reach(of id: UUID, glyphs: Bool) -> CGRect {
         guard let n = nodes[id] else { return .null }
-        var r = n.aabb.insetBy(dx: -n.visualOutset, dy: -n.visualOutset)
+        let outset = glyphs ? n.paintOutset : n.visualOutset
+        var r = n.aabb.insetBy(dx: -outset, dy: -outset)
         // A boolean paints only its own combined outline, never its children.
         if (n.kind == .group && n.booleanOp == nil) || (n.kind == .frame && !n.clipsContent) {
-            for box in Masks.visibleBoxes(n.childIDs, in: self, box: { visualBounds($0) }) { r = r.union(box) }
+            for box in Masks.visibleBoxes(n.childIDs, in: self, glyphs: glyphs, box: { reach(of: $0, glyphs: glyphs) }) { r = r.union(box) }
             // Shadows of the content land beyond the content, not just beyond the container's box.
             if n.shadowsFollowContent {
-                let reach = n.shadows.reduce(CGFloat(0)) { $1.isEnabled && !$1.isInner ? max($0, n.reach(of: $1)) : $0 }
-                r = r.insetBy(dx: -reach, dy: -reach)
+                let far = n.shadows.reduce(CGFloat(0)) { $1.isEnabled && !$1.isInner ? max($0, n.reach(of: $1)) : $0 }
+                r = r.insetBy(dx: -far, dy: -far)
             }
             // Blurring the container smears its content past the content's own bounds.
             if let blur = n.activeLayerBlur { r = r.insetBy(dx: -blur.reach, dy: -blur.reach) }

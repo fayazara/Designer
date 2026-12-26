@@ -75,7 +75,7 @@ enum PresentRenderer {
     /// Returns the image and the margin added on every side.
     static func nodeImage(_ doc: DesignDocument, node id: UUID, scale: CGFloat) -> (image: CGImage, margin: CGFloat)? {
         guard var n = doc.nodes[id] else { return nil }
-        let margin = ceil(n.visualOutset) + 2
+        let margin = ceil(n.paintOutset) + 2
         n.rotation = 0
         n.x = margin; n.y = margin
         n.childIDs = []

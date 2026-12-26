@@ -12,7 +12,7 @@ final class DragPreview {
         guard doc.nodes.count >= 2000, !ids.isEmpty, !canvas.editor.viewMode.bypassesMetal(zoom: canvas.zoom, backing: canvas.backingScale),
               !ids.contains(where: { doc.nodes[$0]?.isActiveMask == true ||
                   doc.ancestors(of: $0).contains { doc.nodes[$0]?.isBoolean == true } }),
-              let box = CGRect.union(ids.map { doc.visualBounds($0) }), !box.isEmpty else { return nil }
+              let box = CGRect.union(ids.map { doc.paintBounds($0) }), !box.isEmpty else { return nil }
         self.ids = Set(ids)
         let pad = 2 / canvas.zoom
         let area = box.insetBy(dx: -pad, dy: -pad)

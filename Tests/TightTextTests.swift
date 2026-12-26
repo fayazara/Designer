@@ -116,6 +116,38 @@ import Testing
         }
     }
 
+    /// Effects that draw the text into a picture of its own first keep all of its ink.
+    @Test(arguments: ["group", "blur", "texture", "mask", "shadow"]) func effectsKeepAllTheInk(_ effect: String) {
+        func rows(_ effect: String?) -> ClosedRange<Int> {
+            var doc = DesignDocument()
+            let rect = CGRect(x: 60, y: 100, width: 120, height: 26)
+            var group = Node(kind: .group, name: "Group", rect: rect), n = Self.text("Gg", lineHeight: 0.4)
+            n.x = 60; n.y = 100
+            n.textStyle?.fontSize = 64
+            TextLayout.fit(&n)
+            switch effect {
+            case "group": group.opacity = 0.9
+            case "blur": n.layerBlur = Blur(radius: 0.5)
+            case "texture": n.surfaceEffects.edit { $0.texture = TextureEffect(size: 1, radius: 0.2) }
+            case "mask": n.isMask = true; n.maskType = .alpha; group.opacity = 0.9
+            case "shadow": group.shadows = [Shadow(color: RGBA(0, 0, 0), x: 0, y: 0, blur: 0)]
+            default: break
+            }
+            doc.insert(group, parent: nil, pageIndex: 0)
+            doc.insert(n, parent: group.id, pageIndex: 0)
+            if effect == "mask" {
+                var fill = Node(kind: .rectangle, name: "Fill", rect: CGRect(x: 0, y: 0, width: 300, height: 300))
+                fill.fills = [Paint(RGBA(0, 0, 0))]
+                doc.insert(fill, parent: group.id, pageIndex: 0)
+            }
+            let inked = Self.pixels(doc).enumerated().filter { $0.element & 0xFF > 0x80 || $0.element >> 24 > 0x80 }.map { $0.offset / 300 }
+            return (inked.min() ?? 0)...(inked.max() ?? 0)
+        }
+        let plain = rows(nil), drawn = rows(effect)
+        #expect(plain.count > 45)
+        #expect(abs(plain.lowerBound - drawn.lowerBound) <= 1 && abs(plain.upperBound - drawn.upperBound) <= 1, "\(plain) became \(drawn)")
+    }
+
     private static func pixels(_ doc: DesignDocument) -> [UInt32] {
         var out = [UInt32](repeating: 0, count: 300 * 300)
         out.withUnsafeMutableBytes { bytes in

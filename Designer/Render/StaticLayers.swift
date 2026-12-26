@@ -135,7 +135,7 @@ nonisolated extension Renderer {
         case .direct: for id in ids { plain.draw(id, in: ctx) }
         case let .picture(image, bitmap): paste(image, bitmap, in: ctx)
         case nil:
-            let region = ids.reduce(CGRect.null) { $0.union(doc.visualBounds($1)) }.insetBy(dx: -2, dy: -2).intersection(cull)
+            let region = ids.reduce(CGRect.null) { $0.union(doc.paintBounds($1)) }.insetBy(dx: -2, dy: -2).intersection(cull)
             guard !region.isNull, region.width > 0, region.height > 0 else { statics.store(.empty, for: key); return }
             // Only pictures in the destination's own pixel grid look the same as drawing in place.
             guard let bitmap = effectBitmap(covering: region, in: ctx), bitmap.aligned else {

@@ -688,6 +688,9 @@ nonisolated struct Node: Codable, Identifiable, Equatable, Sendable {
         return CGFloat((1.4 - lineHeight) / 2 * maxFontSize)
     }
 
+    /// `visualOutset`, plus how far glyphs reach past a text layer's box.
+    var paintOutset: CGFloat { kind == .text ? visualOutset + glyphOutset + TextLayout.overflow(self) : visualOutset }
+
     /// How far strokes, drop shadows and layer blur reach past the geometric bounds.
     var visualOutset: CGFloat {
         var outset: CGFloat = 0

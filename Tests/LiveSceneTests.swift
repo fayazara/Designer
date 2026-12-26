@@ -262,6 +262,21 @@ struct LiveSceneTests {
         #expect(try drawn { $0.nodes[glow]?.name = "Other" } == 0)
     }
 
+    /// Glyphs reach past the box of text set tighter than its font, or too long for a fixed size.
+    @Test(arguments: ["still", "faded", "blurred", "fills", "grouped", "moving", "overflowing"]) func textIsNotCutToItsBox(_ kind: String) async throws {
+        var d = Drawing()
+        let key = d.add(.rectangle, CGRect(x: 100, y: 100, width: 200, height: 200), Self.slate)
+        let group = kind == "grouped" ? d.add(.group, CGRect(x: 160, y: 180, width: 80, height: 40)) { $0.opacity = 0.7 } : nil
+        let text = d.add(.text, CGRect(x: 160, y: 180, width: 80, height: 38), in: group, Self.red) { n in
+            n.text = kind == "overflowing" ? "Gg\nGg\nGg" : "Gg"
+            n.textStyle = TextStyle(fontSize: 64, weight: 500, lineHeight: kind == "overflowing" ? 0 : 0.4, sizing: .fixedSize)
+            if kind == "faded" { n.opacity = 0.6 }
+            if kind == "blurred" { n.layerBlur = Blur(radius: 3) }
+            if kind == "fills" { n.fills.append(Paint(Self.green)) }
+        }
+        try await check(d.doc, [kind == "moving" ? text : key], kind)
+    }
+
     @Test func layersKeepTheirPlaceInTheStack() async throws {
         var d = Drawing()
         d.add(.rectangle, CGRect(x: 40, y: 40, width: 260, height: 200), Self.slate) { $0.layerBlur = Blur(radius: 6) }

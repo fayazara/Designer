@@ -12,13 +12,7 @@ nonisolated enum SceneDiff {
               before.background == after.background else { return nil }
         var areas: [CGRect] = []
         func add(_ r: CGRect) { if !r.isNull, !r.isEmpty { areas.append(r) } }
-        func painted(_ id: UUID, in doc: DesignDocument) -> CGRect {
-            let bounds = doc.visualBounds(id)
-            guard let n = doc.nodes[id], n.kind == .text else { return bounds }
-            let spill = n.glyphOutset + TextLayout.overflow(n)
-            return bounds.insetBy(dx: -spill, dy: -spill)
-        }
-        func addBoth(_ id: UUID) { add(painted(id, in: old).union(painted(id, in: new))) }
+        func addBoth(_ id: UUID) { add(old.paintBounds(id).union(new.paintBounds(id))) }
 
         let changedIDs = Set(changed)
         /// Containers damaged as a whole, which takes care of everything inside them.

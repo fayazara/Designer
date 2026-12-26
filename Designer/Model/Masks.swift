@@ -89,14 +89,16 @@ nonisolated enum Masks {
 
     /// Boxes of the layers in `ids` (bottom → top) that remain after masking: content is cut
     /// to the masks below it and each mask contributes its own bounds, which is what the
-    /// group around it measures. `box` supplies a layer's own page-space box.
-    static func visibleBoxes(_ ids: [UUID], in doc: DesignDocument, includeHidden: Bool = false, box: (UUID) -> CGRect) -> [CGRect] {
+    /// group around it measures. `box` supplies a layer's own page-space box; `glyphs`
+    /// counts the ink of a text mask that reaches past its box.
+    static func visibleBoxes(_ ids: [UUID], in doc: DesignDocument, includeHidden: Bool = false, glyphs: Bool = false, box: (UUID) -> CGRect) -> [CGRect] {
         var clip: CGRect?
         var out: [CGRect] = []
         for id in ids {
             guard let n = doc.nodes[id] else { continue }
             if n.isActiveMask {
-                let b = n.aabb
+                let spill = glyphs ? n.paintOutset - n.visualOutset : 0
+                let b = n.aabb.insetBy(dx: -spill, dy: -spill)
                 clip = clip.map { $0.intersection(b) } ?? b
                 if let clip, !clip.isNull { out.append(clip) }
                 continue

@@ -158,7 +158,7 @@ nonisolated extension Renderer {
     /// with it.
     func drawTextured(_ n: Node, _ t: TextureEffect, in ctx: CGContext) {
         let r = CGFloat(t.radius) + 2
-        var region = doc.visualBounds(n.id).insetBy(dx: -r, dy: -r)
+        var region = doc.paintBounds(n.id).insetBy(dx: -r, dy: -r)
         if let cull { region = region.intersection(cull.insetBy(dx: -r, dy: -r)) }
         guard !region.isNull, region.width > 0, region.height > 0,
               let bitmap = effectBitmap(covering: region, in: ctx) else { return }
