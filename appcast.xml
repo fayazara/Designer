@@ -28,6 +28,27 @@
     -->
 
     <item>
+      <title>Version 0.1.4</title>
+      <sparkle:version>6</sparkle:version>
+      <sparkle:shortVersionString>0.1.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 27 Dec 2026 12:33:42 +0000</pubDate>
+      <description><![CDATA[
+        <h2>What's New in 0.1.4</h2>
+        <ul>
+          <li>A new app icon. Earlier versions showed a blank green square.</li>
+          <li>Designer is now built for Apple silicon only.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/fayazara/Designer/releases/download/v0.1.4/Designer.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="B7E7IaXCqmMpAJ4VYblQttlMKdRckluFFuxFyLKtciD+/KN7FG7Jkzjh/cZaFiza/IeSMSUsVdJC3as58EfRBg=="
+        length="7828794"
+      />
+    </item>
+
+    <item>
       <title>Version 0.1.3</title>
       <sparkle:version>5</sparkle:version>
       <sparkle:shortVersionString>0.1.3</sparkle:shortVersionString>
