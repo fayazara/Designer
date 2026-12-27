@@ -236,3 +236,7 @@ Bug reports, ideas and pull requests are welcome. For anything large, open an is
 ## Credits
 
 Icons by [Hugeicons](https://hugeicons.com) (MIT). Updates by [Sparkle](https://sparkle-project.org).
+
+## License
+
+[MIT](LICENSE)
