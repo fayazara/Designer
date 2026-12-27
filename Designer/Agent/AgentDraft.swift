@@ -54,6 +54,16 @@ final class AgentDraft: Identifiable {
         followed = host.contentVersion
     }
 
+    @ObservationIgnored private var reviewed: (base: Int, draft: Int, review: DraftReview)?
+    /// What to show the user of it, worked out again when either document changed.
+    var review: DraftReview {
+        if let r = reviewed, r.base == followed, r.draft == editor.contentVersion { return r.review }
+        var review = DraftReview(from: base, to: document, changes: changes)
+        if let c = commentID, let layer = base.comments.first(where: { $0.id == c })?.nodeID { review.lead(with: layer, in: base) }
+        reviewed = (followed, editor.contentVersion, review)
+        return review
+    }
+
     /// The top-level layers that differ, in page order: those of the draft, then removed ones.
     var changedRoots: [UUID] {
         let old = base, new = document
@@ -98,7 +108,7 @@ extension Editor {
         }
         dropMissingFocus()
         for (id, s) in agentStates { if id == draft.agentID { s.absorb(self) } else { s.catchUp(self, by: .agent) } }
-        close(draft, "The user accepted your draft \"\(draft.name)\". It is in the document now.")
+        close(draft, .init(kind: .draftAccepted, text: "The user accepted your draft \"\(draft.name)\". It is in the document now."))
         return merged.kept
     }
 
@@ -107,7 +117,7 @@ extension Editor {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         let message = "The user discarded your draft \"\(draft.name)\"\(why.isEmpty ? "." : ": \(why)")"
         agentState(draft.agentID)?.lostDraft(draft, message)
-        close(draft, message)
+        close(draft, .init(kind: .draftDiscarded, text: message, said: why.isEmpty ? nil : why))
     }
 
     /// Hands a draft back to its agent with what should be different.
@@ -116,24 +126,26 @@ extension Editor {
         draft.status = .working
         draft.feedback = text
         if let s = agentState(draft.agentID) { s.reopen(draft) }
-        tell(draft.agentID, "The user looked at your draft \"\(draft.name)\" and asks for changes: \(text.isEmpty ? "(no details)" : text) Your edits go to that draft again; submit it when done.")
+        // Asked for in answer to a comment, it is part of that conversation.
+        var message: UUID?
+        if !text.isEmpty, let c = draft.commentID, document.comments.contains(where: { $0.id == c }) {
+            let reply = DesignComment.Reply(text: text)
+            editComment(c, "Reply") { $0.replies = ($0.replies ?? []) + [reply] }
+            message = reply.id
+        }
+        let sent = tell(draft.agentID, .init(kind: .changesRequested, text: "The user looked at your draft \"\(draft.name)\" and asks for changes: \(text.isEmpty ? "(no details)" : text) Your edits go to that draft again; submit it when done.", said: text.isEmpty ? nil : text,
+                                  commentID: draft.commentID, messageID: message, draftID: draft.id))
+        if let message { receipts[message] = AgentReceipt(stage: sent.isEmpty ? .waiting : .sent, agent: sent.first) }
+        invalidateCanvas()
     }
 
-    private func close(_ draft: AgentDraft, _ outcome: String) {
+    private func close(_ draft: AgentDraft, _ outcome: AgentNews) {
         drafts.removeAll { $0 === draft }
-        draftOutcomes = Array((draftOutcomes + [outcome]).suffix(10))
+        draftOutcomes = Array((draftOutcomes + [outcome.text]).suffix(10))
+        var outcome = outcome
+        outcome.draftID = draft.id
+        outcome.commentID = draft.commentID
         tell(draft.agentID, outcome)
-    }
-
-    // MARK: Telling agents
-
-    /// What an agent knows here, also while it is briefly disconnected.
-    func agentState(_ id: UUID) -> AgentParticipant.State? { agentStates[id] ?? departedAgents.last { $0.id == id }?.state }
-
-    /// A message for one agent, handed over with its next call or while it waits.
-    func tell(_ agent: UUID, _ message: String) { agentState(agent)?.messages.append(message) }
-    /// A message for every agent that works here.
-    func tellAgents(_ message: String, except: UUID? = nil) {
-        for (id, s) in agentStates where id != except { s.messages.append(message) }
+        invalidateCanvas()
     }
 }

@@ -67,6 +67,7 @@ enum Hugeicons {
         "checkmark": "huge.tick-02",
         "chevron.down": "huge.arrow-down-01",
         "chevron.right": "huge.arrow-right-01",
+        "chevron.left": "huge.arrow-left-01",
         "arrow.counterclockwise": "huge.undo",
         "square.and.arrow.up": "huge.share-03",
         "sidebar.trailing": "huge.panel-right",

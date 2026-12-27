@@ -127,6 +127,17 @@ nonisolated enum LayerPicture {
                 .map { LayerShot(image: $0, bounds: b, ground: page) }
         }.value
     }
+
+    /// Part of a layer, `area` being on its page, for a picture `width` points wide.
+    static func draw(_ id: UUID, _ doc: DesignDocument, area: CGRect, width: Double) async -> LayerShot? {
+        let task = Task.detached(priority: .userInitiated) { () -> LayerShot? in
+            guard !Task.isCancelled, doc.nodes.contains(id), area.width > 0, area.height > 0 else { return nil }
+            let page = doc.pageIndex(containing: id).map { doc.pages[$0].background }
+            return Exporter.image(ids: [id], document: doc, scale: width * 2 / area.width, background: page, area: area)
+                .map { LayerShot(image: $0, bounds: area, ground: page) }
+        }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
 }
 
 private struct ShotView: View {
@@ -153,8 +164,9 @@ private struct ShotView: View {
 /// The page a picture lies on: rounded, with a hairline.
 private struct StageGround: ViewModifier {
     let ground: RGBA?
+    var radius = DS.radiusLG
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: DS.radiusLG, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ground.map { Color(nsColor: $0.nsColor) } ?? DS.fieldFill)
@@ -170,16 +182,20 @@ struct LayerStage: View {
     var mark: CGRect?
     var isDrawing = false
     var missing = ""
+    /// The picture was cut to the stage and covers it, rather than lying on it.
+    var fills = false
+    var radius = DS.radiusLG
 
-    static func scale(_ size: CGSize, in room: CGSize) -> CGFloat {
-        max(0.01, min(2, (room.width - 48) / max(size.width, 1), (room.height - 48) / max(size.height, 1)))
+    static func scale(_ size: CGSize, in room: CGSize, fills: Bool = false) -> CGFloat {
+        let margin: CGFloat = fills ? 0 : 48
+        return max(0.01, min(fills ? .infinity : 2, (room.width - margin) / max(size.width, 1), (room.height - margin) / max(size.height, 1)))
     }
 
     var body: some View {
         GeometryReader { g in
             ZStack {
                 if let shot {
-                    let size = size ?? shot.bounds.size, scale = Self.scale(size, in: g.size)
+                    let size = size ?? shot.bounds.size, scale = Self.scale(size, in: g.size, fills: fills)
                     ShotView(shot: shot, scale: scale, mark: mark)
                         .frame(width: size.width * scale, height: size.height * scale, alignment: .topLeading)
                 } else if isDrawing {
@@ -190,7 +206,7 @@ struct LayerStage: View {
             }
             .frame(width: g.size.width, height: g.size.height)
         }
-        .modifier(StageGround(ground: shot?.ground))
+        .modifier(StageGround(ground: shot?.ground, radius: radius))
     }
 }
 
@@ -200,11 +216,12 @@ struct WipeStage: View {
     let after: LayerShot
     let size: CGSize
     var marks: (before: CGRect?, after: CGRect?) = (nil, nil)
+    var fills = false
     @State private var at: CGFloat = 0.5
 
     var body: some View {
         GeometryReader { g in
-            let scale = LayerStage.scale(size, in: g.size)
+            let scale = LayerStage.scale(size, in: g.size, fills: fills)
             let box = CGSize(width: size.width * scale, height: size.height * scale)
             let x = (g.size.width - box.width) / 2 + box.width * at
             ZStack {

@@ -32,7 +32,7 @@ final class AgentParticipant {
         fileprivate var done: [Step] = []
         fileprivate var undone: [Step] = []
         /// Things the user said or decided that the agent hasn't been told yet.
-        var messages: [String] = []
+        var news: [AgentNews] = []
         /// The draft its edits go to instead of the document.
         private(set) weak var draft: AgentDraft?
         /// Set when that draft was thrown away while it was being worked on.
@@ -44,15 +44,21 @@ final class AgentParticipant {
         func refuseIfLost() throws {
             guard let message = lost else { return }
             lost = nil
-            messages.removeAll { $0 == message }
+            news.removeAll { $0.text == message }
             throw AgentError("\(message) Nothing was changed. Further edits go straight to the document unless you start a new draft.")
         }
 
-        fileprivate var isWorthKeeping: Bool { !done.isEmpty || !undone.isEmpty || !messages.isEmpty || draft != nil }
+        fileprivate var isWorthKeeping: Bool { !done.isEmpty || !undone.isEmpty || !news.isEmpty || draft != nil }
 
-        func takeMessages() -> [String] {
-            defer { messages = [] }
-            return messages
+        /// Whether there is something to say that the user hasn't taken back.
+        func hasNews(in editor: Editor) -> Bool { news.contains { $0.isCurrent(in: editor.document) } }
+
+        /// Hands over what the agent hasn't been told. From here the user reads "Seen".
+        func takeNews(in editor: Editor, for agent: AgentParticipant) -> [String] {
+            let current = news.filter { $0.isCurrent(in: editor.document) }
+            news = []
+            editor.markSeen(current.compactMap(\.messageID), by: agent)
+            return current.map(\.text)
         }
 
         fileprivate init(_ editor: Editor) {
@@ -89,6 +95,8 @@ final class AgentParticipant {
     func state(for editor: Editor) -> State {
         if let known = editor.agentStates[id] { return known }
         let new = returned(to: editor) ?? State(editor)
+        // Said while nobody was here to hear it.
+        for n in editor.unheard where !new.news.contains(where: { $0.id == n.id }) { new.news.append(n) }
         editor.agentStates[id] = new
         return new
     }
@@ -112,7 +120,7 @@ final class AgentParticipant {
         let before = editor.departedAgents.remove(at: i)
         before.state.absorb(editor)
         for d in editor.drafts where d.agentID == before.id { d.agentID = id }
-        if let d = before.state.draft { before.state.messages.append("You reconnected. Your draft \"\(d.name)\" is still open, and your edits go to it.") }
+        if let d = before.state.draft { before.state.news.append(AgentNews(text: "You reconnected. Your draft \"\(d.name)\" is still open, and your edits go to it.")) }
         return before.state
     }
 
@@ -189,6 +197,7 @@ final class AgentParticipant {
         mine.catchUp(editor)
         for s in others { s.catchUp(editor) }
         let from = editor.document, before = editor.undoMark
+        let answered = document.commentsAnswered(since: from)
         guard !Self.same(from, document) else { return false }
         editor.inOwnUndoGroup { editor.perform(name, landing: true) { $0 = document } }
         editor.dropMissingFocus()
@@ -198,6 +207,7 @@ final class AgentParticipant {
         mine.done.append(Step(name: name, from: from, to: editor.document, before: before, mark: editor.undoMark))
         if mine.done.count > Self.stepLimit { mine.done.removeFirst() }
         mine.undone.removeAll()
+        if !answered.isEmpty { editor.noteAgentSpoke(in: answered) }
         editor.presence.changed(from: from, to: editor.document)
         return true
     }

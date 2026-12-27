@@ -10,6 +10,7 @@ struct AgentSettingsView: View {
 
     private enum Setup: String, CaseIterable, Identifiable {
         case claudeCode = "Claude Code"
+        case claudeLive = "Claude Code, answering your comments"
         case codex = "Codex"
         case json = "Other MCP clients"
         var id: Self { self }
@@ -25,6 +26,7 @@ struct AgentSettingsView: View {
         let quoted = "'\(executablePath.replacingOccurrences(of: "'", with: "'\\''"))'"
         switch setup {
         case .claudeCode: return "claude mcp add --scope user designer -- \(quoted) \(AgentSocket.relayArgument)"
+        case .claudeLive: return "CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude"
         case .codex: return "codex mcp add designer -- \(quoted) \(AgentSocket.relayArgument)"
         case .json:
             let config: JSONValue = ["mcpServers": ["designer": ["command": .string(executablePath), "args": [.string(AgentSocket.relayArgument)]]]]
@@ -66,7 +68,7 @@ struct AgentSettingsView: View {
                 } header: {
                     Text("Connect an agent")
                 } footer: {
-                    Text("Run the command once in a terminal. Agents work on your open documents over a private connection on this Mac, and open Designer in the background when they need it. Every change can be undone.")
+                    Text("Run the command once in a terminal. Agents work on your open documents over a private connection on this Mac, and open Designer in the background when they need it. Every change can be undone.\n\nStarted the second way, Claude Code can subscribe to what you say in Designer, so a comment gets it going even when it has finished. This is a beta feature of Claude Code.")
                         .foregroundStyle(.secondary)
                 }
             }

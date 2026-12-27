@@ -5,7 +5,8 @@
 //
 //  Two protocol eras are served side by side:
 //  - 2026-07-28 (stateless): no handshake. Clients probe with `server/discover`, and every request
-//    carries its protocol version and capabilities in `_meta`.
+//    carries its protocol version and capabilities in `_meta`. What the user says is pushed to
+//    clients that subscribe with `events/stream` (see AgentEvents).
 //  - 2025-11-25 and earlier: `initialize` / `notifications/initialized` / `ping`, which current
 //    clients still send. Nothing here depends on that handshake having happened, so both work on
 //    one connection.
@@ -32,7 +33,7 @@ enum AgentProtocol {
     }
 
     /// The reply to one request, or nil for a notification. Tool calls are async.
-    static func handle(_ message: JSONValue, as agent: AgentParticipant = AgentParticipant()) async -> JSONValue? {
+    static func handle(_ message: JSONValue, as agent: AgentParticipant = AgentParticipant(), notify: ((JSONValue) -> Void)? = nil) async -> JSONValue? {
         guard let method = message["method"]?.stringValue else { return nil }
         let params = message["params"] ?? [:]
         guard let id = message["id"] else { return nil }
@@ -49,7 +50,8 @@ enum AgentProtocol {
         case "server/discover":
             return reply(id, [
                 "supportedVersions": .array(supportedVersions.map { .string($0) }),
-                "capabilities": capabilities,
+                // Events exist from this revision on.
+                "capabilities": .object((capabilities.objectValue ?? [:]).merging(["extensions": [AgentEvents.extensionID: [:]]]) { $1 }),
                 "instructions": .string(AgentGuide.instructions),
                 "ttlMs": 3_600_000,
                 "cacheScope": "public",
@@ -80,6 +82,15 @@ enum AgentProtocol {
             return reply(id, ["contents": [["uri": .string(uri), "mimeType": "text/markdown", "text": .string(text)]]])
         case "prompts/list":
             return reply(id, ["prompts": []])
+        case "events/list":
+            return reply(id, ["events": .array(AgentEvents.definitions)])
+        case "events/poll":
+            return AgentEvents.shared.refusal(id, params) ?? reply(id, AgentEvents.shared.poll(params, as: agent))
+        case "events/stream":
+            if let refusal = AgentEvents.shared.refusal(id, params) { return refusal }
+            guard let notify else { return error(id, code: -32026, message: "This connection can't push events; poll instead.", data: ["feature": "push"]) }
+            await AgentEvents.shared.stream(id, params, as: agent, notify: notify)
+            return reply(id, ["_meta": [AgentEvents.subscriptionKey: id]])
         case "tools/call":
             let name = params["name"]?.stringValue ?? ""
             guard AgentTools.names.contains(name) else {
@@ -380,21 +391,27 @@ final class AgentSession {
     func cancelAll() {
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
+        AgentEvents.shared.disconnect(agent)
         agent.leave()
     }
 
     func handle(_ message: JSONValue) {
         guard message["method"] != nil else { return }   // a response to nothing we sent
         guard let id = message["id"] else {
-            if message["method"]?.stringValue == AgentSocket.introduction { agent.introduce(message["params"]?["clientInfo"]) }
+            if message["method"]?.stringValue == AgentSocket.introduction {
+                agent.introduce(message["params"]?["clientInfo"])
+                AgentEvents.shared.connect(agent)
+            }
             if message["method"]?.stringValue == "notifications/cancelled", let requestID = message["params"]?["requestId"] {
                 tasks.removeValue(forKey: requestID)?.cancel()
             }
             return
         }
+        agent.introduce(message["params"]?["clientInfo"] ?? message["params"]?["_meta"]?["io.modelcontextprotocol/clientInfo"])
+        AgentEvents.shared.connect(agent)
         tasks[id] = Task { [weak self] in
             guard let agent = self?.agent else { return }
-            let response = await AgentProtocol.handle(message, as: agent)
+            let response = await AgentProtocol.handle(message, as: agent) { [weak self] in self?.connection.send($0) }
             guard !Task.isCancelled, let self else { return }
             if let response { self.connection.send(response) }
             self.tasks.removeValue(forKey: id)

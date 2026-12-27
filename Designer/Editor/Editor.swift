@@ -218,7 +218,7 @@ final class Editor {
     /// Who worked here last besides the user, for Home.
     @ObservationIgnored var lastAgentEdit: (name: String, date: Date)?
     /// The comment whose thread is open, and one being written that isn't in the document yet.
-    var openCommentID: UUID? { didSet { if oldValue != openCommentID { invalidateCanvas(); onOpenComment?() } } }
+    var openCommentID: UUID? { didSet { if oldValue != openCommentID { openCommentID.map { _ = unreadComments.remove($0) }; invalidateCanvas(); onOpenComment?() } } }
     var commentDraft: DesignComment?
     /// Replies typed but not sent, kept while the thread is closed.
     @ObservationIgnored var unsentReplies: [UUID: String] = [:]
@@ -226,8 +226,14 @@ final class Editor {
     var isVariablesPresented = false
     /// The layer whose stress test is showing.
     var stressTestID: UUID?
-    /// Agents waiting for the user to say something.
-    var listeningAgents = 0
+    /// Agents holding `wait_for_user`, by name.
+    var waitingAgents: [String] = []
+    var listeningAgents: Int { waitingAgents.count }
+    /// How far each message of the user's got, and what no agent has heard yet.
+    var receipts: [UUID: AgentReceipt] = [:]
+    @ObservationIgnored var unheard: [AgentNews] = []
+    /// Comments an agent answered since the user last looked.
+    @ObservationIgnored var unreadComments: Set<UUID> = []
     /// The documents before the last edits, newest last, to tell what someone just did to a layer.
     @ObservationIgnored private(set) var recentDocuments: [DesignDocument] = []
     @ObservationIgnored var hoveredID: UUID? { didSet { if oldValue != hoveredID { invalidateCanvas() } } }

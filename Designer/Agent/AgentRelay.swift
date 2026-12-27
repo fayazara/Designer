@@ -102,7 +102,7 @@ nonisolated enum AgentRelay {
 
     static func run() -> Never {
         signal(SIGPIPE, SIG_IGN)
-        let relay = Connection()
+        let relay = RelayConnection { Stdout.write($0) }
         while let line = readLine(strippingNewline: true) {
             guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
             if !relay.forward(line) {
@@ -135,107 +135,239 @@ nonisolated enum AgentRelay {
             lock.withLock { _ = AgentSocket.writeAll(data, to: STDOUT_FILENO) }
         }
     }
+}
 
-    /// The socket to the app, reopened (relaunching Designer if it quit) the next time the
-    /// agent sends something after the app goes away.
-    private final class Connection: @unchecked Sendable {
-        private let lock = NSLock()
-        private var fd: Int32 = -1
-        private(set) var unavailableReason = "Designer is not running."
-        /// Who the agent said it is. It says so once, so a new connection has to be told again.
-        private var client: JSONValue?
+/// The socket to the app, reopened (relaunching Designer if it quit) the next time the agent
+/// sends something after the app goes away.
+///
+/// Requests don't outlive the app: ones it was working on are answered with an error, so the
+/// agent isn't left waiting. Event subscriptions do: they are kept here, with heartbeats, and
+/// handed to Designer when it is next open. Holding one never opens it.
+nonisolated final class RelayConnection: @unchecked Sendable {
+    private struct Request {
+        var line: Data
+        var isStream: Bool
+        /// The connection it went out on; nil while a subscription waits for one.
+        var fd: Int32?
+    }
 
-        func forward(_ line: String) -> Bool {
-            var data = Data(line.utf8)
-            data.append(0x0A)
-            let introduces = line.contains("\"initialize\"") && learnClient(from: line)
-            for _ in 0..<2 {
-                guard let fd = currentOrNewSocket(introducing: !introduces) else { return false }
-                if AgentSocket.writeAll(data, to: fd) { return true }
-                drop(fd)
-            }
-            return false
-        }
+    /// Guards the state; never held while opening a socket, which can take as long as a launch.
+    private let lock = NSLock()
+    /// One opening at a time.
+    private let opening = NSLock()
+    private var fd: Int32 = -1
+    private(set) var unavailableReason = "Designer is not running."
+    /// Who the agent said it is. It says so once, so a new connection has to be told again.
+    private var client: JSONValue?
+    private var requests: [JSONValue: Request] = [:]
+    private var isKeeping = false
 
-        private func learnClient(from line: String) -> Bool {
-            guard let message = try? JSONValue.decoder.decode(JSONValue.self, from: Data(line.utf8)),
-                  message["method"]?.stringValue == "initialize" else { return false }
-            client = message["params"]?["clientInfo"]
+    private let url: URL
+    private let canLaunch: Bool
+    private let retry: TimeInterval
+    private let output: @Sendable (Data) -> Void
+    private static let heartbeat: TimeInterval = 20
+
+    init(url: URL = AgentSocket.url, canLaunch: Bool = true, retry: TimeInterval = 1, output: @escaping @Sendable (Data) -> Void) {
+        self.url = url
+        self.canLaunch = canLaunch
+        self.retry = retry
+        self.output = output
+    }
+
+    // MARK: From the agent
+
+    func forward(_ line: String) -> Bool {
+        let data = Data(line.utf8) + [0x0A]
+        let message = try? JSONValue.decoder.decode(JSONValue.self, from: Data(line.utf8))
+        let method = message?["method"]?.stringValue
+        let introduces = method == "initialize"
+        if introduces { client = message?["params"]?["clientInfo"] }
+        // The app may be gone, and calling something off is no reason to open it.
+        if method == "notifications/cancelled" {
+            if let id = message?["params"]?["requestId"] { lock.withLock { _ = requests.removeValue(forKey: id) } }
+            if let fd = lock.withLock({ fd >= 0 ? fd : nil }) { AgentSocket.writeAll(data, to: fd) }
             return true
         }
+        let id = method == nil ? nil : message?["id"]
+        if method == "events/stream", let id {
+            let live = lock.withLock { () -> Int32? in
+                requests[id] = Request(line: data, isStream: true, fd: fd >= 0 ? fd : nil)
+                return fd >= 0 ? fd : nil
+            }
+            if let live, AgentSocket.writeAll(data, to: live) { return true }
+            lock.withLock { requests[id]?.fd = nil }
+            tell(id, "active", ["cursor": nil, "truncated": false, "heartbeatMs": 30_000])
+            keepSubscriptions()
+            return true
+        }
+        for _ in 0..<2 {
+            guard let fd = currentOrNewSocket(introducing: !introduces) else {
+                if let id { lock.withLock { _ = requests.removeValue(forKey: id) } }
+                return false
+            }
+            // Noted first: the answer can be back before the write returns.
+            if let id { lock.withLock { requests[id] = Request(line: Data(), isStream: false, fd: fd) } }
+            if AgentSocket.writeAll(data, to: fd) { return true }
+            drop(fd)
+        }
+        if let id { lock.withLock { _ = requests.removeValue(forKey: id) } }
+        return false
+    }
 
-        private func currentOrNewSocket(introducing: Bool) -> Int32? {
+    // MARK: The socket
+
+    private func currentOrNewSocket(introducing: Bool, launching: Bool = true) -> Int32? {
+        opening.withLock {
             if let fd = lock.withLock({ fd >= 0 ? fd : nil }) { return fd }
-            guard let fd = openSocket() else { return nil }
+            guard let fd = launching ? openSocket() : AgentSocket.connect(to: url) else { return nil }
             if introducing, let client {
                 let hello: JSONValue = ["jsonrpc": "2.0", "method": .string(AgentSocket.introduction), "params": ["clientInfo": client]]
                 if let data = try? hello.encodedLine() { AgentSocket.writeAll(data, to: fd) }
             }
-            lock.withLock { self.fd = fd }
+            let waiting = lock.withLock { () -> [Data] in
+                self.fd = fd
+                let ids = requests.filter { $0.value.isStream }.keys
+                for id in ids { requests[id]?.fd = fd }
+                return ids.compactMap { requests[$0]?.line }
+            }
             let reader = Thread { [weak self] in self?.pump(from: fd) }
             reader.name = "Designer MCP relay"
             reader.start()
+            for line in waiting { AgentSocket.writeAll(Self.restarted(line), to: fd) }
             return fd
         }
+    }
 
-        private func drop(_ dead: Int32) {
-            lock.withLock {
-                guard fd == dead else { return }
-                close(fd)
-                fd = -1
-            }
+    /// A subscription for a new launch of the app, where its old place means nothing.
+    private static func restarted(_ line: Data) -> Data {
+        guard var message = (try? JSONValue.decoder.decode(JSONValue.self, from: line))?.objectValue,
+              var params = message["params"]?.objectValue else { return line }
+        params["cursor"] = .null
+        message["params"] = .object(params)
+        return (try? JSONValue.object(message).encodedLine()) ?? line
+    }
+
+    private func drop(_ dead: Int32) {
+        lock.withLock {
+            guard fd == dead else { return }
+            // Its reader wakes up and closes it.
+            shutdown(dead, SHUT_RDWR)
+            fd = -1
         }
+    }
 
-        /// Copies whole lines from the app to stdout. A line cut off by the app quitting is
-        /// thrown away rather than glued to the next one.
-        private func pump(from fd: Int32) {
-            var pending = Data()
-            var chunk = [UInt8](repeating: 0, count: 64 * 1024)
-            while true {
-                let count = read(fd, &chunk, chunk.count)
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { break }
-                pending.append(contentsOf: chunk[0..<count])
-                if let lastNewline = pending.lastIndex(of: 0x0A) {
-                    Stdout.write(Data(pending[...lastNewline]))
-                    pending = Data(pending[pending.index(after: lastNewline)...])
+    /// Copies whole lines from the app to the agent. A line cut off by the app quitting is
+    /// thrown away rather than glued to the next one.
+    private func pump(from fd: Int32) {
+        var pending = Data()
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = read(fd, &chunk, chunk.count)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { break }
+            let isWhole = chunk[0..<count].contains(0x0A)
+            pending.append(contentsOf: chunk[0..<count])
+            guard isWhole, let lastNewline = pending.lastIndex(of: 0x0A) else { continue }
+            let lines = Data(pending[...lastNewline])
+            pending = Data(pending[pending.index(after: lastNewline)...])
+            for line in lines.split(separator: 0x0A) {
+                if let id = Self.answered(line) { lock.withLock { _ = requests.removeValue(forKey: id) } }
+            }
+            output(lines)
+        }
+        drop(fd)
+        let (unanswered, hasStreams) = lock.withLock { () -> ([JSONValue], Bool) in
+            let mine = requests.filter { $0.value.fd == fd }
+            for (id, r) in mine { if r.isStream { requests[id]?.fd = nil } else { requests[id] = nil } }
+            return (mine.filter { !$0.value.isStream }.map(\.key), mine.contains { $0.value.isStream })
+        }
+        // Only now may the number be used again.
+        close(fd)
+        for id in unanswered {
+            send(["jsonrpc": "2.0", "id": id, "error": ["code": -32000, "message": "Designer quit before it answered. Try again; it opens by itself."]])
+        }
+        if hasStreams { keepSubscriptions() }
+    }
+
+    /// The request a line from the app answers. Replies can be megabytes of picture, and their id
+    /// comes first (keys are sorted), so only the start is read.
+    static func answered(_ line: Data) -> JSONValue? {
+        if line.starts(with: Data("{\"id\":".utf8)) {
+            let start = line.startIndex + 6
+            guard let end = line[start..<min(line.endIndex, start + 4096)].range(of: Data(",\"jsonrpc\":".utf8)) else { return nil }
+            return try? JSONValue.decoder.decode(JSONValue.self, from: Data(line[start..<end.lowerBound]))
+        }
+        guard line.starts(with: Data("{\"error\":".utf8)) else { return nil }
+        return (try? JSONValue.decoder.decode(JSONValue.self, from: Data(line)))?["id"]
+    }
+
+    // MARK: Subscriptions without an app
+
+    private func keepSubscriptions() {
+        guard lock.withLock({ if isKeeping { return false }; isKeeping = true; return true }) else { return }
+        let keeper = Thread { [weak self] in
+            var beat = Date()
+            while let self {
+                let waiting = self.lock.withLock { () -> [JSONValue] in
+                    let ids = self.requests.filter { $0.value.isStream && $0.value.fd == nil }.map(\.key)
+                    if ids.isEmpty { self.isKeeping = false }
+                    return ids
                 }
+                if waiting.isEmpty { return }
+                if self.currentOrNewSocket(introducing: true, launching: false) != nil { continue }
+                if Date().timeIntervalSince(beat) >= Self.heartbeat {
+                    beat = Date()
+                    for id in waiting { self.tell(id, "heartbeat", ["cursor": nil]) }
+                }
+                Thread.sleep(forTimeInterval: self.retry)
             }
-            drop(fd)
         }
+        keeper.name = "Designer MCP subscriptions"
+        keeper.start()
+    }
 
-        private func openSocket() -> Int32? {
-            if let fd = AgentSocket.connect() { return fd }
+    private func tell(_ id: JSONValue, _ kind: String, _ values: [String: JSONValue]) {
+        send(["jsonrpc": "2.0", "method": .string("notifications/events/\(kind)"),
+              "params": .object(values.merging(["_meta": ["io.modelcontextprotocol/subscriptionId": id]]) { $1 })])
+    }
 
-            let bundleID = Bundle.main.bundleIdentifier ?? "com.fayazahmed.Designer"
-            let alreadyRunning = !NSRunningApplication
-                .runningApplications(withBundleIdentifier: bundleID).isEmpty
-            if !alreadyRunning {
-                launchApp()
-            }
-            // A running app with no socket has the agent server switched off; give it a
-            // moment in case it is still starting up.
-            let deadline = Date().addingTimeInterval(alreadyRunning ? 2 : 30)
-            while Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.2)
-                if let fd = AgentSocket.connect() { return fd }
-            }
-            unavailableReason = alreadyRunning
-                ? "Designer is running but its agent server is off. Turn on \"Allow AI agents\" in Designer ▸ Settings ▸ Agents."
-                : "Designer could not be opened."
-            return nil
+    private func send(_ message: JSONValue) { if let data = try? message.encodedLine() { output(data) } }
+
+    // MARK: Opening the app
+
+    private func openSocket() -> Int32? {
+        if let fd = AgentSocket.connect(to: url) { return fd }
+        guard canLaunch else { return nil }
+
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.fayazahmed.Designer"
+        let alreadyRunning = !NSRunningApplication
+            .runningApplications(withBundleIdentifier: bundleID).isEmpty
+        if !alreadyRunning {
+            launchApp()
         }
-
-        private func launchApp() {
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = false
-            configuration.addsToRecentItems = false
-            configuration.arguments = [AgentSocket.launchedByAgentArgument]
-            let done = DispatchSemaphore(value: 0)
-            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
-                done.signal()
-            }
-            _ = done.wait(timeout: .now() + 30)
+        // A running app with no socket has the agent server switched off; give it a
+        // moment in case it is still starting up.
+        let deadline = Date().addingTimeInterval(alreadyRunning ? 2 : 30)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+            if let fd = AgentSocket.connect(to: url) { return fd }
         }
+        unavailableReason = alreadyRunning
+            ? "Designer is running but its agent server is off. Turn on \"Allow AI agents\" in Designer ▸ Settings ▸ Agents."
+            : "Designer could not be opened."
+        return nil
+    }
+
+    private func launchApp() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        configuration.arguments = [AgentSocket.launchedByAgentArgument]
+        let done = DispatchSemaphore(value: 0)
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 30)
     }
 }

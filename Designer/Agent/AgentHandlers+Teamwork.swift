@@ -37,13 +37,17 @@ extension AgentHandlers {
             var comment: DesignComment?
             if let s = args.optionalString("comment") {
                 comment = editor.document.comments.first { $0.id.uuidString.hasPrefix(s.uppercased()) }
-                if comment == nil { throw AgentError("No comment \"\(s)\".") }
+                guard let comment else { throw AgentError("No comment \"\(s)\".") }
+                if let other = editor.drafts.first(where: { $0.commentID == comment.id && $0.status == .working && $0.agentID != agent.id && editor.agentStates[$0.agentID] != nil }) {
+                    throw AgentError("\(other.agentName) is already working on that comment.")
+                }
             }
             editor.commitTextEditing()
             let d = AgentDraft(name: args.optionalString("name") ?? comment.map { String($0.text.prefix(50)) } ?? "Draft", agent: agent, on: editor)
             d.commentID = comment?.id
             editor.drafts.append(d)
             state.reopen(d)
+            editor.invalidateCanvas()
             return [.json(describe(d)), .text("Your edits now go to this draft, and reading tools and screenshots show it. The document stays as it is until the user accepts. Submit the draft when it's done.")]
         case "submit":
             let d = try find()
@@ -53,8 +57,9 @@ extension AgentHandlers {
             d.note = args.optionalString("note") ?? d.note
             d.status = .ready
             d.feedback = nil
+            if let c = d.commentID { editor.noteAgentSpoke(in: [c]) } else { Editor.callForUser() }
             state.reopen(nil)
-            return [.text("Submitted \"\(d.name)\" [\(short(d.id))] for the user to review. Your edits go straight to the document again; drafts open returns to this one. You hear their decision with your next call, or right away with wait_for_user.")]
+            return [.text("Submitted \"\(d.name)\" [\(short(d.id))] for the user to review. Your edits go straight to the document again; drafts open returns to this one. Their decision comes as an event if you subscribed to user.feedback: end your turn. Otherwise wait_for_user waits for it. Once they decided you are done, unless they ask for changes or asked you to keep listening.")]
         case "open":
             let d = try find()
             if let open = state.draft, open !== d { throw AgentError("Your draft \"\(open.name)\" is still open. Submit or discard it first.") }
@@ -88,6 +93,10 @@ extension AgentHandlers {
         case "list":
             let all = args.bool("resolved", default: false)
             let list = doc.comments.filter { all || $0.isOpen }
+            // Listing them is hearing them.
+            let heard = list.flatMap(doc.userMessages)
+            host.markSeen(heard, by: agent)
+            agent.state(for: host).news.removeAll { $0.messageID.map(heard.contains) ?? false }
             guard !list.isEmpty else { return [.text(all ? "There are no comments." : "There are no open comments.")] }
             return [.json(.array(list.map { c in
                 let at = doc.anchor(of: c)
@@ -134,15 +143,19 @@ extension AgentHandlers {
     static func wait(_ args: AgentArguments, on editor: Editor, as agent: AgentParticipant) async throws -> [JSONValue] {
         let limit = min(max(args.double("timeout") ?? 50, 1), 600)
         let state = agent.state(for: editor)
-        editor.listeningAgents += 1
-        defer { editor.listeningAgents -= 1 }
+        editor.waitingAgents.append(agent.name)
+        defer { if let i = editor.waitingAgents.firstIndex(of: agent.name) { editor.waitingAgents.remove(at: i) } }
         let start = ContinuousClock.now
-        while state.messages.isEmpty, ContinuousClock.now - start < .seconds(limit) { try await Task.sleep(for: .milliseconds(100)) }
-        let said = state.takeMessages()
+        while !state.hasNews(in: editor), ContinuousClock.now - start < .seconds(limit) { try await Task.sleep(for: .milliseconds(100)) }
+        let kinds = state.news.filter { $0.isCurrent(in: editor.document) }.map(\.kind)
+        let said = state.takeNews(in: editor, for: agent)
+        let isUndecided = !editor.undecidedDrafts(of: agent.id).isEmpty
         guard !said.isEmpty else {
-            return [.text("Nothing from the user in \(Int(limit)) seconds. Call again to keep waiting, or finish; what they say later comes with your next call.")]
+            return [.text("Nothing from the user in \(Int(limit)) seconds. \(isUndecided ? "Your draft is still theirs to decide on: call again to wait for that, or finish." : "Finish, unless they asked you to keep listening.") What they say later comes with your next call.")]
         }
-        return said.map { .text($0) }
+        // An agent told only that its work is settled would otherwise go on waiting for more.
+        let isSettled = !isUndecided && kinds.allSatisfy { [.draftAccepted, .draftDiscarded, .notice].contains($0) }
+        return said.map { .text($0) } + (isSettled ? [.text("Nothing is waiting for the user now. If you have nothing left to do, finish; don't wait again unless they asked you to keep listening.")] : [])
     }
 
     // MARK: Directions

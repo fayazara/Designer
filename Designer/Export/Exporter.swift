@@ -12,12 +12,13 @@ nonisolated enum Exporter {
         })
     }
 
-    static func image(ids: [UUID], document doc: DesignDocument, scale: CGFloat, background: RGBA? = nil) -> CGImage? {
-        RenderStack.run { paint(ids: ids, document: doc, scale: scale, background: background) }
+    /// `area` draws just that part of the page.
+    static func image(ids: [UUID], document doc: DesignDocument, scale: CGFloat, background: RGBA? = nil, area: CGRect? = nil) -> CGImage? {
+        RenderStack.run { paint(ids: ids, document: doc, scale: scale, background: background, area: area) }
     }
 
-    private static func paint(ids: [UUID], document doc: DesignDocument, scale: CGFloat, background: RGBA?) -> CGImage? {
-        guard let b = bounds(ids, in: doc), b.width > 0, b.height > 0 else { return nil }
+    private static func paint(ids: [UUID], document doc: DesignDocument, scale: CGFloat, background: RGBA?, area: CGRect?) -> CGImage? {
+        guard let b = area ?? bounds(ids, in: doc), b.width > 0, b.height > 0 else { return nil }
         let w = max(1, Int(ceil(b.width * scale))), h = max(1, Int(ceil(b.height * scale)))
         guard w * h < 400_000_000,
               let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,

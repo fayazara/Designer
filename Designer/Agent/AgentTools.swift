@@ -249,7 +249,7 @@ enum AgentTools {
                     "resolved": ["type": "boolean", "description": "List resolved ones too."],
                  ], required: ["action"]),
             tool("wait_for_user", "Wait for the user",
-                 "Waits until the user comments, replies, or decides on a draft, and returns what they said. The user sees that an agent is listening. Returns empty-handed after the timeout; call again to keep waiting.",
+                 "Waits until the user comments, replies, or decides on a draft, and returns what they said. The user sees that an agent is listening. Use it for the decision on a draft or the answer to a question, then finish; go on waiting after that only if the user asked you to keep listening. Returns empty-handed after the timeout. Not needed if you subscribed to the user.feedback event.",
                  ["timeout": ["type": "number", "description": "Seconds, up to 600. Defaults to 50, which every client allows."]], readOnly: true),
             tool("explore", "Explore directions",
                  "Several directions for one design side by side. start {id, options:[\"Calm\", \"Bold\"]} puts a copy per option next to the original for you to redesign. take {layer, into, replacing?} copies a part of one option into another, over the layer in the same role: \"the header of A with the list of B\". keep {option} puts it in the original's place and removes the rest; discard {option}; list. Let the user choose before you keep.",
@@ -321,7 +321,9 @@ enum AgentTools {
         defer { editor.presence.ended(agent.id) }
         var reply = try await run(name, args, editor, agent)
         if let news = state.others.notice() { reply.append(.text(news)) }
-        return reply + state.takeMessages().map { .text($0) }
+        // An agent that stopped waiting for this reply hasn't heard anything.
+        guard !Task.isCancelled else { return reply }
+        return reply + state.takeNews(in: editor, for: agent).map { .text($0) }
     }
 
     /// What a tool with several actions does without changing anything.

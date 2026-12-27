@@ -48,12 +48,21 @@ extension CanvasView {
             ctx.fillPath()
             ctx.restoreGState()
             let count = 1 + (c.replies?.count ?? 0)
-            let text = NSAttributedString(string: c.text.isEmpty ? "+" : "\(count)", attributes: [
+            let isWorkedOn = editor.drafts.contains { $0.commentID == c.id && $0.status == .working }
+            let text = NSAttributedString(string: c.text.isEmpty ? "+" : isWorkedOn ? "•••" : "\(count)", attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
                 .foregroundColor: isOpen ? NSColor.white : NSColor(white: 0.15, alpha: 1),
             ])
             let size = text.size()
             text.draw(at: CGPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
+            if editor.unreadComments.contains(c.id) {
+                // An answer nobody has read, on the pin's shoulder.
+                let dot = CGRect(x: r.maxX - 7, y: r.minY - 2, width: 9, height: 9)
+                ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+                ctx.fillEllipse(in: dot.insetBy(dx: -1.5, dy: -1.5))
+                ctx.setFillColor(accent)
+                ctx.fillEllipse(in: dot)
+            }
             if isOpen, let popover = commentPopover, popover.positioningRect != r {
                 // The canvas moved under the open thread.
                 DispatchQueue.main.async { popover.positioningRect = r }
@@ -76,8 +85,16 @@ extension CanvasView {
         popover.animates = false
         popover.delegate = commentPopoverDelegate
         popover.contentViewController = {
-            let c = NSHostingController(rootView: CommentThreadView(editor: editor, id: id))
-            c.sizingOptions = .preferredContentSize
+            // Left to size the window itself, SwiftUI does so from inside the window's layout, and
+            // while something animates that can set off the next layout, and so on until the stack
+            // is full. So it only says how large it is, and the popover follows once layout is over.
+            let c = NSHostingController(rootView: CommentThreadView(editor: editor, id: id).fixedSize().onGeometryChange(for: CGSize.self) { $0.size } action: { [weak popover] size in
+                DispatchQueue.main.async {
+                    if let popover, popover.isShown, size.height > 0, popover.contentSize != size { popover.contentSize = size }
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(DS.panel.ignoresSafeArea()))
+            c.sizingOptions = []
+            popover.contentSize = c.sizeThatFits(in: .zero)
             return c
         }()
         commentPopoverDelegate.onClose = { [weak self, weak popover] in

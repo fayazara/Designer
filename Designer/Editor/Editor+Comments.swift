@@ -36,19 +36,22 @@ extension Editor {
         guard !text.isEmpty else { openCommentID = nil; return }
         c.text = text
         perform("Add Comment", structure: false) { $0.comments.append(c) }
-        tellAgents("New comment from the user [\(c.id.uuidString.prefix(8))]\(place(c)): \(text)")
+        tellAgents(.init(kind: .comment, text: "New comment from the user [\(c.id.uuidString.prefix(8))]\(place(c)): \(text)", said: text, commentID: c.id, messageID: c.id))
     }
 
     func reply(to id: UUID, _ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let c = document.comments.first(where: { $0.id == id }) else { return }
-        editComment(id, "Reply") { $0.replies = ($0.replies ?? []) + [.init(text: text)]; $0.isResolved = nil }
-        tellAgents("The user replied to comment [\(id.uuidString.prefix(8))]\(place(c)) (\"\(c.text.prefix(60))\"): \(text)")
+        let reply = DesignComment.Reply(text: text)
+        editComment(id, "Reply") { $0.replies = ($0.replies ?? []) + [reply]; $0.isResolved = nil }
+        tellAgents(.init(kind: .reply, text: "The user replied to comment [\(id.uuidString.prefix(8))]\(place(c)) (\"\(c.text.prefix(60))\"): \(text)", said: text, commentID: id, messageID: reply.id))
     }
 
     func setCommentResolved(_ id: UUID, _ resolved: Bool) {
         editComment(id, resolved ? "Resolve Comment" : "Reopen Comment") { $0.isResolved = resolved ? true : nil }
-        if resolved { if openCommentID == id { openCommentID = nil } }
+        guard resolved else { return }
+        if openCommentID == id { openCommentID = nil }
+        if let c = document.comments.first(where: { $0.id == id }) { tellResolved(c) }
     }
 
     func deleteComment(_ id: UUID) {

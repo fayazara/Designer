@@ -24,7 +24,10 @@ enum AgentGuide {
 
     With the user: propose what they should decide on as a draft (drafts start, edit, submit); treat their open \
     comments as tasks; offer directions with explore; repeat an edit with apply_to_similar; try a finished screen \
-    with stress_test. get_guide("teamwork"), ("variables") and ("code") say how.
+    with stress_test. get_guide("teamwork"), ("variables") and ("code") say how. The user can comment on any \
+    layer while you work and after. If you can subscribe to MCP events, subscribe to user.feedback once you \
+    start in a document: their comments and decisions then reach you when you are idle. If you can't, say when you \
+    finish that comments wait until they message you, and that they can ask you to keep listening (wait_for_user).
 
     Layers: ids are short strings like "1A2B3C4D". x/y are relative to the parent frame (top-level \
     layers: page coordinates); width/height are the layer's size. Colours are "#RRGGBB" or "#RRGGBBAA". \
@@ -233,8 +236,13 @@ enum AgentGuide {
     drafts {action:"start", comment:"<id>"} → fix → submit. Accepting resolves the comment. If it isn't clear \
     what they want, reply with one question instead of guessing.
 
-    **Staying around.** When asked to keep an eye on comments, loop: comments list, deal with them, wait_for_user. \
-    What the user says also comes at the end of any reply, so read replies to the end.
+    **Waiting.** After submitting a draft or asking a question, wait_for_user until the user answers. Asked for changes, \
+    make them and submit again. Once the draft is accepted or discarded, or the comment resolved, finish your turn: \
+    don't keep listening on your own account. Only when the user asked you to keep an eye on comments, loop: comments list, deal with them, wait_for_user. \
+    What the user says also comes at the end of any reply, so read replies to the end. With a subscription to the \
+    user.feedback event you don't need to wait: end your turn and the event brings you back. The same message then also comes \
+    with your next reply; the ids tell you it is one. Answer every comment where it was made, with a draft or comments \
+    {action:"reply"}: the user is looking at the canvas, not at your chat.
 
     **Directions.** For an open question ("make this better"), explore {action:"start", id, options:["Calm", "Dense"]}. \
     Make them differ in idea (hierarchy, layout, tone), not only in colour, and keep the content the same. Tell the user \
