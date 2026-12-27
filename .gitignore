@@ -13,3 +13,6 @@ DerivedData/
 build/
 .swiftpm/
 *.xcresult
+
+# Icon studies, kept local
+/Artwork/
