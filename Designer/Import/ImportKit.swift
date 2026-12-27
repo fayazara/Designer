@@ -91,14 +91,14 @@ nonisolated enum ImportKit {
     }
 
     /// Loads a file or pasted bytes. `url` (when there is one) names the layer and lets an SVG
-    /// find the pictures it links to.
-    static func load(_ data: Data, url: URL?, fallbackName: String = "Image") -> Loaded {
+    /// find the pictures it links to. `svgWidth` and `svgHeight` size an SVG in place of its own.
+    static func load(_ data: Data, url: URL?, fallbackName: String = "Image", svgWidth: CGFloat? = nil, svgHeight: CGFloat? = nil) -> Loaded {
         let name = url?.deletingPathExtension().lastPathComponent ?? fallbackName
         if isPDF(data) {
             return pdfContent(data, name: name).map { .content($0) } ?? .failed("This PDF could not be read.")
         }
         if let head = String(data: data.prefix(8192), encoding: .utf8), SVGImporter.looksLikeSVG(head) || head.contains("<!DOCTYPE svg") {
-            if let result = SVGImporter.parse(data, options: .init(baseURL: url)) { return .svg(result, name: url == nil ? nil : name) }
+            if let result = SVGImporter.parse(data, options: .init(baseURL: url, width: svgWidth, height: svgHeight)) { return .svg(result, name: url == nil ? nil : name) }
             return .failed("This SVG has nothing Designer can import.")
         }
         if let content = imageContent(data, name: name) { return .content(content) }

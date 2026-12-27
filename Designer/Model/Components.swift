@@ -341,7 +341,9 @@ nonisolated enum Components {
 
         // Layers: structure first, then each pair's look and place.
         let ctx = Context(mainRoot: mainRoot, instanceID: rootID, scale: scale)
-        if reconcile(instance: rootID, main: mainID, ctx: ctx, in: &doc) { structural = true }
+        var known = KnownLayers(in: rootID, doc: doc)
+        if reconcile(instance: rootID, main: mainID, ctx: ctx, known: &known, in: &doc) { structural = true }
+        known.removeStale(from: &doc)
 
         // Layers were placed as in the main; an instance of a different size re-places them by
         // their constraints, as if it had been resized from the main's size.
@@ -376,9 +378,52 @@ nonisolated enum Components {
         var scale: Double
     }
 
+    /// The layers an instance had before it was refreshed, by what they mirror. A layer moved
+    /// within the main, into a frame or out of one, moves in the instance too and keeps its
+    /// overrides.
+    private struct KnownLayers {
+        private struct Key: Hashable {
+            /// The instance, or the swapped slot in it: two slots can show the same component.
+            var scope: UUID
+            var source: UUID
+        }
+        private var layers: [Key: UUID] = [:]
+        private var claimed = Set<UUID>()
+        /// Layers the main no longer has where they are. They may still be claimed elsewhere, so
+        /// they go once every layer has its place.
+        var stale: [UUID] = []
+
+        init(in root: UUID, doc: DesignDocument) {
+            func walk(_ id: UUID, scope: UUID) {
+                for c in doc.nodes[id]?.childIDs ?? [] {
+                    guard let n = doc.nodes[c] else { continue }
+                    if let s = n.sourceID, layers[Key(scope: scope, source: s)] == nil { layers[Key(scope: scope, source: s)] = c }
+                    walk(c, scope: n.hasOverride(.component) && n.swapID != nil ? c : scope)
+                }
+            }
+            walk(root, scope: root)
+        }
+
+        /// Moves the layer that mirrors `source` under `parent`, if the instance has one.
+        mutating func claim(_ source: UUID, scope: UUID, parent: UUID, in doc: inout DesignDocument) -> UUID? {
+            guard let id = layers[Key(scope: scope, source: source)], let n = doc.nodes[id], n.sourceID == source,
+                  id != parent, !doc.isAncestor(id, of: parent), claimed.insert(id).inserted else { return nil }
+            if let old = n.parentID { doc.nodes[old]?.childIDs.removeAll { $0 == id } }
+            doc.nodes[id]?.parentID = parent
+            return id
+        }
+
+        func removeStale(from doc: inout DesignDocument) {
+            for c in stale where !claimed.contains(c) {
+                for d in doc.descendants(of: c) { doc.nodes[d] = nil }
+                doc.nodes[c] = nil
+            }
+        }
+    }
+
     /// Makes `instance`'s children mirror `main`'s: adds missing layers, drops stale ones, orders
     /// them like the main and refreshes each pair. Returns whether the layer tree changed.
-    private static func reconcile(instance iid: UUID, main mid: UUID, ctx: Context, in doc: inout DesignDocument) -> Bool {
+    private static func reconcile(instance iid: UUID, main mid: UUID, ctx: Context, known: inout KnownLayers, in doc: inout DesignDocument) -> Bool {
         guard let ip = doc.nodes[iid], let mp = doc.nodes[mid] else { return false }
         var structural = false
         let mainKids = Set(mp.childIDs)
@@ -394,15 +439,11 @@ nonisolated enum Components {
                 extras.append(c)
             } else { stale.append(c) }
         }
-        for c in stale {
-            for d in doc.descendants(of: c) { doc.nodes[d] = nil }
-            doc.nodes[c] = nil
-            structural = true
-        }
+        if !stale.isEmpty { known.stale += stale; structural = true }
         var children: [UUID] = []
         for src in mp.childIDs {
             if let existing = bySource[src] { children.append(existing); continue }
-            children.append(spawn(from: src, parent: iid, in: &doc))
+            children.append(known.claim(src, scope: ctx.instanceID, parent: iid, in: &doc) ?? spawn(from: src, parent: iid, scope: ctx.instanceID, known: &known, in: &doc))
             structural = true
         }
         children += extras
@@ -414,12 +455,12 @@ nonisolated enum Components {
             if let y = swappedMain(of: kid, in: doc, avoiding: ctx), let yr = doc.nodes[y] {
                 // A nested instance swapped to another component mirrors that component instead.
                 let scale = ctx.scale * (doc.nodes[src]?.componentScale ?? 1)
-                if reconcile(instance: kid, main: y, ctx: Context(mainRoot: yr, instanceID: kid, scale: scale), in: &doc) { structural = true }
+                if reconcile(instance: kid, main: y, ctx: Context(mainRoot: yr, instanceID: kid, scale: scale), known: &known, in: &doc) { structural = true }
                 if var from = doc.nodes[kid], from.kind == .frame {
                     AutoLayoutEngine.setSizeKeepingTopLeft(&from, width: yr.width * scale, height: yr.height * scale)
                     ConstraintEngine.reflow(frame: kid, from: from, in: &doc)
                 }
-            } else if reconcile(instance: kid, main: src, ctx: ctx, in: &doc) { structural = true }
+            } else if reconcile(instance: kid, main: src, ctx: ctx, known: &known, in: &doc) { structural = true }
         }
         return structural
     }
@@ -432,8 +473,9 @@ nonisolated enum Components {
         return y
     }
 
-    /// A new instance layer (and its subtree) mirroring `src`.
-    private static func spawn(from src: UUID, parent: UUID, in doc: inout DesignDocument) -> UUID {
+    /// A new instance layer (and its subtree) mirroring `src`, taking in the layers in it that the
+    /// instance already has.
+    private static func spawn(from src: UUID, parent: UUID, scope: UUID, known: inout KnownLayers, in doc: inout DesignDocument) -> UUID {
         var n = doc.nodes[src]!
         n.id = UUID()
         n.parentID = parent
@@ -450,7 +492,8 @@ nonisolated enum Components {
         n.childIDs = []
         doc.nodes[n.id] = n
         let id = n.id
-        let spawned = kids.map { spawn(from: $0, parent: id, in: &doc) }
+        var spawned: [UUID] = []
+        for kid in kids { spawned.append(known.claim(kid, scope: scope, parent: id, in: &doc) ?? spawn(from: kid, parent: id, scope: scope, known: &known, in: &doc)) }
         doc.nodes[id]?.childIDs = spawned
         return id
     }

@@ -204,7 +204,7 @@ struct OverrideTests {
         let i = f.instance(of: f.a)
         f.editor.update([i.layer(f.aIcon)!], key: "", name: "F") { $0.fills = [Paint(.black)] }
         f.editor.update([i.layer(f.aBg)!], key: "", name: "F") { $0.fills = [Paint(.black)]; $0.opacity = 0.5 }
-        f.editor.setInstanceVariant(i.root, "Property 1", to: "Variant2")
+        f.editor.setInstanceVariant(i.root, "Property 1", to: "B")
         #expect(f.doc.nodes[i.layer(f.bIcon)!]!.fills.first?.color == .black, "both icons were green")
         #expect(f.doc.nodes[i.layer(f.bBg)!]!.overrides == [.opacity], "the backgrounds had different fills")
         #expect(f.doc.nodes[i.layer(f.bBg)!]!.opacity == 0.5)

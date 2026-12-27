@@ -251,8 +251,9 @@ nonisolated extension Components {
     static func combineAsVariants(_ ids: [UUID], in doc: inout DesignDocument, pageIndex: Int) -> UUID? {
         guard !ids.isEmpty, let box = CGRect.union(ids.compactMap { doc.nodes[$0]?.aabb }), let top = ids.last else { return nil }
         let parent = doc.nodes[top]?.parentID
-        let firstName = doc.nodes[ids[0]]?.name ?? "Component"
-        var wrapper = Node(kind: .frame, name: parseVariantName(firstName) == nil ? firstName : "Component Set", rect: box.insetBy(dx: -setPadding, dy: -setPadding).integral)
+        let names = ids.map { doc.nodes[$0]?.name ?? "Component" }
+        let slashed = slashValues(names)
+        var wrapper = Node(kind: .frame, name: slashed?.set ?? (parseVariantName(names[0]) == nil ? names[0] : "Component Set"), rect: box.insetBy(dx: -setPadding, dy: -setPadding).integral)
         // No fill or stroke: the dashed outline is drawn by the canvas, so it never exports.
         wrapper.fills = []
         wrapper.cornerRadius = 4
@@ -265,18 +266,22 @@ nonisolated extension Components {
             doc.nodes[id]?.isComponent = true
             doc.nodes[id]?.variantValues = nil
         }
-        // Names that already read "Prop=Value, …" keep them; otherwise one property names them.
-        let parsed = ids.map { parseVariantName(doc.nodes[$0]?.name ?? "") }
+        // Names that already read "Prop=Value, …" keep them, and "Button/Primary/Large" gives a value
+        // per part. Otherwise one property holds the names.
+        let parsed = names.map(parseVariantName)
         if parsed.allSatisfy({ $0 != nil }) {
             var order: [String] = []
             for p in parsed { for (k, _) in p ?? [] where !order.contains(k) { order.append(k) } }
             doc.nodes[wrapper.id]?.variantProperties = order
         } else {
-            doc.nodes[wrapper.id]?.variantProperties = ["Property 1"]
-            for (i, id) in ids.enumerated() {
-                let vals = ["Property 1": i == 0 ? "Default" : "Variant\(i + 1)"]
+            // A component on its own is about to get its first variant.
+            let rows = slashed?.values ?? (names.count == 1 ? [["Default"]] : distinct(names).map { [$0] })
+            let order = rows[0].indices.map { "Property \($0 + 1)" }
+            doc.nodes[wrapper.id]?.variantProperties = order
+            for (id, row) in zip(ids, rows) {
+                let vals = Dictionary(uniqueKeysWithValues: zip(order, row))
                 doc.nodes[id]?.variantValues = vals
-                doc.nodes[id]?.name = variantName(vals, order: ["Property 1"])
+                doc.nodes[id]?.name = variantName(vals, order: order)
             }
         }
         // Variants that overlap are laid out in a row.
@@ -293,6 +298,24 @@ nonisolated extension Components {
         }
         normalizeVariants(&doc)
         return wrapper.id
+    }
+
+    /// Reads "Button/Primary/Large" names: the shared first part names the set, and each part after
+    /// it is a property's value. Nil unless every name reads that way and no two are the same.
+    private static func slashValues(_ names: [String]) -> (set: String, values: [[String]])? {
+        let parts = names.map { $0.split(separator: "/").map { cleanVariantText(String($0)) }.filter { !$0.isEmpty } }
+        guard names.count > 1, let set = parts[0].first, parts.allSatisfy({ $0.count > 1 && $0[0] == set }) else { return nil }
+        let count = parts.map(\.count).max()! - 1
+        let values = parts.map { p in (1...count).map { $0 < p.count ? p[$0] : "Default" } }
+        return Set(values).count == values.count ? (set, values) : nil
+    }
+
+    /// `names` as values of one property, numbered where two are the same.
+    private static func distinct(_ names: [String]) -> [String] {
+        names.reduce(into: []) { out, name in
+            let clean = cleanVariantText(name)
+            out.append(unique(clean.isEmpty ? "Variant" : clean, among: out))
+        }
     }
 
     /// Duplicates `variant` inside its set, below the others, with `prop` set to `value`
@@ -377,25 +400,26 @@ nonisolated extension Components {
         normalizeVariants(&doc)
     }
 
-    /// The variant of `set` that best matches `wanted`: all values equal, else the most.
-    static func bestVariant(in set: UUID, wanting wanted: [String: String], doc: DesignDocument) -> UUID? {
+    /// The variant of `set` with all of `changes` that is otherwise most like `current`. Nil when
+    /// none has them.
+    static func bestVariant(in set: UUID, with changes: [String: String], from current: [String: String], doc: DesignDocument) -> UUID? {
         var best: (UUID, Int)?
         for v in variants(of: set, in: doc) {
             let vals = doc.nodes[v]?.variantValues ?? [:]
-            let score = wanted.reduce(0) { $0 + (vals[$1.key] == $1.value ? 1 : 0) }
+            guard changes.allSatisfy({ vals[$0.key] == $0.value }) else { continue }
+            let score = current.reduce(0) { $0 + (vals[$1.key] == $1.value ? 1 : 0) }
             if best == nil || score > best!.1 { best = (v, score) }
         }
         return best?.0
     }
 
-    /// Retargets `instance` to the variant matching its current variant with `prop` = `value`.
+    /// Moves `instance` to the variant with `values`, as close to its current one otherwise as
+    /// there is. Returns whether it shows such a variant now.
     @discardableResult
-    static func setInstanceVariant(_ instance: UUID, _ prop: String, to value: String, in doc: inout DesignDocument) -> Bool {
-        guard let mainID = doc.nodes[instance]?.componentID, let set = setContaining(mainID, in: doc) else { return false }
-        var wanted = doc.nodes[mainID]?.variantValues ?? [:]
-        wanted[prop] = value
-        guard let target = bestVariant(in: set, wanting: wanted, doc: doc), target != mainID else { return false }
-        return swapMain(instance, to: target, in: &doc)
+    static func setInstanceVariant(_ instance: UUID, _ values: [String: String], in doc: inout DesignDocument) -> Bool {
+        guard let mainID = doc.nodes[instance]?.componentID, let set = setContaining(mainID, in: doc),
+              let target = bestVariant(in: set, with: values, from: doc.nodes[mainID]?.variantValues ?? [:], doc: doc) else { return false }
+        return target == mainID || swapMain(instance, to: target, in: &doc)
     }
 
     // MARK: Swapping

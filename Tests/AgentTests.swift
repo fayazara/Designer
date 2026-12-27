@@ -237,6 +237,153 @@ struct AgentTests {
         #expect(texts == ["Buy now"])
     }
 
+    // MARK: Placement and constraints
+
+    @Test func createdChildrenSitWhereTheSpecPutsThem() throws {
+        let e = Self.editor()
+        func child(_ name: String, _ kind: String) -> JSONValue {
+            ["type": "rectangle", "name": .string(name), "x": 20, "y": 30, "width": 200, "height": 40, "constraints": ["horizontal": .string(kind), "vertical": .string(kind)]]
+        }
+        let kinds = ["start", "end", "both", "center", "scale"]
+        // One frame with a size, one that only gets its size from the layout around it.
+        try Self.call(e, "create_nodes", ["nodes": [
+            ["type": "frame", "name": "Fixed", "x": 0, "y": 0, "width": 393, "height": 800, "children": .array(kinds.map { child("fixed " + $0, $0) })],
+            ["type": "frame", "name": "Column", "x": 1000, "y": 0, "width": 393, "height": 800, "autoLayout": ["direction": "column"], "children": [
+                ["type": "frame", "name": "Fill", "width": "fill", "height": "fill", "children": .array(kinds.map { child("fill " + $0, $0) })]]],
+        ]])
+        #expect(Self.node(e, named: "Fill")?.width == 393)
+        for (frame, origin) in [("fixed ", 0.0), ("fill ", 1000.0)] {
+            for k in kinds {
+                let n = try #require(Self.node(e, named: frame + k))
+                #expect(n.rect == CGRect(x: origin + 20, y: 30, width: 200, height: 40), "\(n.name)")
+                #expect(n.resolvedConstraints.horizontal.rawValue == k)
+            }
+        }
+        // From here on they follow.
+        try Self.call(e, "update_nodes", ["updates": [["id": .string(try #require(Self.node(e, named: "Fixed")).id.uuidString), "width": 493]]])
+        #expect(Self.node(e, named: "fixed end")?.x == 120 && Self.node(e, named: "fixed both")?.width == 300)
+    }
+
+    @Test func createdInstancesKeepTheirSize() throws {
+        let e = Self.editor()
+        try Self.call(e, "create_nodes", ["nodes": [["type": "component", "name": "Bar", "width": 393, "height": 50, "children": [
+            ["type": "rectangle", "name": "Line", "x": 0, "y": 0, "width": 393, "height": 50, "constraints": ["horizontal": "both"]]]]]])
+        try Self.call(e, "create_nodes", ["nodes": [["type": "frame", "name": "Screen", "width": 500, "height": 800, "children": [
+            ["type": "instance", "component": "Bar", "name": "Top", "x": 0, "y": 0, "width": 500, "constraints": ["horizontal": "both"]]]]]])
+        let top = try #require(Self.node(e, named: "Top"))
+        #expect(top.width == 500 && e.document.nodes[top.childIDs[0]]?.width == 500)
+    }
+
+    @Test func groupConstraintsGoToItsLayers() throws {
+        let e = Self.editor()
+        try Self.call(e, "create_nodes", ["nodes": [["type": "frame", "name": "F", "x": 0, "y": 0, "width": 300, "height": 100, "children": [
+            ["type": "group", "name": "G", "constraints": ["horizontal": "end"], "children": [
+                ["type": "rectangle", "name": "A", "x": 200, "y": 0, "width": 20, "height": 20],
+                ["type": "rectangle", "name": "B", "x": 240, "y": 0, "width": 20, "height": 20, "constraints": ["horizontal": "start"]]]]]]]])
+        let g = try #require(Self.node(e, named: "G"))
+        #expect(g.constraints == nil)
+        #expect(Self.node(e, named: "A")?.constraints?.horizontal == .end)
+        #expect(Self.node(e, named: "B")?.resolvedConstraints.horizontal == .start)
+        try Self.call(e, "update_nodes", ["updates": [["id": .string(g.id.uuidString), "constraints": ["horizontal": "end"]]]])
+        let read = try Self.call(e, "get_nodes", ["ids": [.string(g.id.uuidString)]])
+        #expect(read.arrayValue?.first?["constraints"]?["horizontal"]?.stringValue == "end")
+        try Self.call(e, "update_nodes", ["updates": [["id": .string(try #require(Self.node(e, named: "F")).id.uuidString), "width": 400]]])
+        #expect(Self.node(e, named: "A")?.x == 300 && Self.node(e, named: "B")?.x == 340)
+    }
+
+    @Test func svgSizeIsThatOfItsViewBox() throws {
+        let e = Self.editor()
+        let svg = ##"<svg viewBox="10 10 24 24"><path d="M14 16h12v6h-12z" fill="#f00"/></svg>"##
+        try Self.call(e, "create_nodes", ["nodes": [["type": "frame", "name": "F", "x": 0, "y": 0, "width": 100, "height": 100, "children": [
+            ["type": "svg", "name": "Both", "svg": .string(svg), "x": 5, "y": 5, "width": 48, "height": 48, "constraints": ["horizontal": "scale", "vertical": "scale"]],
+            ["type": "svg", "name": "One", "svg": .string(svg), "width": 12]]]]])
+        let both = try #require(Self.node(e, named: "Both")), one = try #require(Self.node(e, named: "One"))
+        #expect(abs(both.x - 13) < 0.01 && abs(both.y - 17) < 0.01 && abs(both.width - 24) < 0.01 && abs(both.height - 12) < 0.01)
+        #expect(abs(one.x - 2) < 0.01 && abs(one.y - 3) < 0.01 && abs(one.width - 6) < 0.01 && abs(one.height - 3) < 0.01)
+    }
+
+    @Test func filledVectorsHaveNoStrokeOfTheirOwn() throws {
+        let e = Self.editor()
+        try Self.call(e, "create_nodes", ["nodes": [["type": "vector", "name": "Filled", "pathData": "M0 0 L30 40 L60 0 Z", "fill": "#FF0000"],
+                                                     ["type": "vector", "name": "Bare", "pathData": "M0 0 L30 40"],
+                                                     ["type": "vector", "name": "Both", "pathData": "M0 0 L30 40 L60 0 Z", "fill": "#FF0000", "stroke": "#0000FF"]]])
+        #expect(Self.node(e, named: "Filled")?.strokes.isEmpty == true)
+        #expect(Self.node(e, named: "Bare")?.strokes.count == 1 && Self.node(e, named: "Both")?.strokes.count == 1)
+    }
+
+    // MARK: Styles, variants and instances
+
+    @Test func linkingAStyleGivesItsLook() throws {
+        var d = DesignDocument()
+        var type = TypeStyle(name: "Title"); type.fontSize = 34; type.weight = 700
+        let effect = EffectStyle(name: "Lift", shadows: [Shadow()]), red = ColorStyle(name: "Red", color: RGBA(hex: "FF0000")!)
+        d.styles.texts = [type]; d.styles.effects = [effect]; d.styles.colors = [red]
+        let e = Self.editor(d)
+        let reply = try Self.call(e, "create_nodes", ["nodes": [["type": "text", "name": "T", "text": "Hi", "textStyleID": .string(type.id.uuidString), "effectStyleID": .string(effect.id.uuidString),
+                                                                  "fills": [["kind": "solid", "styleID": .string(red.id.uuidString)]]]]])
+        let t = try #require(Self.node(e, named: "T"))
+        #expect(t.textStyle?.fontSize == 34 && t.textStyle?.weight == 700 && t.textStyleID == type.id)
+        #expect(t.shadows.count == 1 && t.fills.first?.color == red.color)
+        #expect(t.height > 34 && reply["notes"] == nil)
+        let bad = try Self.call(e, "create_nodes", ["nodes": [["type": "text", "name": "U", "text": "Hi", "textStyleID": .string(UUID().uuidString)]]])
+        #expect(Self.node(e, named: "U")?.textStyleID == nil && bad["notes"]?.arrayValue?.isEmpty == false)
+    }
+
+    /// A set with State × Tilt, less one combination.
+    private static func rows() throws -> (e: Editor, set: UUID, instance: UUID) {
+        let e = editor()
+        try call(e, "create_nodes", ["nodes": .array(["State=Due, Tilt=None", "State=Due, Tilt=Left", "State=Paid, Tilt=None"].enumerated().map { i, name in
+            ["type": "component", "name": .string(name), "x": .number(Double(i) * 200), "y": 0, "width": 100, "height": 40,
+             "children": [["type": "rectangle", "name": .string("Mark \(i)"), "width": 10, "height": 10]]]
+        })])
+        try call(e, "run_command", ["command": "combine_as_variants", "ids": .array(e.document.pages[0].rootIDs.map { .string($0.uuidString) })])
+        let set = try #require(e.document.nodes.values.first { $0.isVariantSet }).id
+        let paid = try #require(node(e, named: "State=Paid, Tilt=None"))
+        try call(e, "create_nodes", ["nodes": [["type": "instance", "component": .string(paid.id.uuidString), "name": "Row", "x": 0, "y": 500]]])
+        return (e, set, try #require(node(e, named: "Row")).id)
+    }
+
+    @Test func severalVariantValuesAtOnce() throws {
+        let (e, _, instance) = try Self.rows()
+        func shown() -> String? { e.document.nodes[instance]?.componentID.flatMap { e.document.nodes[$0]?.name } }
+        let id = JSONValue.string(instance.uuidString)
+        try Self.call(e, "set_instance", ["instance": id, "variant": ["State": "Due", "Tilt": "Left"]])
+        #expect(shown() == "State=Due, Tilt=Left")
+        // Already so: nothing to do, and nothing wrong.
+        try Self.call(e, "set_instance", ["instance": id, "variant": ["Tilt": "Left"]])
+        #expect(throws: AgentError.self) { try Self.call(e, "set_instance", ["instance": id, "variant": ["State": "Paid", "Tilt": "Left"]]) }
+        #expect(throws: AgentError.self) { try Self.call(e, "set_instance", ["instance": id, "variant": ["State": "Late"]]) }
+        #expect(throws: AgentError.self) { try Self.call(e, "set_instance", ["instance": id, "variant": ["Mood": "Due"]]) }
+        #expect(shown() == "State=Due, Tilt=Left")
+        // One value moves to the closest variant that has it.
+        try Self.call(e, "set_instance", ["instance": id, "variant": ["State": "Paid"]])
+        #expect(shown() == "State=Paid, Tilt=None")
+    }
+
+    @Test func addVariantCopiesTheClosest() throws {
+        let (e, set, _) = try Self.rows()
+        try Self.call(e, "edit_component", ["action": "add_variant", "set": .string(set.uuidString), "values": ["State": "Due", "Tilt": "Right"]])
+        let made = try #require(Self.node(e, named: "State=Due, Tilt=Right"))
+        #expect(e.document.nodes[made.childIDs[0]]?.name == "Mark 1")
+        // What isn't given stays as in the copied variant.
+        try Self.call(e, "edit_component", ["action": "add_variant", "set": .string(set.uuidString), "values": ["Tilt": "Up"]])
+        #expect(Self.node(e, named: "State=Paid, Tilt=Up") != nil)
+        #expect(throws: AgentError.self) { try Self.call(e, "edit_component", ["action": "add_variant", "set": .string(set.uuidString), "values": ["State": "Paid", "Tilt": "None"]]) }
+    }
+
+    @Test func layersInInstancesSayWhatTheyCannotChange() throws {
+        let (e, _, instance) = try Self.rows()
+        let layer = try #require(e.document.nodes[instance]?.childIDs.first)
+        let id = JSONValue.string(layer.uuidString)
+        let reply = try Self.call(e, "update_nodes", ["updates": [["id": id, "rotation": 8, "x": 3, "opacity": 0.5]]])
+        #expect(reply["notes"]?.arrayValue?.first?.stringValue?.contains("x, rotation always follow the main") == true)
+        #expect(e.document.nodes[layer]?.rotation == 0 && e.document.nodes[layer]?.opacity == 0.5)
+        // Reading a layer and sending it back is not a change.
+        var read = try #require(try Self.call(e, "get_nodes", ["ids": [id]]).arrayValue?.first?.objectValue)
+        for key in ["absoluteX", "absoluteY", "children"] { read[key] = nil }
+        #expect(try Self.call(e, "update_nodes", ["updates": [.object(read)]])["notes"] == nil)
+    }
+
     // MARK: Updating
 
     @Test func updatesMergeNestedObjectsAndExpandShorthands() throws {

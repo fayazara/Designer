@@ -34,9 +34,31 @@ struct AgentBuilder {
 
     // MARK: Building
 
+    /// Constraints from the spec, children before the groups around them.
+    private var constraints: [(id: UUID, value: JSONValue)] = []
+
     /// Adds `spec` (and its children) under `parent`, at `index` among its siblings.
+    ///
+    /// Constraints say how a layer follows its frame from here on, and the spec places it in the
+    /// finished frame. Frames only reach their size as they are built (some once their layout is
+    /// worked out), so constraints wait until then.
     @discardableResult
     mutating func build(_ spec: JSONValue, parent: UUID?, index: Int?) throws -> UUID {
+        constraints = []
+        let id = try add(spec, parent: parent, index: index)
+        guard !constraints.isEmpty else { return id }
+        AutoLayoutEngine.solve(&doc, ids: [id] + doc.descendants(of: id))
+        // What a layer asks for itself wins over what a group around it asks for.
+        var held = Set<UUID>()
+        for (target, value) in constraints {
+            for layer in ConstraintEngine.holders(of: target, in: doc) where held.insert(layer).inserted {
+                notes += try AgentNodeCodec.apply(["constraints": value], to: layer, in: &doc, refs: refs)
+            }
+        }
+        return id
+    }
+
+    private mutating func add(_ spec: JSONValue, parent: UUID?, index: Int?) throws -> UUID {
         guard var o = spec.objectValue else { throw AgentError("Each node spec must be an object.") }
         guard let type = (o.removeValue(forKey: "type") ?? o.removeValue(forKey: "kind"))?.stringValue?.lowercased() else {
             throw AgentError("Each node spec needs a \"type\": one of \(Self.types.joined(separator: ", ")).")
@@ -46,6 +68,12 @@ struct AgentBuilder {
             throw AgentError("\"\(p.name)\" is a \(p.kind.rawValue) and can't hold layers; put children in a frame or group.")
         }
 
+        let held = o.removeValue(forKey: "constraints")
+        if let held, !held.isNull {
+            do { _ = try held.decode(NodeConstraints.self) } catch let e as DecodingError {
+                throw AgentError("Invalid constraints: \(AgentNodeCodec.describe(e))")
+            }
+        }
         let positioned = o["x"] != nil || o["y"] != nil
         let id: UUID
         switch type {
@@ -62,6 +90,13 @@ struct AgentBuilder {
             }
             var n = makeNode(kind)
             if type == "component" { n.isComponent = true; n.name = "Component \(nameCounts[.frame, default: 1])" }
+            // The default line is there so a bare path shows; one with a fill does already.
+            if kind == .path, ["fill", "fills", "color"].contains(where: { o[$0] != nil }) { n.strokes = [] }
+            if kind == .frame {
+                // Known already, so what is inside never has to follow it there.
+                if let w = o["width"]?.doubleValue { n.width = max(w, 0.01) }
+                if let h = o["height"]?.doubleValue { n.height = max(h, 0.01) }
+            }
             if kind == .text { n.name = String((o["text"]?.stringValue ?? "Text").prefix(40)) }
             id = insert(n, parent: parent, index: index)
         }
@@ -71,10 +106,9 @@ struct AgentBuilder {
             if o["width"] == nil { o["width"] = "hug" }
             if o["height"] == nil { o["height"] = "hug" }
         }
-        // Children go in before the node's own geometry, so a resize reflows them by their constraints,
-        // and before auto layout, so it lays them out.
+        // Children go in before auto layout, so it lays them out.
         for (i, child) in children.enumerated() {
-            do { try build(child, parent: id, index: nil) } catch let e as AgentError {
+            do { _ = try add(child, parent: id, index: nil) } catch let e as AgentError {
                 throw AgentError("children[\(i)] of \"\(doc.nodes[id]?.name ?? type)\": \(e.message)")
             }
         }
@@ -89,6 +123,7 @@ struct AgentBuilder {
         notes += try AgentNodeCodec.apply(o, to: id, in: &doc, refs: refs, creating: true)
         // What the spec changes on an instance is its own.
         if let made, made.isInstance { Components.recordOverrides(in: &doc, before: [id: made]) }
+        if let held { constraints.append((id, held)) }
         if parent == nil { created.append(id) }
         return id
     }
@@ -156,10 +191,7 @@ struct AgentBuilder {
         doc.translate(made.root, dx: origin.x - root.x, dy: origin.y - root.y)
         refs = AgentRefs(doc)
         if let variant = o.removeValue(forKey: "variant")?.objectValue {
-            for (prop, value) in variant {
-                guard let v = value.stringValue else { continue }
-                _ = Components.setInstanceVariant(made.root, prop, to: v, in: &doc)
-            }
+            try AgentBuilder.setVariant(made.root, variant, in: &doc)
         }
         if let props = o.removeValue(forKey: "properties")?.objectValue {
             try AgentBuilder.setInstanceProperties(made.root, props, in: &doc, refs: refs)
@@ -188,6 +220,44 @@ struct AgentBuilder {
         return mains.first { doc.nodes[$0]?.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 
+    /// Variant values an agent named, spelled as the set has them.
+    static func variantValues(_ values: [String: JSONValue], of set: UUID, in doc: DesignDocument, existing: Bool) throws -> [String: String] {
+        let props = doc.nodes[set]?.variantProperties ?? []
+        var out: [String: String] = [:]
+        for (key, value) in values {
+            guard let prop = props.first(where: { $0 == key }) ?? props.first(where: { $0.caseInsensitiveCompare(key) == .orderedSame }) else {
+                throw AgentError("No variant property \"\(key)\". It has: \(props.joined(separator: ", ")).")
+            }
+            let text: String
+            switch value {
+            case .string(let s): text = s
+            case .bool(let b): text = b ? "true" : "false"
+            case .number(let d): text = d == d.rounded() && abs(d) < 1e15 ? String(Int(d)) : String(d)
+            default: throw AgentError("The value of \"\(prop)\" must be text.")
+            }
+            let known = Components.values(of: prop, in: set, doc: doc)
+            if let v = known.first(where: { $0 == text }) ?? known.first(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) {
+                out[prop] = v
+            } else if existing {
+                throw AgentError("No variant with \(prop)=\(text). \(prop) has: \(known.joined(separator: ", ")).")
+            } else { out[prop] = text }
+        }
+        return out
+    }
+
+    /// Shows the variant of an instance that has all of `values`.
+    static func setVariant(_ instance: UUID, _ values: [String: JSONValue], in doc: inout DesignDocument) throws {
+        guard !values.isEmpty else { return }
+        guard let main = doc.nodes[instance]?.componentID, let set = Components.setContaining(main, in: doc) else {
+            throw AgentError("\"\(doc.nodes[instance]?.name ?? "It")\" is not an instance of a component with variants.")
+        }
+        let wanted = try variantValues(values, of: set, in: doc, existing: true)
+        if !Components.setInstanceVariant(instance, wanted, in: &doc) {
+            let names = Components.variants(of: set, in: doc).compactMap { doc.nodes[$0]?.name }
+            throw AgentError("No variant with \(wanted.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " and ")) that this instance can show. Variants: \(names.joined(separator: "; ")).")
+        }
+    }
+
     /// Sets component properties of an instance by property id or name. Booleans may be given as JSON booleans.
     static func setInstanceProperties(_ instance: UUID, _ props: [String: JSONValue], in doc: inout DesignDocument, refs: AgentRefs) throws {
         guard let main = doc.nodes[instance]?.componentID else { throw AgentError("Not an instance.") }
@@ -213,16 +283,28 @@ struct AgentBuilder {
         guard let markup = o.removeValue(forKey: "svg")?.stringValue ?? o.removeValue(forKey: "markup")?.stringValue else {
             throw AgentError("An svg node needs \"svg\": the SVG markup.")
         }
-        switch ImportKit.load(Data(markup.utf8), url: nil, fallbackName: "SVG") {
+        return try importSVG(Data(markup.utf8), &o, fallbackName: "SVG", parent: parent, index: index)
+    }
+
+    /// Imports an SVG as layers. x, y, width and height are those of its viewBox, like an <img>,
+    /// so icons with padding line up and keep their proportions.
+    private mutating func importSVG(_ data: Data, _ o: inout [String: JSONValue], fallbackName: String, parent: UUID?, index: Int?) throws -> UUID {
+        var size: [String: CGFloat] = [:]
+        for key in ["width", "height"] {
+            guard let v = o[key]?.doubleValue else { continue }
+            guard v > 0 else { throw AgentError("An svg's \(key) must be more than 0.") }
+            size[key] = v
+            o[key] = nil
+        }
+        switch ImportKit.load(data, url: nil, fallbackName: fallbackName, svgWidth: size["width"], svgHeight: size["height"]) {
         case .svg(let result, _):
             var content = ImportedContent(svg: result, name: nil)
             if let summary = result.summary { notes.append("SVG: \(summary)") }
-            // x/y place the SVG's viewBox, like an <img>, so icons with padding line up.
             let x = o.removeValue(forKey: "x")?.doubleValue, y = o.removeValue(forKey: "y")?.doubleValue
-            let at = (x != nil || y != nil) ? CGPoint(x: x ?? 0, y: y ?? 0) : nil
-            return try insertImported(&content, name: o["name"]?.stringValue ?? "SVG", parent: parent, index: index, viewBoxAt: at)
+            let at = x != nil || y != nil || parent != nil ? CGPoint(x: x ?? 0, y: y ?? 0) : nil
+            return try insertImported(&content, name: o["name"]?.stringValue ?? fallbackName, parent: parent, index: index, viewBoxAt: at)
         case .content(var content):
-            return try insertImported(&content, name: o["name"]?.stringValue ?? "SVG", parent: parent, index: index)
+            return try insertImported(&content, name: o["name"]?.stringValue ?? fallbackName, parent: parent, index: index)
         case .failed(let message):
             throw AgentError(message)
         }
@@ -232,14 +314,7 @@ struct AgentBuilder {
         let data = try AgentBuilder.imageData(data: o.removeValue(forKey: "data")?.stringValue, src: o.removeValue(forKey: "src")?.stringValue)
         guard let size = ImportKit.pictureSize(data)?.points else {
             // Not a picture: maybe an SVG or PDF given as bytes.
-            switch ImportKit.load(data, url: nil, fallbackName: "Image") {
-            case .svg(let result, _):
-                var content = ImportedContent(svg: result, name: nil)
-                return try insertImported(&content, name: o["name"]?.stringValue ?? "Image", parent: parent, index: index)
-            case .content(var content):
-                return try insertImported(&content, name: o["name"]?.stringValue ?? "Image", parent: parent, index: index)
-            case .failed(let message): throw AgentError(message)
-            }
+            return try importSVG(data, &o, fallbackName: "Image", parent: parent, index: index)
         }
         let asset = UUID()
         doc.assets[asset] = data
@@ -273,7 +348,7 @@ struct AgentBuilder {
     }
 
     /// Puts imported artwork's layers in the document under `parent`, top-left at the parent's origin.
-    /// With `viewBoxAt`, the file's own origin (an SVG viewBox corner) lands at that point in the
+    /// With `viewBoxAt`, the corner of an SVG's viewport lands at that point in the
     /// parent instead of the artwork's bounds.
     private mutating func insertImported(_ content: inout ImportedContent, name: String, parent: UUID?, index: Int?, viewBoxAt: CGPoint? = nil) throws -> UUID {
         var payload = content.payload
@@ -297,7 +372,7 @@ struct AgentBuilder {
         var origin = AgentNodeCodec.frameOrigin(of: parent, in: doc)
         let box: CGPoint
         if let at = viewBoxAt {
-            box = content.origin
+            box = .zero
             origin.x += at.x; origin.y += at.y
         } else {
             box = content.bounds.origin

@@ -173,6 +173,13 @@ nonisolated enum ConstraintEngine {
         return false
     }
 
+    /// The layers that hold the constraints of `id`: itself, or for a group, which only wraps its
+    /// layers, those layers. Setting a group's constraints sets theirs, as in Figma.
+    static func holders(of id: UUID, in doc: DesignDocument) -> [UUID] {
+        guard let n = doc.nodes[id], n.kind == .group, !n.isBoolean else { return [id] }
+        return n.childIDs.flatMap { holders(of: $0, in: doc) }
+    }
+
     private static func visit(container: UUID, frame frameID: UUID, old: Node, new: Node, in doc: inout DesignDocument) {
         guard let parent = doc.nodes[container] else { return }
         for cid in parent.childIDs {

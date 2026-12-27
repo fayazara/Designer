@@ -120,7 +120,9 @@ enum AgentGuide {
         clipsContent (frames). Booleans are groups with booleanOp: \(cases(BooleanOp.self)) (make them with run_command boolean_*).
         Vectors: pathData:"M0 0 L100 0 C…Z" (SVG path syntax, coordinates relative to the layer, which then hugs the path). \
         line/arrow: width is the length (height 0), startMarker/endMarker: \(cases(Marker.self)). \
-        Or import artwork with {type:"svg", svg:"<svg…>"}; icons arrive as editable vectors.
+        A vector with no fill or stroke given gets a black outline. \
+        Or import artwork with {type:"svg", svg:"<svg…>"}; icons arrive as editable vectors. x, y, width and height \
+        there are those of its viewBox, so an icon keeps its padding and proportions.
 
         ## Text
         text: the string ("\\n" for new lines). Top-level shorthands (or inside textStyle): fontFamily \
@@ -138,7 +140,7 @@ enum AgentGuide {
 
         ## Shared styles
         Fills/strokes link to colour styles with styleID; textStyleID and effectStyleID link whole layers. \
-        Use apply_style rather than setting these by hand.
+        They take effect when set, in create_nodes and update_nodes; apply_style also takes a style's name.
 
         ## Layout
         autoLayout, layoutSizing, constraints, layoutGrids: see get_guide("layout").
@@ -173,7 +175,8 @@ enum AgentGuide {
         their x/y are computed. To reorder, use move_nodes with index.
 
         Constraints (children of plain frames, applied when the frame resizes): \
-        constraints:{horizontal, vertical: \(cases(ConstraintKind.self))} (start = left/top, both = stretch).
+        constraints:{horizontal, vertical: \(cases(ConstraintKind.self))} (start = left/top, both = stretch). \
+        On a group they go to the layers in it. In create_nodes, x, y and size are always those in the finished frame.
 
         Layout grids (visual guides on frames): layoutGrids:[{kind: \(cases(LayoutGridKind.self)), count, \
         sectionSize, gutter, offset, alignment: \(cases(LayoutGridAlignment.self)), color}].
@@ -188,14 +191,17 @@ enum AgentGuide {
     variant:{Size:"Large"}, properties:{Label:"Buy", "Show icon":false}} in create_nodes. Edit the main and \
     every instance updates. Changing a property of an instance or of a layer in it (a fill, a font size, a \
     padding) overrides that property alone: it survives updates while the rest keeps following the main. \
-    Position, layer order and constraints always follow the main. set_instance {reset:["fills"]} puts \
+    Position, rotation, layer order and constraints of the layers inside always follow the main. set_instance {reset:["fills"]} puts \
     properties back, {resetOverrides:true} all of them; {push:true} moves them into the main component. \
     run_command reset_overrides on a layer resets that layer only.
 
-    Variants: put mains in a component set with run_command combine_as_variants (ids of the mains). A \
+    Variants: put mains in a component set with run_command combine_as_variants (ids of the mains). \
+    Names like "Size=Large, State=Hover" or "Button/Large/Hover" become the values; other names become the \
+    values of one property. A \
     set has variantProperties (e.g. Size, State); each variant holds values for them. edit_component \
     add_variant_property / set_variant_values / add_variant manage them; get_components lists them. An \
-    instance switches variant with set_instance {variant:{State:"Hover"}}.
+    instance switches variant with set_instance {variant:{State:"Hover"}}, several values at once if needed. \
+    add_variant {set, values} copies the variant closest to those values; name one with variant to choose.
 
     Component properties: edit_component create_property {component, kind: boolean|text|instanceSwap, \
     name, default, layer} defines one and binds a layer in the main to it (boolean → visibility, text → \

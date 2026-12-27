@@ -167,28 +167,34 @@ extension DesignDocument {
         for var s in library.effects where !styles.effects.contains(where: { $0.id == s.id }) { s.libraryID = known(s.libraryID); styles.effects.append(s) }
     }
 
+    /// `node` with the look of the styles it links to, and without links to styles that are gone.
+    nonisolated func followingStyles(_ node: Node) -> Node {
+        var n = node
+        for i in n.fills.indices {
+            guard let sid = n.fills[i].styleID else { continue }
+            if let s = styles.color(sid), n.fills[i].kind == .solid { n.fills[i].color = s.color } else { n.fills[i].styleID = nil }
+        }
+        for i in n.strokes.indices {
+            guard let sid = n.strokes[i].styleID else { continue }
+            if let s = styles.color(sid) { n.strokes[i].color = s.color } else { n.strokes[i].styleID = nil }
+        }
+        if let sid = n.textStyleID {
+            if let s = styles.text(sid), n.kind == .text { n.textStyle = s.applied(to: n.textStyle); n.clearRunsCoveredByTextStyle() } else { n.textStyleID = nil }
+        }
+        if let sid = n.effectStyleID {
+            if let s = styles.effect(sid) { s.apply(to: &n) } else { n.effectStyleID = nil }
+        }
+        return n
+    }
+
     /// Rewrites every layer's linked values from the library, and unlinks layers whose style no
     /// longer exists (they keep the last value). Returns the layers that changed.
     @discardableResult
     nonisolated mutating func syncStyles() -> [UUID] {
         var changed: [UUID] = []
         for id in Array(nodes.keys) {
-            guard var n = nodes[id], !n.linkedStyleIDs.isEmpty else { continue }
-            let before = n
-            for i in n.fills.indices {
-                guard let sid = n.fills[i].styleID else { continue }
-                if let s = styles.color(sid), n.fills[i].kind == .solid { n.fills[i].color = s.color } else { n.fills[i].styleID = nil }
-            }
-            for i in n.strokes.indices {
-                guard let sid = n.strokes[i].styleID else { continue }
-                if let s = styles.color(sid) { n.strokes[i].color = s.color } else { n.strokes[i].styleID = nil }
-            }
-            if let sid = n.textStyleID {
-                if let s = styles.text(sid), n.kind == .text { n.textStyle = s.applied(to: n.textStyle); n.clearRunsCoveredByTextStyle() } else { n.textStyleID = nil }
-            }
-            if let sid = n.effectStyleID {
-                if let s = styles.effect(sid) { s.apply(to: &n) } else { n.effectStyleID = nil }
-            }
+            guard let before = nodes[id], !before.linkedStyleIDs.isEmpty else { continue }
+            var n = followingStyles(before)
             guard n != before else { continue }
             if n.kind == .text { TextLayout.fit(&n) }
             nodes[id] = n

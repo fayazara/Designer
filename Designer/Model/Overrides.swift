@@ -325,14 +325,15 @@ nonisolated extension Components {
     }
 
     /// What a layer of an instance looks like in the main. A nested instance swapped to another
-    /// component takes that component's look but keeps the slot's place, name and behaviour, and
-    /// its size if the slot was given one of its own.
+    /// component takes that component's look but keeps the slot's place, name and behaviour, what
+    /// the main overrides on it, and its size if the slot was given one of its own.
     static func look(of m: Node, for layer: Node, in doc: DesignDocument) -> Node {
         guard layer.hasOverride(.component), let y = layer.swapID, let ym = doc.nodes[y], ym.isMainComponent else { return m }
         var l = ym
         l.scaleUniformly(by: m.componentScale ?? 1)
         l.name = m.name
         l.rotation = m.rotation; l.axisTilt = m.axisTilt; l.flipX = m.flipX; l.flipY = m.flipY
+        l.takeOverrides(from: slotOverrides(m, showing: ym, in: doc))
         l.opacity = m.opacity; l.blendMode = m.blendMode; l.isVisible = m.isVisible
         l.constraints = m.constraints; l.layoutSizing = m.layoutSizing
         let size = followsMainSize(m, in: doc) ? l.rect.size : m.rect.size
@@ -340,6 +341,23 @@ nonisolated extension Components {
         l.setCenter(m.center)
         AutoLayoutEngine.setSizeKeepingTopLeft(&l, width: size.width, height: size.height)
         return l
+    }
+
+    /// `slot` with the overrides that still apply once it shows `shown`: its own, and those of the
+    /// layers it mirrors, up to the nested instance itself.
+    private static func slotOverrides(_ slot: Node, showing shown: Node, in doc: DesignDocument) -> Node {
+        var keys = slot.overrides?.keys ?? []
+        var n = slot
+        while n.componentID == nil, let s = n.sourceID, let next = doc.nodes[s] {
+            n = next
+            keys.formUnion(n.overrides?.keys ?? [])
+        }
+        var out = slot
+        out.setOverrides(keys.subtracting(OverrideKey.placement).subtracting([.name]))
+        if let mainID = n.componentID, let main = doc.nodes[mainID], let set = setContaining(mainID, in: doc), set == setContaining(shown.id, in: doc) {
+            out.setOverrides(overridesKept(out, from: main, to: shown, betweenVariants: true))
+        }
+        return out
     }
 
     /// Whether a nested instance (or its copy in another instance) is still as large as the

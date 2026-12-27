@@ -33,7 +33,13 @@ nonisolated enum SVGImporter {
         /// How deep `<image>` markup may nest SVG inside SVG.
         var nesting = 0
 
-        init(baseURL: URL? = nil) { self.baseURL = baseURL }
+        /// The size to import at, in place of the file's own. One alone keeps the proportions.
+        var width: CGFloat?
+        var height: CGFloat?
+
+        init(baseURL: URL? = nil, width: CGFloat? = nil, height: CGFloat? = nil) {
+            self.baseURL = baseURL; self.width = width; self.height = height
+        }
     }
 
     /// Where a text layer's anchor sits on the page; `finalizeText` positions the layer once its
@@ -190,9 +196,16 @@ nonisolated final class SVGBuilder {
 
     func run() {
         let a = properties(root)
-        let vb = (a["viewBox"] ?? a["viewbox"]).map(SVGValues.numbers) ?? []
-        let w = SVGValues.length(a["width"], reference: 0), h = SVGValues.length(a["height"], reference: 0)
-        let hasW = a["width"].map { !$0.hasSuffix("%") } ?? false, hasH = a["height"].map { !$0.hasSuffix("%") } ?? false
+        var vb = (a["viewBox"] ?? a["viewbox"]).map(SVGValues.numbers) ?? []
+        var w = SVGValues.length(a["width"], reference: 0), h = SVGValues.length(a["height"], reference: 0)
+        var hasW = a["width"].map { !$0.hasSuffix("%") } ?? false, hasH = a["height"].map { !$0.hasSuffix("%") } ?? false
+        if options.width != nil || options.height != nil {
+            // Sized like an <img>: the whole picture fits the new size. Without a viewBox, what
+            // scales is the size the file gave itself.
+            if vb.count != 4 { vb = [0, 0, (hasW ? w : nil) ?? 100, (hasH ? h : nil) ?? 100] }
+            w = options.width; h = options.height
+            hasW = w != nil; hasH = h != nil
+        }
         var ctm = CGAffineTransform.identity
         if vb.count == 4, vb[2] > 0, vb[3] > 0 {
             let vw = vb[2], vh = vb[3]

@@ -167,6 +167,12 @@ enum AgentNodeCodec {
             if template[k] == v { continue }
             out[k] = present(v, key: k, refs: refs)
         }
+        if n.kind == .group, !n.isBoolean {
+            let held = Set(ConstraintEngine.holders(of: id, in: doc).compactMap { doc.nodes[$0] }.map { $0.resolvedConstraints.horizontal.rawValue + "," + $0.resolvedConstraints.vertical.rawValue })
+            if held.count == 1, held != ["start,start"], let parts = held.first?.split(separator: ",") {
+                out["constraints"] = ["horizontal": .string(String(parts[0])), "vertical": .string(String(parts[1]))]
+            }
+        }
         if n.parentID != nil, origin != .zero || doc.nodes[n.parentID!]?.kind == .group {
             out["absoluteX"] = .rounded(n.x, places: 100)
             out["absoluteY"] = .rounded(n.y, places: 100)
@@ -340,6 +346,12 @@ enum AgentNodeCodec {
         defer { for (slot, variable) in links { doc.nodes[id]?.bind(slot, to: variable) } }
         var (props, geometry) = try normalize(patch, node: original, notes: &notes)
 
+        if original.sourceID != nil { notes += dropMainOnly(&props, &geometry, of: original, in: doc, refs: refs) }
+        // A group holds no constraints of its own: they go to the layers in it.
+        if original.kind == .group, !original.isBoolean, let constraints = props.removeValue(forKey: "constraints") {
+            for child in original.childIDs { notes += try apply(["constraints": constraints], to: child, in: &doc, refs: refs, creating: creating) }
+        }
+
         // Auto layout switched on. A new frame starts from zero gap and padding, like CSS flex;
         // `autoLayout: true` on an existing frame infers everything from how its children sit
         // (as Add Auto Layout does); an object on an existing frame keeps the inferred direction
@@ -382,6 +394,17 @@ enum AgentNodeCodec {
                 decoded.isComponentSet = n.isComponentSet
                 if props["cornerRadius"] != nil, props["path"] == nil, decoded.path?.hasPointRadii == true { decoded.setCornerRadius(decoded.cornerRadius) }
                 if decoded.text != n.text, props["textRuns"] == nil { decoded.textRuns = nil }
+                // A style linked here gives the layer its look right away.
+                if ["fills", "strokes", "textStyleID", "effectStyleID"].contains(where: { props[$0] != nil }) {
+                    let styled = doc.followingStyles(decoded)
+                    if Set(styled.linkedStyleIDs) != Set(decoded.linkedStyleIDs) {
+                        notes.append("\"\(n.name)\": a style it was given doesn't exist or doesn't apply to it, so it wasn't linked. See get_styles.")
+                    }
+                    if props["textStyle"] != nil, styled.textStyle != decoded.textStyle {
+                        notes.append("\"\(n.name)\": its text style sets the font, size, weight, line height, letter spacing, paragraph spacing and case, so different values given with it were not used.")
+                    }
+                    decoded = styled
+                }
                 n = decoded
             } catch let error as DecodingError {
                 throw AgentError("Invalid properties for \"\(n.name)\": \(describe(error))")
@@ -429,6 +452,30 @@ enum AgentNodeCodec {
         }
         notes += props.keys.filter { !nodeKeys.contains($0) }.sorted().map { "Ignored unknown property \"\($0)\"." }
         return notes
+    }
+
+    /// Takes out of a patch what a layer inside an instance always gets from the main component,
+    /// and says so. Values that are already the layer's own (read, then sent back) go quietly.
+    private static func dropMainOnly(_ props: inout [String: JSONValue], _ g: inout Geometry, of n: Node, in doc: DesignDocument, refs: AgentRefs) -> [String] {
+        let origin = frameOrigin(of: n.parentID, in: doc)
+        var dropped: [String] = []
+        func drop(_ value: inout Double?, _ name: String, _ current: Double) {
+            if let v = value, abs(v - current) > 0.01 { dropped.append(name) }
+            value = nil
+        }
+        drop(&g.x, "x", n.x - origin.x)
+        drop(&g.y, "y", n.y - origin.y)
+        drop(&g.rotation, "rotation", n.rotation)
+        if g.pathData != nil { dropped.append("pathData"); g.pathData = nil }
+        let raw = (try? JSONValue.from(n))?.objectValue ?? [:]
+        let defaults = (try? JSONValue.from(Node(kind: n.kind, name: n.name, rect: .zero)))?.objectValue ?? [:]
+        for key in ["flipX", "flipY", "constraints", "path", "isMask", "booleanOp"] {
+            guard let v = props.removeValue(forKey: key) else { continue }
+            let current = raw[key].map { present($0, key: key, refs: refs) } ?? .null
+            if v != current, v != raw[key], !(v.isNull && raw[key] == defaults[key]) { dropped.append(key) }
+        }
+        guard !dropped.isEmpty else { return [] }
+        return ["\"\(n.name)\" is inside an instance, where \(dropped.joined(separator: ", ")) always follow\(dropped.count == 1 ? "s" : "") the main component; not changed. Edit the main, give it a variant, or detach the instance."]
     }
 
     private static func applyGeometry(_ g: Geometry, to id: UUID, in doc: inout DesignDocument) throws {

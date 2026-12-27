@@ -770,17 +770,28 @@ struct AgentHandlers {
             try transact("Agent: Remove Variant Property") { d, _ in Components.removeVariantProperty(s, name, in: &d) }
         case "set_variant_values":
             let v = try id("variant")
-            let values = args.object("values") ?? [:]
+            guard let owner = Components.setContaining(v, in: doc) else { throw AgentError("\"variant\" must be a variant in a component set.") }
+            let values = try AgentBuilder.variantValues(args.object("values") ?? [:], of: owner, in: doc, existing: false)
             try transact("Agent: Set Variant Values") { d, _ in
-                for (k, val) in values { if let s = val.stringValue { Components.setVariantValue(v, k, to: s, in: &d) } }
+                for (k, s) in values { Components.setVariantValue(v, k, to: s, in: &d) }
             }
         case "add_variant":
-            let source = try args.optionalString("variant").map { try node($0, refs: r) } ?? Components.variants(of: try set(), in: doc).last
-            guard let source else { throw AgentError("The set has no variants to copy.") }
-            let values = args.object("values") ?? [:]
+            let given = try args.optionalString("variant").map { try node($0, refs: r) }
+            guard let owner = try given.map({ Components.setContaining($0, in: doc) }) ?? set() else { throw AgentError("\"variant\" must be a variant in a component set.") }
+            let values = try AgentBuilder.variantValues(args.object("values") ?? [:], of: owner, in: doc, existing: false)
+            // The variant to copy: the one named, else the one that already has most of the values,
+            // the last of those alike.
+            func shared(_ v: UUID) -> Int { values.count { doc.nodes[v]?.variantValues?[$0.key] == $0.value } }
+            guard let source = given ?? Components.variants(of: owner, in: doc).reversed().max(by: { shared($0) < shared($1) }) else { throw AgentError("The set has no variants to copy.") }
+            // Values that aren't given stay those of the copied variant.
+            let all = (doc.nodes[source]?.variantValues ?? [:]).merging(values) { $1 }
+            if !values.isEmpty, let same = Components.variants(of: owner, in: doc).first(where: { doc.nodes[$0]?.variantValues == all }) {
+                throw AgentError("There already is a variant \"\(doc.nodes[same]?.name ?? "")\" (\(r.short(same))).")
+            }
             made = try transact("Agent: Add Variant") { d, _ in
-                guard let v = Components.cloneVariant(source, in: &d, pageIndex: pi) else { throw AgentError("Couldn't add a variant.") }
-                for (k, val) in values { if let s = val.stringValue { Components.setVariantValue(v, k, to: s, in: &d) } }
+                let first = values.first
+                guard let v = Components.cloneVariant(source, setting: first?.key, to: first?.value, in: &d, pageIndex: pi) else { throw AgentError("Couldn't add a variant.") }
+                for (k, s) in values { Components.setVariantValue(v, k, to: s, in: &d) }
                 return v
             }
         case "create_property":
@@ -846,12 +857,7 @@ struct AgentHandlers {
         }
         try transact("Agent: Edit Instance") { d, refs in
             if let swap, !Components.swapMain(instance, to: swap, in: &d) { throw AgentError("Couldn't swap to that component (it may contain this instance).") }
-            for (k, v) in args.object("variant") ?? [:] {
-                guard let s = v.stringValue else { continue }
-                if !Components.setInstanceVariant(instance, k, to: s, in: &d) {
-                    throw AgentError("No variant with \(k)=\(s). See get_components for the values.")
-                }
-            }
+            if let variant = args.object("variant") { try AgentBuilder.setVariant(instance, variant, in: &d) }
             if let props = args.object("properties") { try AgentBuilder.setInstanceProperties(instance, props, in: &d, refs: refs) }
             if !reset.isEmpty { Components.resetOverrides(instance, keys: Set(reset), in: &d) }
             if args.bool("push", default: false) {

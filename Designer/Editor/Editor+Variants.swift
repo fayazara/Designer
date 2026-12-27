@@ -107,7 +107,7 @@ extension Editor {
 
     /// An instance's variant property changed: it moves to the matching variant.
     func setInstanceVariant(_ instance: UUID, _ prop: String, to value: String) {
-        perform("Change Variant") { _ = Components.setInstanceVariant(instance, prop, to: value, in: &$0) }
+        perform("Change Variant") { _ = Components.setInstanceVariant(instance, [prop: value], in: &$0) }
     }
 
     // MARK: Swap

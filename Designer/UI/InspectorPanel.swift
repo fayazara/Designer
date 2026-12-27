@@ -37,7 +37,7 @@ struct InspectorPanel: View {
                     if editor.selectionIsComponent { ComponentSection(editor: editor, nodes: nodes) }
                     ComponentNotesSection(editor: editor)
                     LayoutSection(editor: editor, nodes: nodes)
-                    if editor.selectionHasConstraints { ConstraintsSection(editor: editor, nodes: nodes) }
+                    if editor.selectionHasConstraints { ConstraintsSection(editor: editor, nodes: editor.constraintNodes) }
                     if nodes.allSatisfy({ $0.kind == .frame }) { AutoLayoutSection(editor: editor, nodes: nodes) }
                     if nodes.allSatisfy({ $0.kind == .frame }) { LayoutGridSection(editor: editor, nodes: nodes) }
                     if !editor.selectionIsComponent { ComponentSection(editor: editor, nodes: nodes) }

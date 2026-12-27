@@ -57,8 +57,8 @@ struct VariantTests {
         #expect(set.isVariantSet && set.kind == .frame)
         #expect(set.childIDs == [f.a, f.b])
         #expect(f.doc.nodes[f.a]!.isMainComponent && f.doc.nodes[f.b]!.isMainComponent)
-        #expect(f.doc.nodes[f.a]!.name == "Property 1=Default")
-        #expect(f.doc.nodes[f.b]!.name == "Property 1=Variant2")
+        #expect(f.doc.nodes[f.a]!.name == "Property 1=A")
+        #expect(f.doc.nodes[f.b]!.name == "Property 1=B")
         #expect(set.strokes.isEmpty, "the dashed outline is canvas chrome, not a stroke that would export")
         // The set hugs its variants.
         let u = f.doc.nodes[f.a]!.rect.union(f.doc.nodes[f.b]!.rect)
@@ -81,21 +81,44 @@ struct VariantTests {
         #expect(Components.values(of: "Size", in: set, doc: e.document) == ["Small", "Large"])
     }
 
+    @Test func combineReadsSlashNames() {
+        var d = DesignDocument()
+        for (i, n) in ["Button/Primary/Large", "Button/Primary/Small", "Button/Ghost"].enumerated() {
+            d.insert(Node(kind: .frame, name: n, rect: CGRect(x: Double(i) * 300, y: 0, width: 100, height: 50)), parent: nil, pageIndex: 0)
+        }
+        let e = Editor(document: d)
+        e.selection = Set(d.pages[0].rootIDs)
+        e.combineAsVariants()
+        let set = e.selection.first!
+        #expect(e.document.nodes[set]!.name == "Button")
+        #expect(Components.variants(of: set, in: e.document).map { e.document.nodes[$0]!.name } ==
+            ["Property 1=Primary, Property 2=Large", "Property 1=Primary, Property 2=Small", "Property 1=Ghost, Property 2=Default"])
+    }
+
+    @Test func combineNumbersEqualNames() {
+        var d = DesignDocument()
+        for i in 0..<2 { d.insert(Node(kind: .frame, name: "Card", rect: CGRect(x: Double(i) * 300, y: 0, width: 100, height: 50)), parent: nil, pageIndex: 0) }
+        let e = Editor(document: d)
+        e.selection = Set(d.pages[0].rootIDs)
+        e.combineAsVariants()
+        #expect(Components.values(of: "Property 1", in: e.selection.first!, doc: e.document) == ["Card", "Card 2"])
+    }
+
     @Test func propertiesAndNamesStayInSync() {
         let f = Fixture()
         f.editor.renameVariantProperty(f.set, from: "Property 1", to: "State")
-        #expect(f.doc.nodes[f.a]!.name == "State=Default")
+        #expect(f.doc.nodes[f.a]!.name == "State=A")
         f.editor.addVariantProperty(f.set)
         #expect(f.doc.nodes[f.set]!.variantProperties == ["State", "Property 2"])
-        #expect(f.doc.nodes[f.b]!.name == "State=Variant2, Property 2=Default")
+        #expect(f.doc.nodes[f.b]!.name == "State=B, Property 2=Default")
         f.editor.setVariantValue(f.b, "Property 2", to: "Big")
-        #expect(f.doc.nodes[f.b]!.name == "State=Variant2, Property 2=Big")
+        #expect(f.doc.nodes[f.b]!.name == "State=B, Property 2=Big")
         // Typing a name edits the values.
         f.editor.rename(f.a, to: "State=Rest, Property 2=Big")
         #expect(f.doc.nodes[f.a]!.variantValues == ["State": "Rest", "Property 2": "Big"])
         f.editor.removeVariantProperty(f.set, "Property 2")
         #expect(f.doc.nodes[f.a]!.name == "State=Rest")
-        #expect(f.doc.nodes[f.b]!.variantValues == ["State": "Variant2"])
+        #expect(f.doc.nodes[f.b]!.variantValues == ["State": "B"])
     }
 
     @Test func addVariantDuplicatesInsideSet() {
@@ -129,7 +152,7 @@ struct VariantTests {
         f.editor.update([bg], key: "", name: "F") { $0.fills = [Paint(RGBA(hex: "FFFF00")!)] }
         f.editor.update([i.layer(f.aIcon)!], key: "", name: "V") { $0.isVisible = false }
         let before = f.doc.nodes[i.root]!
-        f.editor.setInstanceVariant(i.root, "Property 1", to: "Variant2")
+        f.editor.setInstanceVariant(i.root, "Property 1", to: "B")
         let root = f.doc.nodes[i.root]!
         #expect(root.componentID == f.b)
         #expect(root.x == before.x && root.y == before.y)
@@ -143,7 +166,7 @@ struct VariantTests {
         #expect(f.doc.nodes[newLabel]!.x == 20 + 0 && f.doc.nodes[newLabel]!.y == 420)
         #expect(f.doc.nodes[i.root]!.childIDs.count == 3)
         // Back again.
-        f.editor.setInstanceVariant(i.root, "Property 1", to: "Default")
+        f.editor.setInstanceVariant(i.root, "Property 1", to: "A")
         #expect(f.doc.nodes[i.root]!.componentID == f.a)
         #expect(f.doc.nodes[i.layer(f.aLabel)!]!.text == "Mine")
     }
@@ -156,7 +179,7 @@ struct VariantTests {
             AutoLayoutEngine.setSizeKeepingTopLeft(&n, width: 300, height: 100)
             doc.nodes[i.root] = n
         }
-        f.editor.setInstanceVariant(i.root, "Property 1", to: "Variant2")
+        f.editor.setInstanceVariant(i.root, "Property 1", to: "B")
         #expect(f.doc.nodes[i.root]!.width == 300)
     }
 
@@ -174,7 +197,7 @@ struct VariantTests {
         #expect(f.doc.nodes[i.layer(f.aIcon)!]!.hasOverride(.visible))
         #expect(Components.instanceProperties(of: i.root, doc: f.doc).first?.value == "false")
         // The value survives a variant change.
-        f.editor.setInstanceVariant(i.root, "Property 1", to: "Variant2")
+        f.editor.setInstanceVariant(i.root, "Property 1", to: "B")
         #expect(Components.instanceProperties(of: i.root, doc: f.doc).first?.value == "false")
         #expect(f.doc.nodes[i.layer(f.bIcon)!]!.isVisible == false)
         // Back to the default clears the override.
@@ -257,6 +280,63 @@ struct VariantTests {
         #expect(dotFill() == RGBA(hex: "00FFFF")!)
     }
 
+    /// Two icons, and a main "Day" with an instance of the first in it, whose shadow the main sets.
+    private func day() -> (editor: Editor, a: UUID, b: UUID, main: UUID, app: UUID, prop: UUID, instance: UUID) {
+        var d = DesignDocument()
+        var ids: [UUID] = []
+        for (i, name) in ["A", "B", "Day"].enumerated() {
+            var f = Node(kind: .frame, name: name, rect: CGRect(x: Double(i) * 200, y: 500, width: i == 2 ? 100 : 20, height: i == 2 ? 100 : 20))
+            f.isComponent = true
+            d.insert(f, parent: nil, pageIndex: 0)
+            if i < 2 { d.insert(Node(kind: .rectangle, name: "Dot \(name)", rect: CGRect(x: Double(i) * 200, y: 500, width: 20, height: 20)), parent: f.id, pageIndex: 0) }
+            ids.append(f.id)
+        }
+        let e = Editor(document: d)
+        e.insertInstance(of: ids[0])
+        let app = e.selection.first!
+        e.perform("in") { doc in
+            doc.move(app, toParent: ids[2], pageIndex: 0, at: nil)
+            doc.translate(app, dx: 410 - doc.nodes[app]!.x, dy: 510 - doc.nodes[app]!.y)
+        }
+        e.update([app], key: "", name: "Shadow") { $0.shadows = [Shadow()] }
+        e.createAndBind(app, .component)
+        let prop = e.document.nodes[ids[2]]!.componentProps!.first!.id
+        e.insertInstance(of: ids[2])
+        return (e, ids[0], ids[1], ids[2], app, prop, e.selection.first!)
+    }
+
+    @Test func swappedNestedInstanceKeepsTheMainsOverrides() throws {
+        let f = day()
+        f.editor.setInstanceProperty(f.instance, f.prop, to: f.b.uuidString)
+        let slot = try #require(Components.instanceLayer(for: f.app, in: f.instance, doc: f.editor.document))
+        #expect(f.editor.document.nodes[slot]!.shadows.count == 1)
+        #expect(f.editor.document.nodes[slot]!.overrides == [.component])
+        f.editor.update([f.app], key: "", name: "No shadow") { $0.shadows = [] }
+        #expect(f.editor.document.nodes[slot]!.shadows.isEmpty)
+    }
+
+    @Test func layersMovedWithinTheMainKeepTheirOverrides() throws {
+        let f = day()
+        let e = f.editor
+        e.setInstanceProperty(f.instance, f.prop, to: f.b.uuidString)
+        let slot = try #require(Components.instanceLayer(for: f.app, in: f.instance, doc: e.document))
+        func check(_ parent: UUID) {
+            let n = e.document.nodes[slot]
+            #expect(n?.swapID == f.b && n?.hasOverride(.component) == true)
+            #expect(n?.childIDs.compactMap { e.document.nodes[$0]?.name } == ["Dot B"])
+            #expect(n?.parentID == parent && e.document.nodes[parent]?.childIDs == [slot])
+            #expect(e.document.descendants(of: f.instance).allSatisfy { e.document.nodes[$0]?.sourceID != nil })
+            #expect(e.document.nodes.values.allSatisfy { v in v.parentID.map { e.document.nodes[$0]?.childIDs.contains(v.id) == true } ?? true })
+        }
+        // Into a new frame, one level deeper, and out again as the frames go.
+        let tile = Node(kind: .frame, name: "Tile", rect: CGRect(x: 405, y: 505, width: 40, height: 40))
+        e.perform("wrap") { $0.insert(tile, parent: f.main, pageIndex: 0); $0.move(f.app, toParent: tile.id, pageIndex: 0, at: nil) }
+        check(try #require(Components.instanceLayer(for: tile.id, in: f.instance, doc: e.document)))
+        e.perform("unwrap") { $0.move(f.app, toParent: f.main, pageIndex: 0, at: nil); $0.delete(tile.id) }
+        check(f.instance)
+        #expect(e.document.nodes[f.instance]!.childIDs.count == 1)
+    }
+
     @Test func swapInstanceKeepsMatchingOverrides() {
         let f = Fixture()
         // A third, unrelated component with a "Label" text but no Icon.
@@ -299,12 +379,12 @@ struct VariantTests {
         f.editor.bind(f.bIcon, .visible, to: prop.id)
         let i = f.instance(of: f.a)
         f.editor.setInstanceProperty(i.root, prop.id, to: "false")
-        f.editor.setInstanceVariant(i.root, "Property 1", to: "Variant2")
+        f.editor.setInstanceVariant(i.root, "Property 1", to: "B")
         let data = try JSONEncoder().encode(f.doc)
         let back = try JSONDecoder().decode(DesignDocument.self, from: data)
         #expect(back.nodes[f.set]!.isVariantSet)
         #expect(back.nodes[f.set]!.componentProps == f.doc.nodes[f.set]!.componentProps)
-        #expect(back.nodes[f.b]!.variantValues == ["Property 1": "Variant2"])
+        #expect(back.nodes[f.b]!.variantValues == ["Property 1": "B"])
         #expect(back.nodes[f.aIcon]!.boundProps?["visible"] == prop.id)
         #expect(back.nodes[i.root]!.componentID == f.b)
         let reopened = Editor(document: back)
