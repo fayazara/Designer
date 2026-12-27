@@ -28,6 +28,35 @@
     -->
 
     <item>
+      <title>Version 0.1.2</title>
+      <sparkle:version>4</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>27.2</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 27 Dec 2026 12:07:40 +0000</pubDate>
+      <description><![CDATA[
+        <h2>What's New in 0.1.2</h2>
+        <ul>
+          <li>Work with AI agents: connect Claude Code, Codex or any MCP client in Settings → Agents, and they design in the document you have open.</li>
+          <li>Review an agent's work as a draft, with before and after, and accept it, discard it or ask for changes.</li>
+          <li>Pin comments to layers. Agents treat them as tasks and answer in the same comment.</li>
+          <li>Variables with modes, such as Light and Dark.</li>
+          <li>Get any layer as React with CSS or as SwiftUI, and compare a screenshot of the built screen with the design.</li>
+          <li>A new Home that lists your designs in three layouts.</li>
+          <li>Instances, variables and styles now follow Figma's model, and overrides survive edits to the component.</li>
+          <li>Moving and editing heavy layers is much faster.</li>
+          <li>Per-corner radius on paths, and shadows on groups.</li>
+          <li>Fixed text being cut off, or shifting while you edit it, when its line height is tight.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/fayazara/Designer/releases/download/v0.1.2/Designer.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="n51Hy9j5gzKBC+CS3n9lIhHkCyNdhWPQSPS9xPAd+fCE47eflz+po4rqj3aeg1sXQq/jcWLAFgL/EdZJTHfVDA=="
+        length="9687735"
+      />
+    </item>
+
+    <item>
       <title>Version 0.1.1</title>
       <sparkle:version>3</sparkle:version>
       <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
