@@ -23,6 +23,12 @@ Designer needs **macOS 27.2** or later.
 1. Download `Designer.dmg` from the [latest release](https://github.com/fayazara/Designer/releases/latest).
 2. Drag Designer to your Applications folder and open it.
 
+Or with Homebrew:
+
+```sh
+brew install --cask fayazara/tap/designer
+```
+
 It's signed and notarized, and updates itself from **Designer → Check for Updates…**
 
 This is an early release. Expect rough edges, and please [open an issue](https://github.com/fayazara/Designer/issues) when you find one.
