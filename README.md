@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="Designer/Assets.xcassets/AppIcon.appiconset/icon_256x256.png" width="112" alt="Designer app icon">
+<img src=".github/images/icon.png" width="112" alt="Designer app icon">
 
 # Designer
 
