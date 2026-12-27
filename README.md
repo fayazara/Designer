@@ -18,7 +18,7 @@ The agent edits real layers on your canvas, live, while you keep working. It has
 
 ## Install
 
-Designer needs **macOS 27.2** or later.
+Designer needs a Mac with **Apple silicon** and **macOS 26** or later.
 
 1. Download `Designer.dmg` from the [latest release](https://github.com/fayazara/Designer/releases/latest).
 2. Drag Designer to your Applications folder and open it.
@@ -211,7 +211,7 @@ flowchart LR
 
 ## Build from source
 
-You need Xcode 27 on macOS 27.2 or later.
+You need Xcode 27.
 
 ```sh
 git clone https://github.com/fayazara/Designer.git

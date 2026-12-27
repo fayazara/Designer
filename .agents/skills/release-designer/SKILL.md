@@ -124,7 +124,7 @@ appcast entry for that build is replaced rather than duplicated.
 
 - Repo auto-detected from the working directory, else `~/Developer/fayazara/mac/Designer` (override with `DESIGNER_REPO`).
 - GitHub repo: `fayazara/Designer` · branch: `main` · team: `TB2S44TFQS` · bundle: `com.fayazahmed.Designer`.
-- DMG volume: `Designer` · minimum macOS: `27.2` (the Homebrew cask says `>= :tahoe` until Homebrew knows macOS 27).
+- DMG volume: `Designer` · minimum macOS: `26.0` (Homebrew: `>= :tahoe`).
 - Homebrew tap clone: temporary, or a local clone via `DESIGNER_TAP_DIR`.
 
 ## Sparkle Configuration

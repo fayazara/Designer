@@ -4,7 +4,7 @@ import PackageDescription
 // Compile the app's actual render and export sources without launching the document UI.
 let package = Package(
     name: "DesignerRendering",
-    platforms: [.macOS("27.2")],
+    platforms: [.macOS("26.0")],
     targets: [
         .target(name: "DesignerRendering", path: "Designer",
                 exclude: ["Assets.xcassets", "DesignerApp.swift"],

@@ -55,7 +55,7 @@ const (
 	appDisplayName = "Designer"
 	githubRepo     = "fayazara/Designer"
 	gitBranch      = "main"
-	minSystemVer   = "27.2"
+	minSystemVer   = "26.0"
 	dmgVolumeName  = "Designer"
 	appName        = "Designer.app"
 	dmgName        = "Designer.dmg"
@@ -451,7 +451,8 @@ func renderCask(version, sha string) string {
   homepage "https://github.com/%s"
 
   auto_updates true
-  depends_on macos: ">= :tahoe" # Homebrew has no macOS 27 symbol yet; Sparkle enforces 27.2
+  depends_on arch: :arm64
+  depends_on macos: ">= :tahoe"
 
   app "%s"
 
