@@ -181,6 +181,9 @@ final class Editor {
     /// Selection bounds when the Scale panel opened (or the selection last changed); the scale
     /// factor is shown relative to this so undo and repeated edits stay consistent.
     var scaleBase: CGRect?
+    /// A colour is being dragged in the inspector's picker. The selection outline is hidden
+    /// meanwhile, as it would cover the stroke being coloured.
+    @ObservationIgnored var isDraggingColor = false { didSet { if oldValue != isDraggingColor { invalidateCanvas() } } }
     var snapToPixels = true
     var showPixelGrid = true
     /// ⌃G: frames' layout grids are drawn and snapped to.

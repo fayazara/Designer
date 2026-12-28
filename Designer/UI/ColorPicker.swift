@@ -174,9 +174,31 @@ struct ColorPickerView: View {
 
 // MARK: Pieces
 
+extension EnvironmentValues {
+    /// The editor whose selection outline hides while a colour is dragged in a picker.
+    @Entry var colorDragEditor: Editor?
+}
+
+extension View {
+    /// Reports a colour drag, including one that is cancelled or whose picker closes midway.
+    fileprivate func reportsColorDrag(_ dragging: Bool) -> some View { modifier(ColorDragReporter(dragging: dragging)) }
+}
+
+private struct ColorDragReporter: ViewModifier {
+    var dragging: Bool
+    @Environment(\.colorDragEditor) private var editor
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: dragging) { _, now in editor?.isDraggingColor = now }
+            .onDisappear { if dragging { editor?.isDraggingColor = false } }
+    }
+}
+
 private struct SaturationBrightnessPad: View {
     var hsba: HSBA
     var onChange: (Double, Double) -> Void
+    @GestureState private var dragging = false
 
     var body: some View {
         GeometryReader { geo in
@@ -195,11 +217,13 @@ private struct SaturationBrightnessPad: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($dragging) { _, state, _ in state = true }
                     .onChanged { g in
                         onChange(clamp(g.location.x / size.width, 0, 1), clamp(1 - g.location.y / size.height, 0, 1))
                     }
             )
         }
+        .reportsColorDrag(dragging)
     }
 }
 
@@ -209,6 +233,7 @@ private struct ColorSlider: View {
     var thumb: RGBA
     var checkered = false
     var onChange: (Double) -> Void
+    @GestureState private var dragging = false
 
     private let height: CGFloat = 12
     private let thumbSize: CGFloat = 16
@@ -233,10 +258,12 @@ private struct ColorSlider: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($dragging) { _, state, _ in state = true }
                     .onChanged { g in onChange(clamp((g.location.x - inset) / usable, 0, 1)) }
             )
         }
         .frame(height: thumbSize)
+        .reportsColorDrag(dragging)
     }
 }
 

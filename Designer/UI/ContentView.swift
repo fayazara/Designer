@@ -31,6 +31,7 @@ struct ContentView: View {
             CanvasArea(editor: editor)
                 .inspector(isPresented: $editor.isInspectorPresented) {
                     InspectorPanel(editor: editor)
+                        .environment(\.colorDragEditor, editor)
                         .inspectorColumnWidth(min: 256, ideal: 272, max: 340)
                 }
                 .toolbar { WindowToolbar(editor: editor) }
