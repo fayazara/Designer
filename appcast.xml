@@ -28,6 +28,31 @@
     -->
 
     <item>
+      <title>Version 0.2.0</title>
+      <sparkle:version>7</sparkle:version>
+      <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <pubDate>Wed, 30 Dec 2026 04:28:16 +0000</pubDate>
+      <description><![CDATA[
+        <h2>What's New in 0.2.0</h2>
+        <ul>
+          <li>Designer no longer opens by itself when an AI agent starts. Agents work on your saved designs in the background, and live on your canvas when Designer is open.</li>
+          <li>New designer command for the terminal: draw, check, screenshot and export designs without opening the app.</li>
+          <li>Run the setup command in Settings &gt; Agents once, and Claude Code, Codex and other agents find Designer by themselves.</li>
+          <li>Agents now have a design guide covering hierarchy, type, spacing, colour and real content, so what they draw looks better.</li>
+          <li>Turning off Allow AI agents now also stops agents while Designer is closed.</li>
+          <li>The selection outline hides while you drag a colour.</li>
+        </ul>
+      ]]></description>
+      <enclosure
+        url="https://github.com/fayazara/Designer/releases/download/v0.2.0/Designer.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="9gh+V+heFbzoUzwwAbGXoDbSOIS7vIwDrR2uNvIWfJfjMKOdjG/4Jg8wBmqb01zvOg9XgPHpNuY3JRegeZMyCw=="
+        length="7925336"
+      />
+    </item>
+
+    <item>
       <title>Version 0.1.4</title>
       <sparkle:version>6</sparkle:version>
       <sparkle:shortVersionString>0.1.4</sparkle:shortVersionString>
