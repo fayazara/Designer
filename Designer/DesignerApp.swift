@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// `Designer --mcp` is the agent relay and must never start the UI, so the choice is made
-/// before SwiftUI gets the process.
+/// `Designer --mcp` (the agent relay) and `Designer cli` (the `designer` command) must never
+/// start the UI, so the choice is made before SwiftUI gets the process.
 @main
 enum DesignerMain {
     static func main() {
+        if AgentCLI.isRequested { AgentCLI.run() }
         if AgentRelay.isRequested { AgentRelay.run() }
         DesignerApp.main()
     }

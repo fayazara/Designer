@@ -7,7 +7,7 @@ enum AgentTools {
                              _ properties: [String: JSONValue] = [:], required: [String] = [],
                              readOnly: Bool = false, destructive: Bool = false, idempotent: Bool = false) -> JSONValue {
         var props = properties
-        props["document"] = ["type": "string", "description": "Document id, file name or path (from list_documents). Defaults to the front-most document."]
+        props["document"] = ["type": "string", "description": "Design name, path or id (from list_documents), open or not. Defaults to the front-most open document; when Designer isn't running, to the one you opened or created last."]
         return [
             "name": .string(name),
             "title": .string(title),
@@ -38,15 +38,18 @@ enum AgentTools {
         [
             // MARK: Documents
             tool("list_documents", "List documents",
-                 "Lists open Designer documents with their ids, titles, file paths and pages (front-most first; tools default to it), and the saved designs in ~/Documents/Designer that aren't open.",
+                 "Lists open Designer documents with their ids, titles, file paths and pages (front-most first; tools default to it), and the saved designs in ~/Documents/Designer that aren't open. Tools work on both: a design that isn't open is read, changed and saved as a file, without opening Designer.",
                  readOnly: true),
             tool("get_document", "Get document overview",
                  "The design brief if there is one, the current page, every page with its top-level frames, the selection, the visible area, prototype flows, variables, open comments, and counts of styles and components. Start here.",
                  readOnly: true),
-            tool("create_document", "New document", "Opens a new, empty, untitled document and makes it front-most. Returns its id."),
+            tool("create_document", "New document", "Makes a new, empty design and returns its id. It opens in a window if Designer is running; otherwise it is only a file in ~/Documents/Designer.",
+                 ["name": ["type": "string", "description": "The file's name, e.g. \"Login screen\"."],
+                  "show": ["type": "boolean", "description": "true opens it for the user, starting Designer if it isn't running: only when they want to see it. false never opens a window."]]),
             tool("open_document", "Open document",
-                 "Opens a .design file: one listed by list_documents, or any file in ~/Documents/Designer or ~/Downloads.",
-                 ["path": ["type": "string"]], required: ["path"]),
+                 "Opens a .design file: one listed by list_documents, or any file in ~/Documents/Designer or ~/Downloads. Not needed before working on a design: every tool takes one as \"document\". It opens in a window if Designer is running; otherwise only for you.",
+                 ["path": ["type": "string", "description": "Path or name."],
+                  "show": ["type": "boolean", "description": "true shows it to the user, starting Designer if it isn't running: only when they want to see it."]], required: ["path"]),
             tool("save_document", "Save document",
                  "Saves the document. An untitled one shows the Save dialog for the user to pick a place."),
 
@@ -305,11 +308,16 @@ enum AgentTools {
     /// Runs a tool for an agent. Returns MCP content blocks.
     static func call(_ name: String, _ args: AgentArguments, as agent: AgentParticipant = AgentParticipant()) async throws -> [JSONValue] {
         try Task.checkCancellation()
+        if AgentHeadless.isAlone, name != "get_guide", !AgentPreferences.isEnabled {
+            throw AgentError("The user turned agents off in Designer ▸ Settings ▸ Agents, so designs can't be read or changed. Ask them to turn on \"Allow AI agents\".")
+        }
         if name == "list_documents" { return AgentHandlers.listDocuments() }
-        if name == "create_document" { return try await AgentHandlers.createDocument() }
+        if name == "create_document" { return try await AgentHandlers.createDocument(args) }
         if name == "open_document" { return try await AgentHandlers.openDocument(args) }
         if name == "get_guide" { return [.text(AgentGuide.text(args.optionalString("topic") ?? "workflow"))] }
-        let editor = try await AgentWorkspace.shared.resolve(args.optionalString("document"))
+        let reference = args.optionalString("document")
+        if let file = try AgentHeadless.file(for: reference) { return try await AgentHeadless.call(name, args, at: file, as: agent) }
+        let editor = try await AgentWorkspace.shared.resolve(reference)
         return try await call(name, args, on: editor, as: agent)
     }
 

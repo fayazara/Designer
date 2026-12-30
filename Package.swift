@@ -7,7 +7,7 @@ let package = Package(
     platforms: [.macOS("26.0")],
     targets: [
         .target(name: "DesignerRendering", path: "Designer",
-                exclude: ["Assets.xcassets", "DesignerApp.swift"],
+                exclude: ["Assets.xcassets", "DesignerApp.swift", "CLI/designer"],
                 swiftSettings: [.defaultIsolation(MainActor.self)]),
         .testTarget(name: "RenderingTests", dependencies: ["DesignerRendering"], path: "Tests",
                     swiftSettings: [.defaultIsolation(MainActor.self)])

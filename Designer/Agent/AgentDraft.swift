@@ -99,7 +99,8 @@ extension Editor {
         commitTextEditing()
         draft.follow(self)
         let merged = try AgentMerge.apply(from: draft.base, to: draft.document, onto: document)
-        for s in agentStates.values { s.catchUp(self) }
+        let states = agentStates.map { ($0.key, $0.value) } + departedAgents.map { ($0.id, $0.state) }
+        for (_, s) in states { s.catchUp(self) }
         inOwnUndoGroup {
             perform("Accept Draft", landing: true) { doc in
                 doc = merged.document
@@ -107,7 +108,7 @@ extension Editor {
             }
         }
         dropMissingFocus()
-        for (id, s) in agentStates { if id == draft.agentID { s.absorb(self) } else { s.catchUp(self, by: .agent) } }
+        for (id, s) in states { if id == draft.agentID { s.absorb(self) } else { s.catchUp(self, by: .agent) } }
         close(draft, .init(kind: .draftAccepted, text: "The user accepted your draft \"\(draft.name)\". It is in the document now."))
         return merged.kept
     }

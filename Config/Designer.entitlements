@@ -16,11 +16,13 @@
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spks</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spki</string>
 	</array>
-	<!-- Designs live in ~/Documents/Designer (see DesignsFolder.swift). Fine for direct
+	<!-- Designs live in ~/Documents/Designer (see DesignsFolder.swift), and the `designer`
+	     command passes files through its own cache folder (see CLI/designer). Fine for direct
 	     distribution; the Mac App Store doesn't accept this exception. -->
 	<key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
 	<array>
 		<string>/Documents/Designer/</string>
+		<string>/Library/Caches/com.fayazahmed.Designer.cli/</string>
 	</array>
 </dict>
 </plist>

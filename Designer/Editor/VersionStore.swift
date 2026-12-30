@@ -212,4 +212,6 @@ enum VersionStores {
         stores[dir] = s
         return s
     }
+
+    static func drop(_ directory: URL) { stores[directory] = nil }
 }

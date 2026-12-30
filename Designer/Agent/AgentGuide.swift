@@ -10,11 +10,14 @@ enum AgentGuide {
 
     static let instructions = """
     Designer is a native macOS design tool (frames, auto layout, components and variants, styles, \
-    prototyping). These tools work on the documents open in the app, live: the user sees every change \
+    prototyping). These tools work on designs whether or not the app is open. If it isn't, a design is read, changed \
+    and saved as a file, and nothing appears on screen: name it with "document" (list_documents). Don't open the app \
+    (show:true) unless the user wants to see it. If it is, you work live in what the user has open: they see every change \
     on their canvas, and each tool call is one step on the document's undo stack (named "Agent: …"). You work \
     beside them: your edits don't move their selection or page, undo reverses only your own steps, and \
     get_changes shows what they edited since you last looked.
 
+    Before designing a new screen, read get_guide("design"): how to make it look right. \
     Workflow: get_document (pages, frames, selection) → get_tree for structure and ids → change with \
     create_nodes / update_nodes / run_command → fix what the reply says is worth checking → get_screenshot \
     to see the result. Tools act on what the user has selected when ids are omitted, so "this", "the selected \
@@ -41,7 +44,7 @@ enum AgentGuide {
     the same tools for loops and bulk edits.
     """
 
-    static let topics = ["workflow", "properties", "layout", "components", "prototyping", "scripting", "teamwork", "variables", "code"]
+    static let topics = ["design", "workflow", "properties", "layout", "components", "prototyping", "scripting", "teamwork", "variables", "code"]
 
     static var resources: [JSONValue] {
         topics.map { ["uri": .string("designer://guide/\($0)"), "name": .string("guide-\($0)"), "title": .string("Designer guide: \($0)"), "mimeType": "text/markdown"] }
@@ -55,6 +58,7 @@ enum AgentGuide {
 
     static func text(_ topic: String) -> String {
         switch topic {
+        case "design": design
         case "properties": properties
         case "layout": layout
         case "components": components
@@ -72,6 +76,7 @@ enum AgentGuide {
 
     1. Orient: get_document (pages, top-level frames, selection), then get_tree (one line per layer with \
     ids, geometry, auto layout, fills and text). get_nodes only for the layers you need in full.
+    Designing something new? get_guide("design") first.
     2. Build with create_nodes: nested specs, a whole screen per call. Put screens in top-level frames \
     (e.g. 390×844 for a phone, 1440×900 for desktop). Prefer auto layout for anything that stacks.
     3. Adjust with update_nodes (batch many layers in one call) and run_command (group, booleans, \
@@ -88,6 +93,8 @@ enum AgentGuide {
 
     Each call is one undo step; undo/redo reach only your own. Errors leave the document unchanged and say what to fix. versions {action:"save"} checkpoints big changes.
     Files: designs live in ~/Documents/Designer (list_documents lists them); new documents are saved there automatically.
+    Designs that aren't open work the same way, by name: each call saves the file. There is no selection then, the \
+    current page is the first one, and drafts, get_changes, select_nodes and wait_for_user need the design open.
     File paths (export, images, open_document) work under ~/Documents/Designer and ~/Downloads.
     """
 

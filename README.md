@@ -85,7 +85,35 @@ Some things to try:
 
 > Build the selected frame in this repo, then compare a screenshot of it with the design.
 
-## Connect your agent
+## Command line
+
+`designer` reads, draws, checks and exports designs from a terminal or an agent, without opening the app.
+
+```sh
+designer new "Login screen"
+designer create "Login screen" @spec.json
+designer screenshot "Login screen" -o login.png
+designer export "Login screen" 1A2B3C4D --format svg -o icon.svg
+```
+
+Set it up once:
+
+```sh
+/Applications/Designer.app/Contents/Resources/designer setup
+```
+
+That puts `designer` on your PATH and installs a skill for Claude Code, Codex and other agents that read `~/.agents/skills`, so asking one to "design a settings screen" is enough. It leaves files it didn't make alone, and `designer setup --remove` takes it all back. Homebrew puts the command on your PATH for you; run `designer setup` for the skill.
+
+- **Headless.** Each command loads the design, runs, saves and exits. Only `designer open` (or `--show`) starts Designer.
+- **Live when you want it.** If Designer is already running, commands go to it and you watch the changes on your canvas.
+- **Safe together.** Commands on one design take turns, a save replaces the file whole or not at all, and `designer undo` takes back an agent's own steps.
+- `designer help` lists the commands, and `designer help <command>` the flags of one. Any value can come from a file (`@spec.json`) or standard input (`-`).
+
+Designs are read from `~/Documents/Designer` and `~/Downloads`. `designer guide design` is what agents read before they draw.
+
+## Connect your agent over MCP
+
+MCP does the same work as the command line, also without opening the app. Use it for agents that can't run commands, or if you want Claude Code to answer your comments by itself.
 
 Designer includes a local [MCP](https://modelcontextprotocol.io) server, and there is nothing else to install. **Settings → Agents** has these commands ready to copy, with the right path for your copy of the app.
 
@@ -114,7 +142,7 @@ codex mcp add designer -- /Applications/Designer.app/Contents/MacOS/Designer --m
 }
 ```
 
-Start a new agent session and ask it to design something. If Designer isn't running, it opens in the background.
+Start a new agent session and ask it to design something. Connecting never opens Designer: if it isn't running, the agent works on the saved files, and opens the app only when you ask to see a design.
 
 ### Let the agent answer your comments
 
@@ -128,7 +156,7 @@ CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude
 
 ### Privacy
 
-The server is a Unix socket on your Mac, not a network port. Connected agents can read and change your open documents, and what they read goes to whichever model provider they use. Turn off **Allow AI agents** in **Settings → Agents** to close it.
+The server is a Unix socket on your Mac, not a network port. Connected agents can read and change your open documents, and what they read goes to whichever model provider they use. Turn off **Allow AI agents** in **Settings → Agents** to close it; the `designer` command and MCP then refuse to touch your designs too.
 
 ## Agent tools
 

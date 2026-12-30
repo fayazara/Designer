@@ -13,6 +13,10 @@ final class AgentWorkspace {
     }
 
     private var entries: [Entry] = []
+    /// Designs being worked on without a window (see AgentHeadless).
+    private var files: [ObjectIdentifier: URL] = [:]
+
+    func filed(_ editor: Editor, at url: URL?) { files[ObjectIdentifier(editor)] = url }
 
     func register(_ editor: Editor, window: NSWindow?) {
         entries.removeAll { $0.editor == nil || $0.editor === editor }
@@ -44,7 +48,33 @@ final class AgentWorkspace {
     func id(of editor: Editor) -> String { editor.document.documentID.uuidString }
 
     func title(of editor: Editor) -> String {
-        nsDocument(of: editor)?.displayName ?? window(of: editor)?.title ?? "Untitled"
+        nsDocument(of: editor)?.displayName ?? window(of: editor)?.title
+            ?? fileURL(of: editor)?.deletingPathExtension().lastPathComponent ?? "Untitled"
+    }
+
+    func fileURL(of editor: Editor) -> URL? {
+        nsDocument(of: editor)?.fileURL ?? files[ObjectIdentifier(editor.draftHost ?? editor)]
+    }
+
+    /// A window's title has the extension or not, as the user set the Finder.
+    private static func plain(_ name: String) -> String {
+        let name = name.lowercased()
+        return name.hasSuffix(".design") ? String(name.dropLast(7)) : name
+    }
+
+    /// Whether the app has this file, also before its window is up.
+    func holds(_ url: URL) -> Bool {
+        let path = url.resolvingSymlinksInPath().path
+        return NSDocumentController.shared.documents.contains { $0.fileURL?.resolvingSymlinksInPath().path == path }
+    }
+
+    /// The open document with this id, file name or path.
+    func find(_ reference: String) -> Editor? {
+        let all = editors
+        return all.first { id(of: $0).caseInsensitiveCompare(reference) == .orderedSame }
+            ?? all.first { Self.plain(title(of: $0)) == Self.plain(reference) }
+            ?? all.first { fileURL(of: $0).map { Self.plain($0.lastPathComponent) } == Self.plain(reference) }
+            ?? all.first { nsDocument(of: $0)?.fileURL?.standardizedFileURL.path == URL(fileURLWithPath: AgentFiles.expand(reference)).standardizedFileURL.path }
     }
 
     /// The document a tool call names: its id, file name or path; otherwise the front-most one.
@@ -52,10 +82,8 @@ final class AgentWorkspace {
     func resolve(_ reference: String?) async throws -> Editor {
         let all = editors
         if let reference, !reference.isEmpty {
-            if let e = all.first(where: { id(of: $0).caseInsensitiveCompare(reference) == .orderedSame }) { return e }
-            if let e = all.first(where: { title(of: $0).caseInsensitiveCompare(reference) == .orderedSame }) { return e }
-            if let e = all.first(where: { nsDocument(of: $0)?.fileURL?.path == reference }) { return e }
-            throw AgentError("No open document \"\(reference)\". Call list_documents for the open ones.")
+            if let e = find(reference) { return e }
+            throw AgentError("No design \"\(reference)\". list_documents lists the open and the saved ones.")
         }
         if let key = NSApp.keyWindow ?? NSApp.mainWindow, let e = all.first(where: { window(of: $0) === key }) { return e }
         if let first = all.first { return first }

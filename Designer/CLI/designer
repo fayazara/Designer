@@ -1,0 +1,188 @@
+#!/bin/sh
+# The `designer` command. The work is done by Designer's own binary, which is sandboxed: it reads
+# and writes ~/Documents/Designer and ~/Downloads only. This script, which isn't, carries files
+# across: `@file` arguments in, and what `-o` asks for out. Nothing here opens the app.
+set -u
+
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname "$self")/$link ;;
+    esac
+done
+app=$(cd "$(dirname "$self")/../MacOS" 2>/dev/null && pwd -P) || app=
+if [ ! -x "$app/Designer" ]; then
+    echo "designer: Designer.app isn't where this command expects it. Reinstall Designer, or run Designer.app/Contents/Resources/designer setup." >&2
+    exit 3
+fi
+
+# `designer setup`: put this command on the PATH, and its skill where agents look for skills.
+# Safe to run again. It touches nothing it didn't make. `designer setup --remove` takes it back.
+mark='Installed by `designer setup`'
+script=$(cd "$app/../Resources" 2>/dev/null && pwd -P)/designer
+
+tilde() { case $1 in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
+say() { printf '  %-9s %s\n' "$1" "$2"; }
+
+skill_folders() {
+    # Codex, Cursor, Gemini and most others read ~/.agents/skills. Claude Code has its own, one per profile.
+    echo "$HOME/.agents/skills"
+    for home in "${CLAUDE_CONFIG_DIR:-}" "$HOME/.claude" "$HOME"/.claude-*; do
+        [ -n "$home" ] && [ -d "$home" ] || continue
+        case $home in "$HOME"/.claude-*) [ -f "$home/.claude.json" ] || [ -f "$home/settings.json" ] || continue ;; esac
+        echo "$home/skills"
+    done
+}
+
+is_ours() { [ -L "$1" ] && case $(readlink "$1") in */Designer.app/Contents/Resources/designer) true ;; *) false ;; esac; }
+
+setup_link() {
+    found=$(command -v designer 2>/dev/null) || found=
+    if [ -n "$found" ] && is_ours "$found" && [ "$(readlink "$found")" = "$script" ]; then
+        say command "$(tilde "$found") (already there)"
+        return
+    fi
+    if [ -n "$found" ] && ! is_ours "$found"; then
+        say skipped "$(tilde "$found") is another program called designer"
+        problem=1
+        return
+    fi
+    folder=
+    if [ -n "$found" ] && [ -w "$(dirname "$found")" ]; then
+        folder=$(dirname "$found")
+    else
+        for one in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
+            case :$PATH: in *":$one:"*) [ -d "$one" ] && [ -w "$one" ] && folder=$one && break ;; esac
+        done
+    fi
+    [ -n "$folder" ] || folder=$HOME/.local/bin
+    link=$folder/designer
+    if [ -e "$link" ] || [ -L "$link" ]; then
+        if ! is_ours "$link"; then say skipped "$(tilde "$link") isn't Designer's"; problem=1; return; fi
+    fi
+    if mkdir -p "$folder" && ln -sfn "$script" "$link"; then
+        say command "$(tilde "$link")"
+        case :$PATH: in *":$folder:"*) ;; *) say note "add $(tilde "$folder") to your PATH to type designer by itself" ;; esac
+    else
+        problem=1
+    fi
+}
+
+setup() {
+    problem=0
+    case ${1:-} in
+        '')
+            skill=$("$app/Designer" cli skill) || exit 3
+            setup_link
+            skill_folders | awk '!seen[$0]++' | {
+                status=0
+                while IFS= read -r folder; do
+                    file=$folder/designer/SKILL.md
+                    if { [ -e "$folder/designer" ] || [ -L "$folder/designer" ]; } && ! grep -qF "$mark" "$file" 2>/dev/null; then
+                        say skipped "$(tilde "$folder/designer") isn't from setup"
+                        status=1
+                    elif mkdir -p "$folder/designer" && printf '%s\n' "$skill" >"$file.$$" && mv -f "$file.$$" "$file"; then
+                        say skill "$(tilde "$file")"
+                    else
+                        rm -f "$file.$$"
+                        status=1
+                    fi
+                done
+                exit "$status"
+            } || problem=1
+            echo
+            echo "New agent sessions will find it. Try: \"Design a login screen in Designer.\""
+            ;;
+        --remove)
+            found=$(command -v designer 2>/dev/null) || found=
+            for link in "$found" "$HOME/.local/bin/designer"; do
+                if [ -n "$link" ] && is_ours "$link" && [ "$(readlink "$link")" = "$script" ]; then rm -f "$link" && say removed "$(tilde "$link")"; fi
+            done
+            skill_folders | awk '!seen[$0]++' | while IFS= read -r folder; do
+                file=$folder/designer/SKILL.md
+                if grep -qF "$mark" "$file" 2>/dev/null; then rm -f "$file" && say removed "$(tilde "$file")"; rmdir "$folder/designer" 2>/dev/null; fi
+            done
+            ;;
+        *)
+            echo "Usage: designer setup [--remove]"
+            echo
+            echo "Puts the designer command on your PATH and its skill where Claude Code, Codex and"
+            echo "other agents look for skills. --remove takes both away."
+            case $1 in -h | --help) exit 0 ;; *) exit 2 ;; esac
+            ;;
+    esac
+    exit "$problem"
+}
+
+[ "${1:-}" = setup ] && { shift; setup "$@"; }
+[ "${1:-}" = help ] && [ "${2:-}" = setup ] && setup --help
+
+out= stage= files=0 count=$#
+cache=$HOME/Library/Caches/com.fayazahmed.Designer.cli
+
+begin() {
+    [ -n "$stage" ] && return
+    mkdir -p "$cache" && chmod 700 "$cache" && stage=$(mktemp -d "$cache/run.XXXXXXXX") && mkdir "$stage/out" || exit 3
+    trap 'rm -rf "$stage"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+}
+
+while [ "$count" -gt 0 ]; do
+    arg=$1
+    shift
+    count=$((count - 1))
+    case $arg in
+        -o | --out)
+            if [ "$count" -eq 0 ]; then echo "designer: $arg needs a file name." >&2; exit 2; fi
+            out=$1
+            shift
+            count=$((count - 1))
+            ;;
+        --out=*) out=${arg#--out=} ;;
+        @@*) set -- "$@" "$arg" ;;
+        @?* | --*=@?*)
+            path=${arg#*@}
+            lead=${arg%%@*}
+            if [ -f "$path" ]; then
+                begin
+                files=$((files + 1))
+                mkdir "$stage/$files" && cp "$path" "$stage/$files/" || exit 3
+                arg="$lead@$stage/$files/$(basename "$path")"
+            fi
+            set -- "$@" "$arg"
+            ;;
+        *) set -- "$@" "$arg" ;;
+    esac
+done
+
+[ -z "$stage" ] && [ -z "$out" ] && exec "$app/Designer" cli "$@"
+
+if [ -n "$out" ]; then
+    case $out in */) echo "designer: -o needs a file name, not a folder." >&2; exit 2 ;; esac
+    folder=$(dirname "$out")
+    if [ ! -d "$folder" ]; then echo "designer: no such folder: $folder" >&2; exit 2; fi
+    begin
+    DESIGNER_CLI_OUT=$stage/out/$(basename "$out")
+    export DESIGNER_CLI_OUT
+fi
+
+"$app/Designer" cli "$@"
+status=$?
+if [ -n "$out" ] && [ "$status" -eq 0 ]; then
+    for file in "$stage"/out/*; do
+        [ -e "$file" ] || continue
+        # Beside its destination first, so a file is replaced whole or not at all.
+        temporary="$folder/.$(basename "$file").$$"
+        if cp "$file" "$temporary" && mv -f "$temporary" "$folder/$(basename "$file")"; then
+            echo "$folder/$(basename "$file")"
+        else
+            rm -f "$temporary"
+            echo "designer: couldn't write $folder/$(basename "$file")" >&2
+            status=1
+        fi
+    done
+fi
+exit "$status"

@@ -83,7 +83,7 @@ struct AgentHandlers {
         return JSONValue.compact([
             "id": .string(ws.id(of: editor)),
             "title": .string(ws.title(of: editor)),
-            "path": .optional(ws.nsDocument(of: editor)?.fileURL?.path),
+            "path": .optional(ws.fileURL(of: editor)?.path),
             "isFront": .bool(editor === front),
             "hasUnsavedChanges": .bool(ws.nsDocument(of: editor)?.isDocumentEdited ?? false),
             "currentPage": .string(editor.currentPage.name),
@@ -99,25 +99,51 @@ struct AgentHandlers {
         return [.json([
             "open": .array(editors.map { describe($0, front: editors.first) }),
             "folder": .string(DesignsFolder.url.path),
+            "isDesignerRunning": .bool(!AgentHeadless.isAlone),
             "saved": .array(saved.map { ["title": .string($0.url.deletingPathExtension().lastPathComponent), "path": .string($0.url.path)] }),
         ])]
     }
 
-    static func createDocument() async throws -> [JSONValue] {
-        let e = try await AgentWorkspace.shared.newDocument()
-        return [.json(describe(e, front: e))]
+    /// Without `show`, a design is a window when Designer is running and only a file when it isn't.
+    static func createDocument(_ args: AgentArguments) async throws -> [JSONValue] {
+        let name = args.optionalString("name"), show = args.bool("show", default: !AgentHeadless.isAlone)
+        if show, !AgentHeadless.isAlone, name == nil {
+            let e = try await AgentWorkspace.shared.newDocument()
+            return [.json(describe(e, front: e))]
+        }
+        return try await present(AgentHeadless.create(named: name), show: show)
+    }
+
+    private static func present(_ url: URL, show: Bool) async throws -> [JSONValue] {
+        if show, !AgentHeadless.isAlone {
+            let e = try await AgentWorkspace.shared.open(url)
+            return [.json(describe(e, front: e))]
+        }
+        let reply = try await AgentHeadless.describe(url)
+        if AgentHeadless.isAlone { AgentHeadless.current = url }
+        if show { try await AgentHeadless.show(url) }
+        return [.json(reply)]
     }
 
     static func openDocument(_ args: AgentArguments) async throws -> [JSONValue] {
-        let url = URL(fileURLWithPath: AgentFiles.expand(try args.string("path")))
-        let e = try await AgentWorkspace.shared.open(url)
-        return [.json(describe(e, front: e))]
+        let path = try args.string("path")
+        if !AgentHeadless.isAlone, let e = AgentWorkspace.shared.find(path) {
+            if args.bool("show", default: false) {
+                NSApp?.activate()
+                AgentWorkspace.shared.window(of: e)?.makeKeyAndOrderFront(nil)
+            }
+            return [.json(describe(e, front: e))]
+        }
+        let url = try AgentHeadless.locate(path) ?? URL(fileURLWithPath: AgentFiles.expand(path))
+        let reply = try await present(url, show: args.bool("show", default: !AgentHeadless.isAlone))
+        if args.bool("show", default: false), !AgentHeadless.isAlone { NSApp?.activate() }
+        return reply
     }
 
     func saveDocument() -> [JSONValue] {
         editor.commitTextEditing()
         guard let nsDoc = AgentWorkspace.shared.nsDocument(of: editor) else {
-            return [.text("This document isn't in a window, so there's nothing to save it from.")]
+            return [.text("Every change to a design that isn't open is saved as it is made.")]
         }
         if nsDoc.fileURL == nil {
             nsDoc.save(nil)
@@ -150,7 +176,7 @@ struct AgentHandlers {
         return [.json(JSONValue.compact([
             "id": .string(ws.id(of: editor)),
             "title": .string(ws.title(of: host)),
-            "path": .optional(ws.nsDocument(of: host)?.fileURL?.path),
+            "path": .optional(ws.fileURL(of: host)?.path),
             "brief": .optional(doc.brief),
             "currentPage": ["id": .string(r.short(editor.currentPageID)), "name": .string(editor.currentPage.name)],
             "pages": .array(pages),

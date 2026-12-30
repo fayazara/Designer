@@ -455,12 +455,13 @@ func renderCask(version, sha string) string {
   depends_on macos: ">= :tahoe"
 
   app "%s"
+  binary "#{appdir}/%s/Contents/Resources/designer"
 
   zap trash: [
     "~/Library/Containers/%s",
   ]
 end
-`, version, sha, githubRepo, dmgName, githubRepo, appName, bundleID)
+`, version, sha, githubRepo, dmgName, githubRepo, appName, appName, bundleID)
 }
 
 func sha256File(path string) (string, error) {

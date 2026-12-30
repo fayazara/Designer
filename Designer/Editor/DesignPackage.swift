@@ -103,8 +103,25 @@ nonisolated struct DesignPackage: Sendable {
         try FileManager.default.moveItem(at: temporary, to: target)
     }
 
+    /// Just the id, without reading the layers of a package.
+    static func documentID(at url: URL) -> UUID? {
+        struct Head: Decodable { let id: UUID }
+        let scene = url.appending(path: "document.json.lz4")
+        if let compressed = try? Data(contentsOf: scene) {
+            guard let json = try? (compressed as NSData).decompressed(using: .lz4) as Data else { return nil }
+            return try? JSONDecoder().decode(Head.self, from: json).id
+        }
+        return (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Head.self, from: $0).id }
+    }
+
     static func read(at url: URL) throws -> DesignDocument {
-        try read(FileWrapper(url: url, options: []))
+        try read(contents(of: url))
+    }
+
+    /// The file as it is now. A `URL` remembers what it pointed at until the run loop turns, so
+    /// one used before a save replaced the file can lead to the old, deleted package.
+    static func contents(of url: URL) throws -> FileWrapper {
+        try FileWrapper(url: URL(fileURLWithPath: url.path), options: .immediate)
     }
 
     static func read(_ wrapper: FileWrapper, cache: Cache? = nil) throws -> DesignDocument {

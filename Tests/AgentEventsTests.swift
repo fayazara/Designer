@@ -280,7 +280,7 @@ struct AgentEventsTests {
         let url = folder.appending(path: "a.sock"), out = Output()
         AgentWorkspace.shared.register(editor, window: nil)
         defer { AgentWorkspace.shared.unregister(editor) }
-        let relay = RelayConnection(url: url, canLaunch: false, retry: 0.02) { out.add($0) }
+        let relay = RelayConnection(url: url, retry: 0.02) { out.add($0) }
         func send(_ m: JSONValue) async -> Bool { let line = m.compactString; return await Task.detached { relay.forward(line) }.value }
         let events = { out.messages.filter { $0["method"]?.stringValue == "notifications/events/event" } }
         let active = { out.messages.filter { $0["method"]?.stringValue == "notifications/events/active" }.count }

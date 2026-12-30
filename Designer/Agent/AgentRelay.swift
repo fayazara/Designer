@@ -1,8 +1,9 @@
 //  `Designer --mcp`: the process an agent (Claude Code, Codex, Cursor…) launches as its MCP
-//  server. It never starts the UI. It connects to the running app over a Unix socket, opening
-//  Designer in the background first if needed, and copies newline-delimited JSON-RPC between
-//  the agent's stdio and that socket. Everything else happens in the app, so changes land in
-//  the documents the user has open, live, and on their undo stack.
+//  server. It never starts the UI. While Designer is running it copies newline-delimited JSON-RPC
+//  between the agent's stdio and the app's Unix socket, so changes land in the documents the
+//  user has open, live, and on their undo stack. While it isn't, this process answers by itself
+//  and works on the files (see AgentHeadless). Agents start this with every session, so it must
+//  never open Designer just because it was asked something.
 //
 //  Designer is sandboxed. Run from a terminal, this binary gets the same container as the app,
 //  so both find the socket at the same path and nothing outside the container can reach it.
@@ -15,8 +16,6 @@ nonisolated enum AgentSocket {
     static let relayArgument = "--mcp"
     /// What the relay sends on a new connection to say who has been there all along.
     static let introduction = "notifications/designer/introduce"
-    /// Passed when the relay opens the app, so it doesn't come to the front over the user's work.
-    static let launchedByAgentArgument = "--launched-by-agent"
 
     /// In the app's container when sandboxed, so only Designer can reach it.
     static var url: URL {
@@ -76,6 +75,13 @@ nonisolated enum AgentSocket {
         return fd
     }
 
+    /// Whether a running Designer listens.
+    static var isAnswered: Bool {
+        guard let fd = connect() else { return false }
+        close(fd)
+        return true
+    }
+
     @discardableResult
     static func writeAll(_ data: Data, to fd: Int32) -> Bool {
         data.withUnsafeBytes { buffer in
@@ -102,14 +108,33 @@ nonisolated enum AgentRelay {
 
     static func run() -> Never {
         signal(SIGPIPE, SIG_IGN)
-        let relay = RelayConnection { Stdout.write($0) }
-        while let line = readLine(strippingNewline: true) {
-            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-            if !relay.forward(line) {
-                replyUnavailable(to: line, reason: relay.unavailableReason)
-            }
+        let desk = MainActor.assumeIsolated {
+            AgentHeadless.isAlone = true
+            return AgentDesk { Stdout.write($0) }
         }
-        exit(0)
+        let relay = RelayConnection { Stdout.write($0) }
+        // The main thread is the main actor's, where the tools run.
+        let reader = Thread {
+            while let line = readLine(strippingNewline: true) {
+                guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+                if relay.forward(line) { continue }
+                if relay.isAppStuck, isCall(line) {
+                    replyUnavailable(to: line, reason: AgentApp.unreachable)
+                } else {
+                    desk.take(line)
+                }
+            }
+            // Let work under way finish: it may be saving.
+            desk.finish { exit(0) }
+        }
+        reader.name = "Designer MCP input"
+        reader.stackSize = 4 << 20
+        reader.start()
+        while true { RunLoop.main.run(mode: .default, before: .distantFuture) }
+    }
+
+    private static func isCall(_ line: String) -> Bool {
+        (try? JSONValue.decoder.decode(JSONValue.self, from: Data(line.utf8)))?["method"]?.stringValue == "tools/call"
     }
 
     /// Answers a request the app never saw, so the agent gets a reason instead of waiting.
@@ -137,8 +162,55 @@ nonisolated enum AgentRelay {
     }
 }
 
-/// The socket to the app, reopened (relaunching Designer if it quit) the next time the agent
-/// sends something after the app goes away.
+/// Answers an agent in this process while Designer isn't running.
+nonisolated final class AgentDesk: @unchecked Sendable {
+    // Touched on the main actor only.
+    @MainActor private let agent = AgentParticipant()
+    @MainActor private var tasks: [JSONValue: Task<Void, Never>] = [:]
+    @MainActor private var last: Task<Void, Never>?
+    private let output: @Sendable (Data) -> Void
+
+    init(output: @escaping @Sendable (Data) -> Void) { self.output = output }
+
+    func take(_ line: String) {
+        guard let message = try? JSONValue.decoder.decode(JSONValue.self, from: Data(line.utf8)) else {
+            let error = AgentProtocol.error(.null, code: -32700, message: "Parse error")
+            if let data = try? error.encodedLine() { output(data) }
+            return
+        }
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.handle(message) } }
+    }
+
+    @MainActor private func handle(_ message: JSONValue) {
+        guard let id = message["id"] else {
+            if message["method"]?.stringValue == "notifications/cancelled", let request = message["params"]?["requestId"] { tasks[request]?.cancel() }
+            return
+        }
+        // In the order they were asked: a call may build on the one before it.
+        let previous = last
+        let task = Task {
+            await previous?.value
+            defer { tasks[id] = nil }
+            guard !Task.isCancelled else { return }
+            let reply = await AgentProtocol.handle(message, as: agent)
+            guard !Task.isCancelled, let reply, let data = try? reply.encodedLine() else { return }
+            output(data)
+        }
+        tasks[id] = task
+        last = task
+    }
+
+    func finish(_ done: @escaping @Sendable () -> Void) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                let last = self.last
+                Task { await last?.value; done() }
+            }
+        }
+    }
+}
+
+/// The socket to the app, opened the next time the agent sends something while it is running.
 ///
 /// Requests don't outlive the app: ones it was working on are answered with an error, so the
 /// agent isn't left waiting. Event subscriptions do: they are kept here, with heartbeats, and
@@ -151,32 +223,32 @@ nonisolated final class RelayConnection: @unchecked Sendable {
         var fd: Int32?
     }
 
-    /// Guards the state; never held while opening a socket, which can take as long as a launch.
+    /// Guards the state; never held while opening a socket, which can take a few seconds.
     private let lock = NSLock()
     /// One opening at a time.
     private let opening = NSLock()
     private var fd: Int32 = -1
-    private(set) var unavailableReason = "Designer is not running."
+    /// Designer runs but couldn't be reached at the last try.
+    private(set) var isAppStuck = false
     /// Who the agent said it is. It says so once, so a new connection has to be told again.
     private var client: JSONValue?
     private var requests: [JSONValue: Request] = [:]
     private var isKeeping = false
 
     private let url: URL
-    private let canLaunch: Bool
     private let retry: TimeInterval
     private let output: @Sendable (Data) -> Void
     private static let heartbeat: TimeInterval = 20
 
-    init(url: URL = AgentSocket.url, canLaunch: Bool = true, retry: TimeInterval = 1, output: @escaping @Sendable (Data) -> Void) {
+    init(url: URL = AgentSocket.url, retry: TimeInterval = 1, output: @escaping @Sendable (Data) -> Void) {
         self.url = url
-        self.canLaunch = canLaunch
         self.retry = retry
         self.output = output
     }
 
     // MARK: From the agent
 
+    /// False when Designer isn't there to answer.
     func forward(_ line: String) -> Bool {
         let data = Data(line.utf8) + [0x0A]
         let message = try? JSONValue.decoder.decode(JSONValue.self, from: Data(line.utf8))
@@ -217,10 +289,10 @@ nonisolated final class RelayConnection: @unchecked Sendable {
 
     // MARK: The socket
 
-    private func currentOrNewSocket(introducing: Bool, launching: Bool = true) -> Int32? {
+    private func currentOrNewSocket(introducing: Bool, patiently: Bool = true) -> Int32? {
         opening.withLock {
             if let fd = lock.withLock({ fd >= 0 ? fd : nil }) { return fd }
-            guard let fd = launching ? openSocket() : AgentSocket.connect(to: url) else { return nil }
+            guard let fd = patiently ? openSocket() : AgentSocket.connect(to: url) else { return nil }
             if introducing, let client {
                 let hello: JSONValue = ["jsonrpc": "2.0", "method": .string(AgentSocket.introduction), "params": ["clientInfo": client]]
                 if let data = try? hello.encodedLine() { AgentSocket.writeAll(data, to: fd) }
@@ -285,7 +357,7 @@ nonisolated final class RelayConnection: @unchecked Sendable {
         // Only now may the number be used again.
         close(fd)
         for id in unanswered {
-            send(["jsonrpc": "2.0", "id": id, "error": ["code": -32000, "message": "Designer quit before it answered. Try again; it opens by itself."]])
+            send(["jsonrpc": "2.0", "id": id, "error": ["code": -32000, "message": "Designer quit before it answered, so this may or may not have been done: look before trying again. Tools go on working on the saved designs. Don't open Designer again unless the user asks."]])
         }
         if hasStreams { keepSubscriptions() }
     }
@@ -315,7 +387,7 @@ nonisolated final class RelayConnection: @unchecked Sendable {
                     return ids
                 }
                 if waiting.isEmpty { return }
-                if self.currentOrNewSocket(introducing: true, launching: false) != nil { continue }
+                if self.currentOrNewSocket(introducing: true, patiently: false) != nil { continue }
                 if Date().timeIntervalSince(beat) >= Self.heartbeat {
                     beat = Date()
                     for id in waiting { self.tell(id, "heartbeat", ["cursor": nil]) }
@@ -334,40 +406,46 @@ nonisolated final class RelayConnection: @unchecked Sendable {
 
     private func send(_ message: JSONValue) { if let data = try? message.encodedLine() { output(data) } }
 
-    // MARK: Opening the app
+    // MARK: Reaching the app
 
     private func openSocket() -> Int32? {
-        if let fd = AgentSocket.connect(to: url) { return fd }
-        guard canLaunch else { return nil }
-
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.fayazahmed.Designer"
-        let alreadyRunning = !NSRunningApplication
-            .runningApplications(withBundleIdentifier: bundleID).isEmpty
-        if !alreadyRunning {
-            launchApp()
+        switch AgentApp.reach(url) {
+        case .live(let fd): return fd
+        case .closed: isAppStuck = false
+        case .unreachable: isAppStuck = true
         }
-        // A running app with no socket has the agent server switched off; give it a
-        // moment in case it is still starting up.
-        let deadline = Date().addingTimeInterval(alreadyRunning ? 2 : 30)
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.2)
-            if let fd = AgentSocket.connect(to: url) { return fd }
-        }
-        unavailableReason = alreadyRunning
-            ? "Designer is running but its agent server is off. Turn on \"Allow AI agents\" in Designer ▸ Settings ▸ Agents."
-            : "Designer could not be opened."
         return nil
     }
+}
 
-    private func launchApp() {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        configuration.addsToRecentItems = false
-        configuration.arguments = [AgentSocket.launchedByAgentArgument]
-        let done = DispatchSemaphore(value: 0)
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
-            done.signal()
+/// Whether Designer is there to work with. Nothing here opens it.
+nonisolated enum AgentApp {
+    enum Reach {
+        case live(Int32)
+        /// It isn't running: designs are files.
+        case closed
+        /// It runs but doesn't answer, so what it has open can't be known.
+        case unreachable
+    }
+
+    static let unreachable = "Designer is running but doesn't answer, so nothing was changed: it may have this design open. Try again, or ask the user to restart Designer."
+
+    static func reach(_ url: URL = AgentSocket.url) -> Reach {
+        if let fd = AgentSocket.connect(to: url) { return .live(fd) }
+        // Agents turned off: it isn't listening on purpose, and calls are refused with the reason.
+        guard AgentPreferences.isEnabled, isRunning else { return .closed }
+        // It may be starting or quitting.
+        for _ in 0..<15 {
+            Thread.sleep(forTimeInterval: 0.2)
+            if let fd = AgentSocket.connect(to: url) { return .live(fd) }
+            if !isRunning { return .closed }
         }
-        _ = done.wait(timeout: .now() + 30)
+        return .unreachable
+    }
+
+    private static var isRunning: Bool {
+        guard let id = Bundle.main.bundleIdentifier else { return false }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .contains { $0.processIdentifier != getpid() && !$0.isTerminated }
     }
 }

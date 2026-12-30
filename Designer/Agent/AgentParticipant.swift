@@ -14,10 +14,16 @@ final class AgentParticipant {
     nonisolated static let unnamed = "Agent"
     private var isKnown: Bool { name != Self.unnamed }
 
+    /// It connects anew for every call, as the command line does, so a closed connection doesn't
+    /// mean it left.
+    private(set) var isPassing = false
+    nonisolated static let passingKey = "designer/connectsPerCall"
+
     nonisolated init() {}
 
     /// "claude-code" → "Claude Code", "gemini-cli-mcp-client" → "Gemini"
     func introduce(_ client: JSONValue?) {
+        if client?[Self.passingKey]?.boolValue == true { isPassing = true }
         guard let raw = client?["title"]?.stringValue ?? client?["name"]?.stringValue, !raw.isEmpty else { return }
         if let brand = AgentBrand(raw), brand != .claude { name = brand.name; return }
         name = raw.contains(where: \.isUppercase) ? raw : raw.split(whereSeparator: { "-_ ".contains($0) }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
@@ -118,19 +124,20 @@ final class AgentParticipant {
         editor.departedAgents.removeAll { $0.date < limit }
         guard isKnown, let i = editor.departedAgents.lastIndex(where: { $0.name == name }) else { return nil }
         let before = editor.departedAgents.remove(at: i)
-        before.state.absorb(editor)
+        // What happened while it was away was someone else's doing.
+        before.state.catchUp(editor)
         for d in editor.drafts where d.agentID == before.id { d.agentID = id }
-        if let d = before.state.draft { before.state.news.append(AgentNews(text: "You reconnected. Your draft \"\(d.name)\" is still open, and your edits go to it.")) }
+        if !isPassing, let d = before.state.draft { before.state.news.append(AgentNews(text: "You reconnected. Your draft \"\(d.name)\" is still open, and your edits go to it.")) }
         return before.state
     }
 
     /// The connection closed.
     func leave(_ editors: [Editor]? = nil) {
         for editor in editors ?? AgentWorkspace.shared.editors {
-            editor.presence.left(id)
+            if !isPassing { editor.presence.left(id) }
             depart(from: editor)
             // A draft nobody finished and that holds nothing isn't worth keeping.
-            for d in editor.drafts where d.agentID == id && d.status == .working && d.isEmpty {
+            for d in editor.drafts where !isPassing && d.agentID == id && d.status == .working && d.isEmpty {
                 editor.agentState(id)?.lostDraft(d, "Your draft \"\(d.name)\" was empty and closed when you disconnected.")
                 editor.drafts.removeAll { $0 === d }
             }
@@ -139,7 +146,7 @@ final class AgentParticipant {
     }
 
     private func depart(from editor: Editor) {
-        guard let state = editor.agentStates.removeValue(forKey: id), isKnown, state.isWorthKeeping else { return }
+        guard let state = editor.agentStates.removeValue(forKey: id), isKnown, isPassing || state.isWorthKeeping else { return }
         editor.departedAgents.append(Departed(id: id, name: name, state: state, date: Date()))
         if editor.departedAgents.count > Self.departedLimit { editor.departedAgents.removeFirst() }
     }
@@ -193,7 +200,7 @@ final class AgentParticipant {
     @discardableResult
     private func land(_ document: DesignDocument, on editor: Editor, name: String) -> Bool {
         let mine = state(for: editor)
-        let others = editor.agentStates.filter { $0.key != id }.map(\.value)
+        let others = editor.otherStates(than: id)
         mine.catchUp(editor)
         for s in others { s.catchUp(editor) }
         let from = editor.document, before = editor.undoMark
@@ -224,7 +231,7 @@ final class AgentParticipant {
         var done: [String] = [], kept: [String] = []
         for _ in 0..<max(1, steps) {
             guard var step = redo ? s.undone.last : s.done.last else { break }
-            let others = editor.agentStates.filter { $0.key != id }.map(\.value)
+            let others = editor.otherStates(than: id)
             for o in others { o.catchUp(editor) }
             let mark = editor.undoMark, start = editor.document
             var note = ""
@@ -308,6 +315,13 @@ final class AgentParticipant {
             version = editor.contentVersion
         }
         editor.commitTextEditing()
+    }
+}
+
+extension Editor {
+    /// What other agents know of this document, also those between two connections.
+    func otherStates(than id: UUID) -> [AgentParticipant.State] {
+        agentStates.filter { $0.key != id }.map(\.value) + departedAgents.map(\.state)
     }
 }
 

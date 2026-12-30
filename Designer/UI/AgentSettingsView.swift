@@ -9,9 +9,10 @@ struct AgentSettingsView: View {
     @State private var connections = 0
 
     private enum Setup: String, CaseIterable, Identifiable {
-        case claudeCode = "Claude Code"
+        case command = "Command line, for every agent"
+        case claudeCode = "Claude Code (MCP)"
         case claudeLive = "Claude Code, answering your comments"
-        case codex = "Codex"
+        case codex = "Codex (MCP)"
         case json = "Other MCP clients"
         var id: Self { self }
     }
@@ -25,6 +26,9 @@ struct AgentSettingsView: View {
     private func command(for setup: Setup) -> String {
         let quoted = "'\(executablePath.replacingOccurrences(of: "'", with: "'\\''"))'"
         switch setup {
+        case .command:
+            let script = (Bundle.main.url(forResource: "designer", withExtension: nil)?.path ?? "/Applications/Designer.app/Contents/Resources/designer").replacingOccurrences(of: "'", with: "'\\''")
+            return "'\(script)' setup"
         case .claudeCode: return "claude mcp add --scope user designer -- \(quoted) \(AgentSocket.relayArgument)"
         case .claudeLive: return "CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude"
         case .codex: return "codex mcp add designer -- \(quoted) \(AgentSocket.relayArgument)"
@@ -68,7 +72,7 @@ struct AgentSettingsView: View {
                 } header: {
                     Text("Connect an agent")
                 } footer: {
-                    Text("Run the command once in a terminal. Agents work on your open documents over a private connection on this Mac, and open Designer in the background when they need it. Every change can be undone.\n\nStarted the second way, Claude Code can subscribe to what you say in Designer, so a comment gets it going even when it has finished. This is a beta feature of Claude Code.")
+                    Text("Run a command once in a terminal. The first puts the designer command on your PATH and teaches it to Claude Code, Codex and other agents, so they find it by themselves. MCP does the same work, for agents that can’t run commands. While Designer is open, agents work on your open documents over a private connection on this Mac. While it isn't, they work on the saved files and don't open it unless you ask to see one. Every change can be undone.\n\nStarted the way that answers your comments, Claude Code can subscribe to what you say in Designer, so a comment gets it going even when it has finished. This is a beta feature of Claude Code.")
                         .foregroundStyle(.secondary)
                 }
             }
